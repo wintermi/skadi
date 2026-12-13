@@ -138,6 +138,18 @@ foreign lib {
 	@(objc_type = Node, objc_selector = "setUserData:", objc_name = "setUserData")
 	Node_setUserData :: proc(self: ^Node, userData: ^NS.MutableDictionary) ---
 
+	@(objc_type = Node, objc_selector = "reachConstraints", objc_name = "reachConstraints")
+	Node_reachConstraints :: proc(self: ^Node) -> ^ReachConstraints ---
+
+	@(objc_type = Node, objc_selector = "setReachConstraints:", objc_name = "setReachConstraints")
+	Node_setReachConstraints :: proc(self: ^Node, reachConstraints: ^ReachConstraints) ---
+
+	@(objc_type = Node, objc_selector = "constraints", objc_name = "constraints")
+	Node_constraints :: proc(self: ^Node) -> ^NS.Array ---
+
+	@(objc_type = Node, objc_selector = "setConstraints:", objc_name = "setConstraints")
+	Node_setConstraints :: proc(self: ^Node, constraints: ^NS.Array) ---
+
 	@(objc_type = Node, objc_selector = "setScale:", objc_name = "setScale")
 	Node_setScale :: proc(self: ^Node, scale: CG.Float) ---
 

@@ -834,3 +834,138 @@ test_effects_crop_light_emitter_and_normal_map :: proc(t: ^testing.T) {
 	emitter_reset(emitter)
 	testing.expect(t, math.abs(emitter_birth_rate(emitter) - 30.0) < 1e-5)
 }
+
+@(test)
+test_tile_map_bounds_lookup_and_coordinate_roundtrip :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+	defer free_all(context.temp_allocator)
+
+	pixels := [4 * 4 * 4]u8{}
+	for i in 0 ..< len(pixels) {
+		pixels[i] = 200
+	}
+	tex, ok_tex := texture_create_rgba8(pixels[:], 4, 4)
+	testing.expect(t, ok_tex)
+	defer texture_destroy(&tex)
+
+	def_a, ok_da := tile_definition_create(tex, {32, 32})
+	testing.expect(t, ok_da)
+	defer tile_definition_destroy(&def_a)
+	tile_definition_set_name(def_a, "grass")
+
+	def_b, ok_db := tile_definition_create(tex, {32, 32})
+	testing.expect(t, ok_db)
+	defer tile_definition_destroy(&def_b)
+	tile_definition_set_name(def_b, "water")
+
+	grp_a, ok_ga := tile_group_create(def_a)
+	testing.expect(t, ok_ga)
+	defer tile_group_destroy(&grp_a)
+	tile_group_set_name(grp_a, "grass")
+
+	grp_b, ok_gb := tile_group_create(def_b)
+	testing.expect(t, ok_gb)
+	defer tile_group_destroy(&grp_b)
+	tile_group_set_name(grp_b, "water")
+
+	// Nil tile groups are filtered; empty slice rejected.
+	_, empty_set := tile_set_create({})
+	testing.expect(t, !empty_set)
+
+	set, ok_set := tile_set_create([]Tile_Group{grp_a, Tile_Group{}, grp_b})
+	testing.expect(t, ok_set)
+	defer tile_set_destroy(&set)
+
+	_, bad_map := tile_map_create(set, 0, 4, {32, 32})
+	testing.expect(t, !bad_map)
+
+	tm, ok_tm := tile_map_create(set, 8, 6, {32, 32})
+	testing.expect(t, ok_tm)
+	defer node_destroy(&tm)
+
+	testing.expect_value(t, tile_map_size(tm), Size{256, 192})
+
+	tile_map_fill(tm, grp_a)
+	tile_map_set_tile(tm, 3, 2, grp_b)
+
+	got_g, ok_g := tile_map_tile_group_at(tm, 3, 2)
+	testing.expect(t, ok_g)
+	testing.expect_value(t, tile_group_name(got_g), "water")
+
+	// Center of (3, 2) round-trips back to (3, 2), and outside-bounds returns ok = false.
+	center, ok_center := tile_map_center_of_tile(tm, 3, 2)
+	testing.expect(t, ok_center)
+	col, row, ok_cell := tile_map_cell_at_position(tm, center)
+	testing.expect(t, ok_cell)
+	testing.expect_value(t, col, 3)
+	testing.expect_value(t, row, 2)
+
+	_, _, oob_pos := tile_map_cell_at_position(tm, {9999, 9999})
+	testing.expect(t, !oob_pos)
+	_, oob_tile := tile_map_tile_group_at(tm, -1, 0)
+	testing.expect(t, !oob_tile)
+	_, oob_tile2 := tile_map_tile_group_at(tm, 8, 0)
+	testing.expect(t, !oob_tile2)
+}
+
+@(test)
+test_constraints_clamped_by_renderer_update :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	renderer, has_metal := renderer_create_default()
+	if !has_metal {
+		return
+	}
+	defer renderer_destroy(&renderer)
+
+	scene := scene_create({400, 400})
+	defer scene_destroy(&scene)
+
+	n := node_create()
+	defer node_destroy(&n)
+	node_set_position(n, {200, 100})
+	node_add_child(scene, n)
+
+	x_range := range_create(10, 50)
+	defer range_destroy(&x_range)
+
+	c, ok_c := constraint_create_position_x(x_range)
+	testing.expect(t, ok_c)
+	defer constraint_destroy(&c)
+
+	// Nil Constraint entries are filtered cleanly.
+	node_set_constraints(n, []Constraint{Constraint{}, c})
+
+	renderer_set_scene(renderer, scene)
+	renderer_update(renderer, 0.016)
+	renderer_update(renderer, 0.032)
+
+	pos := node_position(n)
+	testing.expect(t, math.abs(pos.x - 50.0) < 1e-4)
+	testing.expect(t, math.abs(pos.y - 100.0) < 1e-4)
+}
+
+@(test)
+test_transform_node_3d_and_reference_validation :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	tn := transform_node_create()
+	defer node_destroy(&tn)
+	transform_node_set_euler_angles(tn, {0.2, 0.4, -0.3})
+	e := transform_node_euler_angles(tn)
+	testing.expect(t, math.abs(f64(e.x) - 0.2) < 1e-4)
+	testing.expect(t, math.abs(f64(e.y) - 0.4) < 1e-4)
+	testing.expect(t, math.abs(f64(e.z) - (-0.3)) < 1e-4)
+
+	_, bad_3d := node_3d_create({0, 100})
+	testing.expect(t, !bad_3d)
+	n3d, ok_3d := node_3d_create({128, 96})
+	testing.expect(t, ok_3d)
+	defer node_destroy(&n3d)
+	testing.expect_value(t, node_3d_viewport_size(n3d), Size{128, 96})
+
+	_, bad_ref := reference_create_file("")
+	testing.expect(t, !bad_ref)
+	_, bad_ref_path := reference_create_file_path("")
+	testing.expect(t, !bad_ref_path)
+}

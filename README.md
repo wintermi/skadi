@@ -58,9 +58,13 @@ All tools (`odin`, `ols`/`odinfmt`) are pinned in [mise.toml](mise.toml):
 
 ```sh
 mise install
-mise run verify        # fmt:check, check, test, build
-mise run test          # run all package tests
-mise run example       # build and run examples/hello
+mise run verify                # fmt:check, check, test, build
+mise run test                  # run all package tests
+mise run example               # run examples/hello
+mise run example physics       # run examples/physics
+mise run example input         # run examples/input
+mise run example effects       # run examples/effects
+mise run example tilemap       # run examples/tilemap
 ```
 
 ## License

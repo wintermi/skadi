@@ -36,5 +36,9 @@ matrix_float4x4 :: struct {
 	columns: [4]vector_float4,
 }
 
+simd_quatf :: struct {
+	vector: vector_float4,
+}
+
 @(export)
 foreign import lib "system:SpriteKit.framework"

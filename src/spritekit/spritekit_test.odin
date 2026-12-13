@@ -12,6 +12,7 @@ import CG "core:sys/darwin/CoreGraphics"
 import "core:testing"
 import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
+import MTL "vendor:darwin/Metal"
 
 @(test)
 test_odin_scene_delegate_dispatch_and_clear :: proc(t: ^testing.T) {
@@ -422,4 +423,65 @@ test_warp_geometry_grid_vertex_roundtrip_and_replace :: proc(t: ^testing.T) {
 	center := warped->destPositionAtIndex(4)
 	testing.expect(t, math.abs(f64(simd.extract(center, 0)) - 0.6) < 1e-5)
 	testing.expect(t, math.abs(f64(simd.extract(center, 1)) - 0.4) < 1e-5)
+}
+
+@(test)
+test_transform_node_simd_euler_and_quaternion_abi :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	tn := TransformNode.alloc()->init()
+	defer tn->release()
+
+	tn->setEulerAngles(vector_float3{0.25, -0.5, 0.75, 0.0})
+	e := tn->eulerAngles()
+	testing.expect(t, math.abs(f64(simd.extract(e, 0)) - 0.25) < 1e-4)
+	testing.expect(t, math.abs(f64(simd.extract(e, 1)) - (-0.5)) < 1e-4)
+	testing.expect(t, math.abs(f64(simd.extract(e, 2)) - 0.75) < 1e-4)
+
+	tn->setQuaternion(simd_quatf{vector = vector_float4{0, 0, 0, 1}})
+	q := tn->quaternion()
+	testing.expect(t, math.abs(f64(simd.extract(q.vector, 3)) - 1.0) < 1e-4)
+}
+
+@(test)
+test_renderer_drives_scene_update_offscreen :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	State :: struct {
+		ticks:     int,
+		last_time: f64,
+	}
+	state := State{}
+	del := OdinSceneDelegate {
+		update = proc "c" (
+			self: ^OdinSceneDelegate,
+			current_time: NS.TimeInterval,
+			scene: ^Scene,
+		) {
+			_ = scene
+			s := (^State)(self.user_data)
+			s.ticks += 1
+			s.last_time = f64(current_time)
+		},
+		user_data = &state,
+	}
+
+	scene := Scene.alloc()->initWithSize(CG.Size{320, 240})
+	defer scene->release()
+	scene->setOdinDelegate(&del)
+
+	renderer := Renderer.rendererWithDevice(device)
+	testing.expect(t, renderer != nil)
+	renderer->setScene(scene)
+	renderer->updateAtTime(NS.TimeInterval(1.0))
+	renderer->updateAtTime(NS.TimeInterval(1.5))
+
+	testing.expect(t, state.ticks >= 1)
+	testing.expect(t, math.abs(state.last_time - 1.5) < 1e-5)
 }

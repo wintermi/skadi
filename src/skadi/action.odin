@@ -374,6 +374,24 @@ action_warp_to :: proc(grid: Warp_Grid, duration: f64) -> Action {
 	return Action{raw = SK.Action.warpTo(grid.raw, NS.TimeInterval(duration))}
 }
 
+// Inverse kinematics reach actions
+
+action_reach_to :: proc(point: Vec2, root: Node, duration: f64) -> Action {
+	if root.raw == nil {
+		return action_wait(0)
+	}
+	return Action {
+		raw = SK.Action.reachTo(vec2_to_cg_point(point), root.raw, NS.TimeInterval(duration)),
+	}
+}
+
+action_reach_to_node :: proc(target: Node, root: Node, duration: f64) -> Action {
+	if target.raw == nil || root.raw == nil {
+		return action_wait(0)
+	}
+	return Action{raw = SK.Action.reachToNode(target.raw, root.raw, NS.TimeInterval(duration))}
+}
+
 @(private)
 actions_to_ns_array :: proc(actions: []Action) -> ^NS.Array {
 	if len(actions) == 0 {

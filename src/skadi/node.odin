@@ -341,6 +341,24 @@ node_set_physics_body :: proc(n: Node, body: Physics_Body) {
 	n.raw->setPhysicsBody(body.raw)
 }
 
+// Constraints
+
+node_set_constraints :: proc(n: Node, constraints: []Constraint) {
+	if n.raw == nil {
+		return
+	}
+	scoped_autoreleasepool()
+	arr := constraints_to_ns_array(constraints)
+	n.raw->setConstraints(arr)
+}
+
+node_set_reach_constraints :: proc(n: Node, rc: Reach_Constraints) {
+	if n.raw == nil {
+		return
+	}
+	n.raw->setReachConstraints(rc.raw)
+}
+
 // Actions
 
 node_run_action :: proc(n: Node, action: Action) {

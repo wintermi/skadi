@@ -321,6 +321,19 @@ foreign lib {
 
 	@(objc_type = Action, objc_selector = "animateWithWarps:times:restore:", objc_name = "animateWithWarps_times_restore", objc_is_class_method = true)
 	Action_animateWithWarps_times_restore :: proc(warps: ^NS.Array, times: ^NS.Array, restore: bool) -> ^Action ---
+
+	// Inverse kinematics reach actions
+	@(objc_type = Action, objc_selector = "reachTo:rootNode:duration:", objc_name = "reachTo_rootNode_duration", objc_is_class_method = true)
+	Action_reachTo_rootNode_duration :: proc(position: CG.Point, root: ^Node, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "reachTo:rootNode:velocity:", objc_name = "reachTo_rootNode_velocity", objc_is_class_method = true)
+	Action_reachTo_rootNode_velocity :: proc(position: CG.Point, root: ^Node, velocity: CG.Float) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "reachToNode:rootNode:duration:", objc_name = "reachToNode_rootNode_duration", objc_is_class_method = true)
+	Action_reachToNode_rootNode_duration :: proc(node: ^Node, root: ^Node, sec: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "reachToNode:rootNode:velocity:", objc_name = "reachToNode_rootNode_velocity", objc_is_class_method = true)
+	Action_reachToNode_rootNode_velocity :: proc(node: ^Node, root: ^Node, velocity: CG.Float) -> ^Action ---
 }
 
 @(objc_type = Action, objc_name = "rotateToAngle", objc_is_class_method = true)
@@ -383,4 +396,16 @@ Action_applyImpulse :: proc {
 Action_animateWithWarps :: proc {
 	Action_animateWithWarps_times,
 	Action_animateWithWarps_times_restore,
+}
+
+@(objc_type = Action, objc_name = "reachTo", objc_is_class_method = true)
+Action_reachTo :: proc {
+	Action_reachTo_rootNode_duration,
+	Action_reachTo_rootNode_velocity,
+}
+
+@(objc_type = Action, objc_name = "reachToNode", objc_is_class_method = true)
+Action_reachToNode :: proc {
+	Action_reachToNode_rootNode_duration,
+	Action_reachToNode_rootNode_velocity,
 }

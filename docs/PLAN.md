@@ -55,5 +55,7 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - Idiomatic `src/skadi/` layer: `Texture_Atlas`, `Mutable_Texture`, `texture_create_normal_map`, `Crop`, `Light`, `Effect`, `Emitter`, `Keyframe_Sequence`, `Shader`, `Uniform`, `Attribute`/`Attribute_Value`, `Warp_Grid`, `action_warp_to`, and sprite/shape/effect lighting & shader helpers.
   - Behavioural tests for both `src/spritekit/` and `src/skadi/`, plus visual effects demo in `examples/effects/`.
 
-- [ ] **Milestone 5 — Tile Maps, Constraints & Advanced Rendering**
-  - Bindings & wrappers: `SKTileDefinition`, `SKTileSet`, `SKTileMapNode`, `SKConstraint`, `SKReachConstraints`, `SKReferenceNode`, `SKTransformNode`, `SK3DNode`, `SKRenderer` (Metal offscreen/custom rendering).
+- [x] **Milestone 5 — Tile Maps, Constraints & Advanced Rendering**
+  - Bindings (`src/spritekit/`): `SKTileDefinition`, `SKTileSet`/`SKTileGroup`/`SKTileGroupRule`, `SKTileMapNode`, `SKConstraint`/`SKRange`, `SKReachConstraints`, `SKReferenceNode`, `SKTransformNode`, `SK3DNode`, `SKRenderer` (Metal integration), `simd_quatf`, `Node.constraints`/`reachConstraints`, and IK reach `SKAction`s.
+  - Idiomatic `src/skadi/` layer: `Tile_Definition`, `Tile_Rule`, `Tile_Group`, `Tile_Set`, `Tile_Map`, `Range`, `Constraint`, `Reach_Constraints`, `Reference`, `Transform_Node`, `Node_3D`, `Renderer` (Metal), and IK reach actions.
+  - Behavioural tests for both `src/spritekit/` and `src/skadi/` (including headless `SKRenderer` simulation + constraint solving), plus interactive demo in `examples/tilemap/`.
