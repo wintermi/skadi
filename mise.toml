@@ -5,8 +5,9 @@ ols = { version = "dev-2026-11", rename_exe = { "ols-*" = "ols", "odinfmt-*" = "
 [env]
 SKADI_SRC = "src"
 SKADI_FLAGS = "-vet -strict-style -collection:skadi=src"
-# A test that leaks or frees what it did not allocate fails.
-SKADI_TEST_FLAGS = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+# Fail on leaks/bad frees, and serialize tests because AppKit/SpriteKit's SKView/SKRenderer
+# race inside Metal's shader library when initialized concurrently on multiple threads.
+SKADI_TEST_FLAGS = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1"
 SKADI_MIN_MACOS = "14.0"
 
 [tasks.check]
