@@ -24,6 +24,7 @@ Physics_Demo :: struct {
 demo: Physics_Demo
 
 on_contact_begin :: proc(contact: skadi.Physics_Contact, user_data: rawptr) {
+	defer free_all(context.temp_allocator)
 	st := (^Physics_Demo)(user_data)
 	st.contact_count += 1
 	skadi.label_set_text(st.hud_label, fmt.tprintf("Contacts: %d", st.contact_count))

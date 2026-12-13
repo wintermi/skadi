@@ -92,6 +92,7 @@ on_scroll :: proc(scene: skadi.Scene, ev: skadi.Scroll_Event, user_data: rawptr)
 
 on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	_ = scene
+	defer free_all(context.temp_allocator)
 	st := (^Input_Demo)(user_data)
 	dt := 0.0
 	if st.has_time {

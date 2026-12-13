@@ -8,6 +8,7 @@ package skadi
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:sync"
 import ObjC "core:sys/darwin/ObjectiveC"
 import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
@@ -202,6 +203,9 @@ Scene_Delegate_Ivars :: struct {
 scene_callback_key: u8
 
 @(private = "file")
+scene_class_mutex: sync.Mutex
+
+@(private = "file")
 scene_callback_delegate_class :: proc "c" () -> ObjC.Class {
 	update :: proc "c" (
 		self: ObjC.id,
@@ -260,6 +264,13 @@ scene_callback_delegate_class :: proc "c" () -> ObjC.Class {
 		}
 	}
 
+	@(static) cached: ObjC.Class
+	if cls := sync.atomic_load_explicit(&cached, .Acquire); cls != nil {
+		return cls
+	}
+	sync.mutex_lock(&scene_class_mutex)
+	defer sync.mutex_unlock(&scene_class_mutex)
+
 	cls := ObjC.objc_lookUpClass("SkadiSceneCallbackDelegate")
 	if cls == nil {
 		cls = ObjC.objc_allocateClassPair(
@@ -302,5 +313,6 @@ scene_callback_delegate_class :: proc "c" () -> ObjC.Class {
 		}
 		ObjC.objc_registerClassPair(cls)
 	}
+	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
 }

@@ -74,6 +74,8 @@ run :: proc(config: App_Config) {
 
 	frame := NS.Rect{{0, 0}, {size.width, size.height}}
 	window := NS.Window.alloc()->initWithContentRect(frame, style, .Buffered, false)
+	// Disable auto-release on close so our deferred release is always the single balanced release.
+	window->setReleasedWhenClosed(false)
 	defer window->release()
 
 	if len(config.title) > 0 {
@@ -123,6 +125,7 @@ run :: proc(config: App_Config) {
 					active_config.on_ready(active_app)
 				}
 				active_app.window->makeKeyAndOrderFront(nil)
+				active_app.window->makeFirstResponder(active_app.view.raw)
 				NS.Application.sharedApplication()->activateIgnoringOtherApps(true)
 			},
 			applicationShouldTerminateAfterLastWindowClosed = proc(

@@ -8,8 +8,10 @@ package spritekit
 
 import "core:math"
 import "core:simd"
+import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
 import "core:testing"
+import "core:thread"
 import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
 import MTL "vendor:darwin/Metal"
@@ -484,4 +486,56 @@ test_renderer_drives_scene_update_offscreen :: proc(t: ^testing.T) {
 
 	testing.expect(t, state.ticks >= 1)
 	testing.expect(t, math.abs(state.last_time - 1.5) < 1e-5)
+}
+
+@(test)
+test_concurrent_delegate_and_input_class_registration :: proc(t: ^testing.T) {
+	NUM_THREADS :: 8
+	Shared :: struct {
+		barrier: sync.Barrier,
+		ok:      [NUM_THREADS]bool,
+	}
+	shared := Shared{}
+	sync.barrier_init(&shared.barrier, NUM_THREADS)
+
+	worker :: proc(th: ^thread.Thread) {
+		NS.scoped_autoreleasepool()
+		sh := (^Shared)(th.data)
+		idx := th.user_index
+		sync.barrier_wait(&sh.barrier)
+
+		scene := Scene_allocInputScene(CG.Size{100, 100})
+		defer scene->release()
+		s_del := OdinSceneDelegate{}
+		i_h := OdinInputHandler{}
+		p_del := OdinPhysicsContactDelegate{}
+
+		scene->setOdinDelegate(&s_del)
+		scene->setOdinInputHandler(&i_h)
+		scene->physicsWorld()->setOdinContactDelegate(&p_del)
+
+		sh.ok[idx] =
+			scene->odinDelegate() == &s_del &&
+			scene->odinInputHandler() == &i_h &&
+			scene->physicsWorld()->odinContactDelegate() == &p_del
+
+		scene->setOdinDelegate(nil)
+		scene->setOdinInputHandler(nil)
+		scene->physicsWorld()->setOdinContactDelegate(nil)
+	}
+
+	threads: [NUM_THREADS]^thread.Thread
+	for i in 0 ..< NUM_THREADS {
+		threads[i] = thread.create(worker)
+		threads[i].data = &shared
+		threads[i].user_index = i
+		thread.start(threads[i])
+	}
+	for th in threads {
+		thread.join(th)
+		thread.destroy(th)
+	}
+	for ok in shared.ok {
+		testing.expect(t, ok)
+	}
 }

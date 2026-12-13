@@ -8,8 +8,10 @@ package skadi
 
 import "core:fmt"
 import "core:math"
+import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
 import "core:testing"
+import "core:thread"
 import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
 
@@ -968,4 +970,56 @@ test_transform_node_3d_and_reference_validation :: proc(t: ^testing.T) {
 	testing.expect(t, !bad_ref)
 	_, bad_ref_path := reference_create_file_path("")
 	testing.expect(t, !bad_ref_path)
+}
+
+@(test)
+test_concurrent_callback_registration :: proc(t: ^testing.T) {
+	NUM_THREADS :: 8
+	Shared :: struct {
+		barrier: sync.Barrier,
+		ok:      [NUM_THREADS]bool,
+	}
+	shared := Shared{}
+	sync.barrier_init(&shared.barrier, NUM_THREADS)
+
+	worker :: proc(th: ^thread.Thread) {
+		scoped_autoreleasepool()
+		sh := (^Shared)(th.data)
+		idx := th.user_index
+		sync.barrier_wait(&sh.barrier)
+
+		scene := scene_create({100, 100})
+		defer scene_destroy(&scene)
+
+		scene_set_callbacks(scene, Scene_Callbacks{})
+		scene_set_input_callbacks(scene, Input_Callbacks{})
+		physics_world_set_contact_callbacks(
+			scene_physics_world(scene),
+			Physics_Contact_Callbacks{},
+		)
+
+		sh.ok[idx] =
+			scene_raw(scene)->delegate() != nil &&
+			scene_raw(scene)->odinInputHandler() != nil &&
+			scene_physics_world(scene).raw->contactDelegate() != nil
+
+		scene_clear_callbacks(scene)
+		scene_clear_input_callbacks(scene)
+		physics_world_clear_contact_callbacks(scene_physics_world(scene))
+	}
+
+	threads: [NUM_THREADS]^thread.Thread
+	for i in 0 ..< NUM_THREADS {
+		threads[i] = thread.create(worker)
+		threads[i].data = &shared
+		threads[i].user_index = i
+		thread.start(threads[i])
+	}
+	for th in threads {
+		thread.join(th)
+		thread.destroy(th)
+	}
+	for ok in shared.ok {
+		testing.expect(t, ok)
+	}
 }

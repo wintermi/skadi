@@ -8,6 +8,7 @@ package skadi
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:sync"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
 
@@ -84,7 +85,7 @@ Key_Modifiers :: NS.EventModifierFlags
 Key_Event :: struct {
 	key:        Key_Code,
 	key_code:   u16,
-	characters: string,
+	characters: string, // Valid only for the duration of the callback; clone if storing.
 	is_repeat:  bool,
 	modifiers:  Key_Modifiers,
 }
@@ -236,7 +237,17 @@ Input_Bridge_Ivars :: struct {
 input_bridge_key: u8
 
 @(private = "file")
+input_class_mutex: sync.Mutex
+
+@(private = "file")
 input_bridge_class :: proc "c" () -> ObjC.Class {
+	@(static) cached: ObjC.Class
+	if cls := sync.atomic_load_explicit(&cached, .Acquire); cls != nil {
+		return cls
+	}
+	sync.mutex_lock(&input_class_mutex)
+	defer sync.mutex_unlock(&input_class_mutex)
+
 	cls := ObjC.objc_lookUpClass("SkadiInputCallbackBridge")
 	if cls == nil {
 		cls = ObjC.objc_allocateClassPair(
@@ -246,6 +257,7 @@ input_bridge_class :: proc "c" () -> ObjC.Class {
 		)
 		ObjC.objc_registerClassPair(cls)
 	}
+	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
 }
 

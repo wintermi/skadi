@@ -9,6 +9,7 @@ package skadi
 import "base:intrinsics"
 import "base:runtime"
 import "core:simd"
+import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
@@ -912,6 +913,9 @@ Physics_Contact_Delegate_Ivars :: struct {
 physics_contact_callback_key: u8
 
 @(private = "file")
+physics_class_mutex: sync.Mutex
+
+@(private = "file")
 contact_from_raw :: proc(raw: ^SK.PhysicsContact) -> Physics_Contact {
 	if raw == nil {
 		return {}
@@ -942,6 +946,13 @@ physics_contact_delegate_class :: proc "c" () -> ObjC.Class {
 		}
 	}
 
+	@(static) cached: ObjC.Class
+	if cls := sync.atomic_load_explicit(&cached, .Acquire); cls != nil {
+		return cls
+	}
+	sync.mutex_lock(&physics_class_mutex)
+	defer sync.mutex_unlock(&physics_class_mutex)
+
 	cls := ObjC.objc_lookUpClass("SkadiPhysicsContactCallbackDelegate")
 	if cls == nil {
 		cls = ObjC.objc_allocateClassPair(
@@ -966,6 +977,7 @@ physics_contact_delegate_class :: proc "c" () -> ObjC.Class {
 		}
 		ObjC.objc_registerClassPair(cls)
 	}
+	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
 }
 

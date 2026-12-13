@@ -7,6 +7,7 @@
 package spritekit
 
 import "base:intrinsics"
+import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
@@ -195,6 +196,9 @@ odin_physics_contact_delegate_key: u8
 odin_input_handler_key: u8
 
 @(private = "file")
+class_reg_mutex: sync.Mutex
+
+@(private = "file")
 odin_scene_delegate_class :: proc "c" () -> ObjC.Class {
 	update :: proc "c" (
 		self: ObjC.id,
@@ -231,6 +235,13 @@ odin_scene_delegate_class :: proc "c" () -> ObjC.Class {
 			del->didFinishUpdate(scene)
 		}
 	}
+
+	@(static) cached: ObjC.Class
+	if cls := sync.atomic_load_explicit(&cached, .Acquire); cls != nil {
+		return cls
+	}
+	sync.mutex_lock(&class_reg_mutex)
+	defer sync.mutex_unlock(&class_reg_mutex)
 
 	cls := ObjC.objc_lookUpClass("SkadiSKSceneDelegate")
 	if cls == nil {
@@ -274,6 +285,7 @@ odin_scene_delegate_class :: proc "c" () -> ObjC.Class {
 		}
 		ObjC.objc_registerClassPair(cls)
 	}
+	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
 }
 
@@ -291,6 +303,13 @@ odin_view_delegate_class :: proc "c" () -> ObjC.Class {
 		}
 		return true
 	}
+
+	@(static) cached: ObjC.Class
+	if cls := sync.atomic_load_explicit(&cached, .Acquire); cls != nil {
+		return cls
+	}
+	sync.mutex_lock(&class_reg_mutex)
+	defer sync.mutex_unlock(&class_reg_mutex)
 
 	cls := ObjC.objc_lookUpClass("SkadiSKViewDelegate")
 	if cls == nil {
@@ -310,6 +329,7 @@ odin_view_delegate_class :: proc "c" () -> ObjC.Class {
 		}
 		ObjC.objc_registerClassPair(cls)
 	}
+	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
 }
 
@@ -327,6 +347,13 @@ odin_physics_contact_delegate_class :: proc "c" () -> ObjC.Class {
 			del->didEndContact(contact)
 		}
 	}
+
+	@(static) cached: ObjC.Class
+	if cls := sync.atomic_load_explicit(&cached, .Acquire); cls != nil {
+		return cls
+	}
+	sync.mutex_lock(&class_reg_mutex)
+	defer sync.mutex_unlock(&class_reg_mutex)
 
 	cls := ObjC.objc_lookUpClass("SkadiSKPhysicsContactDelegate")
 	if cls == nil {
@@ -352,11 +379,19 @@ odin_physics_contact_delegate_class :: proc "c" () -> ObjC.Class {
 		}
 		ObjC.objc_registerClassPair(cls)
 	}
+	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
 }
 
 @(private = "file")
 odin_input_box_class :: proc "c" () -> ObjC.Class {
+	@(static) cached: ObjC.Class
+	if cls := sync.atomic_load_explicit(&cached, .Acquire); cls != nil {
+		return cls
+	}
+	sync.mutex_lock(&class_reg_mutex)
+	defer sync.mutex_unlock(&class_reg_mutex)
+
 	cls := ObjC.objc_lookUpClass("SkadiSKInputHandlerBox")
 	if cls == nil {
 		cls = ObjC.objc_allocateClassPair(
@@ -366,6 +401,7 @@ odin_input_box_class :: proc "c" () -> ObjC.Class {
 		)
 		ObjC.objc_registerClassPair(cls)
 	}
+	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
 }
 
@@ -452,6 +488,13 @@ odin_input_scene_class :: proc "c" () -> ObjC.Class {
 			h->scrollWheel((^Scene)(self), event)
 		}
 	}
+
+	@(static) cached: ObjC.Class
+	if cls := sync.atomic_load_explicit(&cached, .Acquire); cls != nil {
+		return cls
+	}
+	sync.mutex_lock(&class_reg_mutex)
+	defer sync.mutex_unlock(&class_reg_mutex)
 
 	cls := ObjC.objc_lookUpClass("SkadiSKInputScene")
 	if cls == nil {
@@ -552,5 +595,6 @@ odin_input_scene_class :: proc "c" () -> ObjC.Class {
 		)
 		ObjC.objc_registerClassPair(cls)
 	}
+	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
 }
