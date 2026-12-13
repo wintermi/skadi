@@ -12,10 +12,7 @@ import "skadi:skadi"
 LIGHT_CAT :: u32(1) << 0
 
 Effects_Demo :: struct {
-	light:      skadi.Light,
-	u_time:     skadi.Uniform,
-	start_time: f64,
-	started:    bool,
+	light: skadi.Light,
 }
 
 @(private = "file")
@@ -53,17 +50,6 @@ make_soft_dot_texture :: proc(size: int) -> (skadi.Texture, bool) {
 		}
 	}
 	return skadi.texture_create_rgba8(pixels, size, size)
-}
-
-on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
-	_ = scene
-	st := (^Effects_Demo)(user_data)
-	if !st.started {
-		st.start_time = current_time
-		st.started = true
-	}
-	t := f32(current_time - st.start_time)
-	skadi.uniform_set_float(st.u_time, t)
 }
 
 on_mouse_move :: proc(scene: skadi.Scene, ev: skadi.Mouse_Event, user_data: rawptr) {
@@ -108,8 +94,7 @@ on_ready :: proc(app: ^skadi.App) {
 	skadi.node_add_child(scene, light)
 
 	// Custom fragment shader + animated Warp_Grid distortion on the left.
-	u_time, _ := skadi.uniform_create_float("u_time", 0)
-	if sh, sh_ok := skadi.shader_create(SHADER_WAVE, []skadi.Uniform{u_time}); sh_ok {
+	if sh, sh_ok := skadi.shader_create(SHADER_WAVE); sh_ok {
 		defer skadi.shader_destroy(&sh)
 		orb := skadi.sprite_create_color(skadi.COLOR_WHITE, {180, 180})
 		defer skadi.node_destroy(&orb)
@@ -183,26 +168,13 @@ on_ready :: proc(app: ^skadi.App) {
 	skadi.node_set_position(title, {center.x, size.height - 28})
 	skadi.node_add_child(scene, title)
 
-	demo = Effects_Demo {
-		light  = light,
-		u_time = u_time,
-	}
-
-	skadi.scene_set_callbacks(
-		scene,
-		skadi.Scene_Callbacks{on_update = on_update, user_data = &demo},
-	)
+	demo.light = light
 	skadi.scene_set_input_callbacks(
 		scene,
 		skadi.Input_Callbacks{on_mouse_moved = on_mouse_move, user_data = &demo},
 	)
 
 	skadi.app_present_scene(app, scene)
-}
-
-on_will_terminate :: proc(app: ^skadi.App) {
-	_ = app
-	skadi.uniform_destroy(&demo.u_time)
 }
 
 main :: proc() {
@@ -217,7 +189,6 @@ main :: proc() {
 			ignores_sibling_order = true,
 			preferred_fps = 60,
 			on_ready = on_ready,
-			on_will_terminate = on_will_terminate,
 		},
 	)
 }
