@@ -6,6 +6,7 @@
 
 package skadi
 
+import "base:runtime"
 import "core:strings"
 import CG "core:sys/darwin/CoreGraphics"
 import NS "vendor:darwin/AppKit"
@@ -139,14 +140,50 @@ cg_to_rect :: proc(r: CG.Rect) -> Rect {
 }
 
 // Allocates an owned NSString copying UTF-8 bytes from an Odin string. Caller must release.
+// Invalid UTF-8 is replaced with U+FFFD so the result is never nil.
 @(private)
 ns_string_from_odin :: proc(s: string) -> ^NS.String {
 	if len(s) == 0 {
 		return NS.String.alloc()->init()
 	}
+	ns := NS.String.alloc()->initWithBytes(raw_data(s), NS.UInteger(len(s)), NS.UTF8StringEncoding)
+	if ns != nil {
+		return ns
+	}
+	valid := strings.to_valid_utf8(s, "\uFFFD", context.temp_allocator)
+	defer delete(valid, context.temp_allocator)
 	return(
-		NS.String.alloc()->initWithBytes(raw_data(s), NS.UInteger(len(s)), NS.UTF8StringEncoding) \
+		NS.String.alloc()->initWithBytes(
+			raw_data(valid),
+			NS.UInteger(len(valid)),
+			NS.UTF8StringEncoding,
+		) \
 	)
+}
+
+// A context captured for an Objective-C callback. The default temp allocator is
+// thread-local, so when captured it is rebound to whichever thread runs the callback.
+@(private)
+Callback_Context :: struct {
+	ctx:         runtime.Context,
+	thread_temp: bool,
+}
+
+@(private)
+callback_context_capture :: proc "contextless" (ctx: runtime.Context) -> Callback_Context {
+	return Callback_Context {
+		ctx = ctx,
+		thread_temp = ctx.temp_allocator.data == &runtime.global_default_temp_allocator_data,
+	}
+}
+
+@(private)
+callback_context_resolve :: proc "contextless" (cc: Callback_Context) -> runtime.Context {
+	ctx := cc.ctx
+	if cc.thread_temp {
+		ctx.temp_allocator.data = &runtime.global_default_temp_allocator_data
+	}
+	return ctx
 }
 
 @(private)

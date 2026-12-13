@@ -7,7 +7,6 @@
 package skadi
 
 import "base:intrinsics"
-import "base:runtime"
 import "core:sync"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
@@ -167,7 +166,7 @@ view_set_callbacks :: proc(v: View, callbacks: View_Callbacks, cb_context := con
 	)
 	ivars := (^View_Delegate_Ivars)(ObjC.object_getIndexedIvars(obj))
 	ivars.callbacks = callbacks
-	ivars.ctx = cb_context
+	ivars.ctx = callback_context_capture(cb_context)
 
 	ObjC.objc_setAssociatedObject(v.raw, &view_callback_key, obj, .Retain)
 	obj->release()
@@ -185,7 +184,7 @@ view_clear_callbacks :: proc(v: View) {
 @(private = "file")
 View_Delegate_Ivars :: struct {
 	callbacks: View_Callbacks,
-	ctx:       runtime.Context,
+	ctx:       Callback_Context,
 }
 
 @(private = "file")
@@ -204,7 +203,7 @@ view_callback_delegate_class :: proc "c" () -> ObjC.Class {
 	) -> bool {
 		ivars := (^View_Delegate_Ivars)(ObjC.object_getIndexedIvars(self))
 		if ivars.callbacks.should_render != nil {
-			context = ivars.ctx
+			context = callback_context_resolve(ivars.ctx)
 			return ivars.callbacks.should_render(
 				View{raw = raw_view},
 				f64(time),

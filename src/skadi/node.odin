@@ -199,15 +199,30 @@ node_set_name :: proc(n: Node, name: string) {
 
 // Hierarchy
 
+// False for nil handles or when parenting child under parent would form a cycle,
+// which SpriteKit rejects by throwing.
+@(private = "file")
+node_can_adopt :: proc(parent: Node, child: Node) -> bool {
+	if parent.raw == nil || child.raw == nil || parent.raw == child.raw {
+		return false
+	}
+	return !parent.raw->inParentHierarchy(child.raw)
+}
+
+// No-op if child already has a parent (SpriteKit throws), or is parent or one of its ancestors.
 node_add_child :: proc(parent: Node, child: Node) {
-	if parent.raw == nil || child.raw == nil {
+	if !node_can_adopt(parent, child) || child.raw->parent() != nil {
 		return
 	}
 	parent.raw->addChild(child.raw)
 }
 
+// No-op if index is outside 0..=node_child_count(parent), or under node_add_child's conditions.
 node_insert_child :: proc(parent: Node, child: Node, index: int) {
-	if parent.raw == nil || child.raw == nil {
+	if !node_can_adopt(parent, child) || child.raw->parent() != nil {
+		return
+	}
+	if index < 0 || index > node_child_count(parent) {
 		return
 	}
 	parent.raw->insertChild(child.raw, NS.Integer(index))
@@ -227,8 +242,9 @@ node_remove_all_children :: proc(n: Node) {
 	n.raw->removeAllChildren()
 }
 
+// No-op if new_parent is n or one of its descendants.
 node_move_to_parent :: proc(n: Node, new_parent: Node) {
-	if n.raw == nil || new_parent.raw == nil {
+	if !node_can_adopt(new_parent, n) {
 		return
 	}
 	n.raw->moveToParent(new_parent.raw)

@@ -7,7 +7,6 @@
 package skadi
 
 import "base:intrinsics"
-import "base:runtime"
 import "core:sync"
 import ObjC "core:sys/darwin/ObjectiveC"
 import AV "vendor:darwin/AVFoundation"
@@ -177,7 +176,7 @@ scene_set_callbacks :: proc(s: Scene, callbacks: Scene_Callbacks, cb_context := 
 	)
 	ivars := (^Scene_Delegate_Ivars)(ObjC.object_getIndexedIvars(obj))
 	ivars.callbacks = callbacks
-	ivars.ctx = cb_context
+	ivars.ctx = callback_context_capture(cb_context)
 
 	ObjC.objc_setAssociatedObject(raw_scene, &scene_callback_key, obj, .Retain)
 	obj->release()
@@ -196,7 +195,7 @@ scene_clear_callbacks :: proc(s: Scene) {
 @(private = "file")
 Scene_Delegate_Ivars :: struct {
 	callbacks: Scene_Callbacks,
-	ctx:       runtime.Context,
+	ctx:       Callback_Context,
 }
 
 @(private = "file")
@@ -215,7 +214,7 @@ scene_callback_delegate_class :: proc "c" () -> ObjC.Class {
 	) {
 		ivars := (^Scene_Delegate_Ivars)(ObjC.object_getIndexedIvars(self))
 		if ivars.callbacks.on_update != nil {
-			context = ivars.ctx
+			context = callback_context_resolve(ivars.ctx)
 			ivars.callbacks.on_update(
 				Scene{node = Node{raw = raw_scene}},
 				f64(current_time),
@@ -226,7 +225,7 @@ scene_callback_delegate_class :: proc "c" () -> ObjC.Class {
 	did_evaluate :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, raw_scene: ^SK.Scene) {
 		ivars := (^Scene_Delegate_Ivars)(ObjC.object_getIndexedIvars(self))
 		if ivars.callbacks.on_evaluate_actions != nil {
-			context = ivars.ctx
+			context = callback_context_resolve(ivars.ctx)
 			ivars.callbacks.on_evaluate_actions(
 				Scene{node = Node{raw = raw_scene}},
 				ivars.callbacks.user_data,
@@ -236,7 +235,7 @@ scene_callback_delegate_class :: proc "c" () -> ObjC.Class {
 	did_simulate :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, raw_scene: ^SK.Scene) {
 		ivars := (^Scene_Delegate_Ivars)(ObjC.object_getIndexedIvars(self))
 		if ivars.callbacks.on_simulate_physics != nil {
-			context = ivars.ctx
+			context = callback_context_resolve(ivars.ctx)
 			ivars.callbacks.on_simulate_physics(
 				Scene{node = Node{raw = raw_scene}},
 				ivars.callbacks.user_data,
@@ -246,7 +245,7 @@ scene_callback_delegate_class :: proc "c" () -> ObjC.Class {
 	did_constraints :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, raw_scene: ^SK.Scene) {
 		ivars := (^Scene_Delegate_Ivars)(ObjC.object_getIndexedIvars(self))
 		if ivars.callbacks.on_apply_constraints != nil {
-			context = ivars.ctx
+			context = callback_context_resolve(ivars.ctx)
 			ivars.callbacks.on_apply_constraints(
 				Scene{node = Node{raw = raw_scene}},
 				ivars.callbacks.user_data,
@@ -256,7 +255,7 @@ scene_callback_delegate_class :: proc "c" () -> ObjC.Class {
 	did_finish :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, raw_scene: ^SK.Scene) {
 		ivars := (^Scene_Delegate_Ivars)(ObjC.object_getIndexedIvars(self))
 		if ivars.callbacks.on_finish_update != nil {
-			context = ivars.ctx
+			context = callback_context_resolve(ivars.ctx)
 			ivars.callbacks.on_finish_update(
 				Scene{node = Node{raw = raw_scene}},
 				ivars.callbacks.user_data,

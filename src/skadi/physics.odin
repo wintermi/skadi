@@ -7,7 +7,6 @@
 package skadi
 
 import "base:intrinsics"
-import "base:runtime"
 import "core:simd"
 import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
@@ -790,8 +789,20 @@ physics_world_set_speed :: proc(w: Physics_World, speed: f64) {
 	w.raw->setSpeed(CG.Float(speed))
 }
 
+// No-op unless both joint bodies are attached to nodes already in a scene;
+// SpriteKit crashes on addJoint: otherwise.
 physics_world_add_joint :: proc(w: Physics_World, j: Physics_Joint) {
 	if w.raw == nil || j.raw == nil {
+		return
+	}
+	in_scene :: proc(b: ^SK.PhysicsBody) -> bool {
+		if b == nil {
+			return false
+		}
+		n := b->node()
+		return n != nil && n->scene() != nil
+	}
+	if !in_scene(j.raw->bodyA()) || !in_scene(j.raw->bodyB()) {
 		return
 	}
 	w.raw->addJoint(j.raw)
@@ -887,7 +898,7 @@ physics_world_set_contact_callbacks :: proc(
 	)
 	ivars := (^Physics_Contact_Delegate_Ivars)(ObjC.object_getIndexedIvars(obj))
 	ivars.callbacks = callbacks
-	ivars.ctx = cb_context
+	ivars.ctx = callback_context_capture(cb_context)
 
 	// Set contactDelegate before replacing the associated object so the assign property never dangles.
 	w.raw->setContactDelegate(obj)
@@ -906,7 +917,7 @@ physics_world_clear_contact_callbacks :: proc(w: Physics_World) {
 @(private = "file")
 Physics_Contact_Delegate_Ivars :: struct {
 	callbacks: Physics_Contact_Callbacks,
-	ctx:       runtime.Context,
+	ctx:       Callback_Context,
 }
 
 @(private = "file")
@@ -934,14 +945,14 @@ physics_contact_delegate_class :: proc "c" () -> ObjC.Class {
 	did_begin :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, raw_contact: ^SK.PhysicsContact) {
 		ivars := (^Physics_Contact_Delegate_Ivars)(ObjC.object_getIndexedIvars(self))
 		if ivars.callbacks.on_begin != nil {
-			context = ivars.ctx
+			context = callback_context_resolve(ivars.ctx)
 			ivars.callbacks.on_begin(contact_from_raw(raw_contact), ivars.callbacks.user_data)
 		}
 	}
 	did_end :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, raw_contact: ^SK.PhysicsContact) {
 		ivars := (^Physics_Contact_Delegate_Ivars)(ObjC.object_getIndexedIvars(self))
 		if ivars.callbacks.on_end != nil {
-			context = ivars.ctx
+			context = callback_context_resolve(ivars.ctx)
 			ivars.callbacks.on_end(contact_from_raw(raw_contact), ivars.callbacks.user_data)
 		}
 	}

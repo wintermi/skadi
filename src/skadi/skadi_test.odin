@@ -6,6 +6,7 @@
 
 package skadi
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:sync"
@@ -1056,4 +1057,156 @@ test_concurrent_callback_registration :: proc(t: ^testing.T) {
 	for ok in shared.ok {
 		testing.expect(t, ok)
 	}
+}
+
+@(test)
+test_callback_context_rebinds_thread_temp_allocator :: proc(t: ^testing.T) {
+	// A context captured on a worker that has since exited must not keep pointing at
+	// that worker's thread-local temp arena.
+	captured: Callback_Context
+	worker :: proc(th: ^thread.Thread) {
+		(^Callback_Context)(th.data)^ = callback_context_capture(context)
+	}
+	th := thread.create(worker)
+	th.data = &captured
+	thread.start(th)
+	thread.join(th)
+	thread.destroy(th)
+
+	resolved := callback_context_resolve(captured)
+	testing.expect(t, resolved.temp_allocator.data == &runtime.global_default_temp_allocator_data)
+
+	// A caller-supplied temp allocator is kept as-is.
+	marker: int
+	custom := context
+	custom.temp_allocator = runtime.Allocator {
+		procedure = runtime.nil_allocator_proc,
+		data      = &marker,
+	}
+	kept := callback_context_resolve(callback_context_capture(custom))
+	testing.expect(t, kept.temp_allocator.data == &marker)
+}
+
+@(test)
+test_node_hierarchy_rejects_invalid_parenting :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	parent := node_create()
+	defer node_destroy(&parent)
+	child := node_create()
+	defer node_destroy(&child)
+	grandchild := node_create()
+	defer node_destroy(&grandchild)
+	other := node_create()
+	defer node_destroy(&other)
+
+	node_add_child(parent, child)
+	node_add_child(child, grandchild)
+
+	// Re-adding a parented node, self-parenting, and cycles would throw in SpriteKit.
+	node_add_child(other, child)
+	node_add_child(parent, child)
+	node_add_child(parent, parent)
+	node_add_child(grandchild, parent)
+	node_insert_child(grandchild, parent, 0)
+	testing.expect_value(t, node_child_count(parent), 1)
+	testing.expect_value(t, node_child_count(other), 0)
+	testing.expect_value(t, node_child_count(grandchild), 0)
+
+	node_move_to_parent(parent, grandchild)
+	node_move_to_parent(child, child)
+	got, _ := node_parent(child)
+	testing.expect(t, got.raw == parent.raw)
+
+	// Moving to an unrelated node still works.
+	node_move_to_parent(grandchild, other)
+	got, _ = node_parent(grandchild)
+	testing.expect(t, got.raw == other.raw)
+}
+
+@(test)
+test_node_insert_child_bounds :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	parent := node_create()
+	defer node_destroy(&parent)
+	a := node_create()
+	defer node_destroy(&a)
+	b := node_create()
+	defer node_destroy(&b)
+
+	node_insert_child(parent, a, -1)
+	node_insert_child(parent, a, 1)
+	testing.expect_value(t, node_child_count(parent), 0)
+
+	// index == count appends.
+	node_insert_child(parent, a, 0)
+	node_insert_child(parent, b, 1)
+	testing.expect_value(t, node_child_count(parent), 2)
+	second, _ := node_child_at(parent, 1)
+	testing.expect(t, second.raw == b.raw)
+}
+
+@(test)
+test_invalid_utf8_strings_do_not_become_nil :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	bad := "caf\xe9"
+	ns := ns_string_from_odin(bad)
+	testing.expect(t, ns != nil)
+	if ns != nil {
+		testing.expect_value(t, odin_string_from_ns(ns), "caf\uFFFD")
+		ns->release()
+	}
+
+	l := label_create()
+	defer node_destroy(&l)
+	label_set_text(l, bad)
+	testing.expect_value(t, label_text(l), "caf\uFFFD")
+
+	// Would throw on fileURLWithPath:nil before the fallback.
+	a, a_ok := audio_create_file_path("/nonexistent/caf\xe9.wav")
+	if a_ok {
+		node_destroy(&a)
+	}
+	v, v_ok := video_create_file_path("/nonexistent/caf\xe9.mov")
+	if v_ok {
+		node_destroy(&v)
+	}
+	r, r_ok := reference_create_file_path("/nonexistent/caf\xe9.sks")
+	if r_ok {
+		node_destroy(&r)
+	}
+}
+
+@(test)
+test_physics_world_add_joint_requires_bodies_in_scene :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	scene := scene_create({400, 400})
+	defer scene_destroy(&scene)
+	world := scene_physics_world(scene)
+
+	body_a, _ := physics_body_create_circle(12)
+	defer physics_body_destroy(&body_a)
+	body_b, _ := physics_body_create_circle(12)
+	defer physics_body_destroy(&body_b)
+	pin, pin_ok := physics_joint_pin_create(body_a, body_b, {200, 300})
+	testing.expect(t, pin_ok)
+	defer physics_joint_destroy(&pin)
+
+	// SpriteKit crashes on both of these without the guard.
+	physics_world_add_joint(world, pin)
+
+	a_node := node_create()
+	defer node_destroy(&a_node)
+	b_node := node_create()
+	defer node_destroy(&b_node)
+	node_set_physics_body(a_node, body_a)
+	node_set_physics_body(b_node, body_b)
+	physics_world_add_joint(world, pin)
+
+	node_add_child(scene, a_node)
+	node_add_child(scene, b_node)
+	physics_world_add_joint(world, pin)
 }

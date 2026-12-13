@@ -7,7 +7,6 @@
 package skadi
 
 import "base:intrinsics"
-import "base:runtime"
 import "core:sync"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
@@ -193,7 +192,7 @@ scene_set_input_callbacks :: proc(s: Scene, callbacks: Input_Callbacks, cb_conte
 	)
 	ivars := (^Input_Bridge_Ivars)(ObjC.object_getIndexedIvars(box))
 	ivars.callbacks = callbacks
-	ivars.ctx = cb_context
+	ivars.ctx = callback_context_capture(cb_context)
 	ivars.handler = SK.OdinInputHandler {
 		keyDown           = bridge_key_down,
 		keyUp             = bridge_key_up,
@@ -230,7 +229,7 @@ scene_clear_input_callbacks :: proc(s: Scene) {
 Input_Bridge_Ivars :: struct {
 	handler:   SK.OdinInputHandler,
 	callbacks: Input_Callbacks,
-	ctx:       runtime.Context,
+	ctx:       Callback_Context,
 }
 
 @(private = "file")
@@ -328,7 +327,7 @@ scroll_event_from_ns :: proc(scene: ^SK.Scene, event: ^NS.Event) -> Scroll_Event
 bridge_key_down :: proc "c" (h: ^SK.OdinInputHandler, raw_scene: ^SK.Scene, event: ^NS.Event) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_key_down != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_key_down(
 			Scene{node = Node{raw = raw_scene}},
 			key_event_from_ns(event),
@@ -341,7 +340,7 @@ bridge_key_down :: proc "c" (h: ^SK.OdinInputHandler, raw_scene: ^SK.Scene, even
 bridge_key_up :: proc "c" (h: ^SK.OdinInputHandler, raw_scene: ^SK.Scene, event: ^NS.Event) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_key_up != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_key_up(
 			Scene{node = Node{raw = raw_scene}},
 			key_event_from_ns(event),
@@ -358,7 +357,7 @@ bridge_flags_changed :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_flags_changed != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		mods: Key_Modifiers
 		if event != nil {
 			mods = event->modifierFlags()
@@ -379,7 +378,7 @@ bridge_left_mouse_down :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_down != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_down(
 			Scene{node = Node{raw = raw_scene}},
 			mouse_event_from_ns(raw_scene, event, .Left),
@@ -396,7 +395,7 @@ bridge_left_mouse_up :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_up != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_up(
 			Scene{node = Node{raw = raw_scene}},
 			mouse_event_from_ns(raw_scene, event, .Left),
@@ -413,7 +412,7 @@ bridge_left_mouse_dragged :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_dragged != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_dragged(
 			Scene{node = Node{raw = raw_scene}},
 			mouse_event_from_ns(raw_scene, event, .Left),
@@ -426,7 +425,7 @@ bridge_left_mouse_dragged :: proc "c" (
 bridge_mouse_moved :: proc "c" (h: ^SK.OdinInputHandler, raw_scene: ^SK.Scene, event: ^NS.Event) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_moved != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_moved(
 			Scene{node = Node{raw = raw_scene}},
 			mouse_event_from_ns(raw_scene, event, .Left),
@@ -443,7 +442,7 @@ bridge_right_mouse_down :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_down != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_down(
 			Scene{node = Node{raw = raw_scene}},
 			mouse_event_from_ns(raw_scene, event, .Right),
@@ -460,7 +459,7 @@ bridge_right_mouse_up :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_up != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_up(
 			Scene{node = Node{raw = raw_scene}},
 			mouse_event_from_ns(raw_scene, event, .Right),
@@ -477,7 +476,7 @@ bridge_right_mouse_dragged :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_dragged != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_dragged(
 			Scene{node = Node{raw = raw_scene}},
 			mouse_event_from_ns(raw_scene, event, .Right),
@@ -494,7 +493,7 @@ bridge_other_mouse_down :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_down != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		btn := Mouse_Button.Middle
 		if event != nil {
 			btn = mouse_button_from_number(int(event->buttonNumber()))
@@ -515,7 +514,7 @@ bridge_other_mouse_up :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_up != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		btn := Mouse_Button.Middle
 		if event != nil {
 			btn = mouse_button_from_number(int(event->buttonNumber()))
@@ -536,7 +535,7 @@ bridge_other_mouse_dragged :: proc "c" (
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_mouse_dragged != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		btn := Mouse_Button.Middle
 		if event != nil {
 			btn = mouse_button_from_number(int(event->buttonNumber()))
@@ -553,7 +552,7 @@ bridge_other_mouse_dragged :: proc "c" (
 bridge_scroll_wheel :: proc "c" (h: ^SK.OdinInputHandler, raw_scene: ^SK.Scene, event: ^NS.Event) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
 	if ivars.callbacks.on_scroll != nil {
-		context = ivars.ctx
+		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_scroll(
 			Scene{node = Node{raw = raw_scene}},
 			scroll_event_from_ns(raw_scene, event),
