@@ -1,0 +1,119 @@
+[tools]
+odin = "dev-2026-12"
+ols = { version = "dev-2026-11", rename_exe = { "ols-*" = "ols", "odinfmt-*" = "odinfmt" } }
+
+[env]
+SKADI_SRC = "src"
+SKADI_FLAGS = "-vet -strict-style -collection:skadi=src"
+# A test that leaks or frees what it did not allocate fails.
+SKADI_TEST_FLAGS = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+SKADI_MIN_MACOS = "14.0"
+
+[tasks.check]
+description = "Type-check and vet every package and example without building"
+run = '''
+set -eu
+for d in $(find {{env.SKADI_SRC}} -name '*.odin' -exec dirname {} \; | sort -u); do
+  odin check "$d" -no-entry-point {{env.SKADI_FLAGS}} -minimum-os-version:{{env.SKADI_MIN_MACOS}}
+done
+if [ -d examples ]; then
+  for d in $(find examples -name '*.odin' -exec dirname {} \; | sort -u); do
+    odin check "$d" {{env.SKADI_FLAGS}} -minimum-os-version:{{env.SKADI_MIN_MACOS}}
+  done
+fi
+'''
+
+[tasks.build]
+description = "Build all examples in debug mode"
+run = '''
+set -eu
+mkdir -p build/debug
+if [ -d examples ]; then
+  for d in $(find examples -mindepth 1 -maxdepth 1 -type d | sort); do
+    if ls "$d"/*.odin >/dev/null 2>&1; then
+      name=$(basename "$d")
+      odin build "$d" -out:"build/debug/$name" -debug {{env.SKADI_FLAGS}} -minimum-os-version:{{env.SKADI_MIN_MACOS}}
+    fi
+  done
+fi
+'''
+
+[tasks."build:release"]
+description = "Build all examples in optimised release mode"
+run = '''
+set -eu
+mkdir -p build/release
+if [ -d examples ]; then
+  for d in $(find examples -mindepth 1 -maxdepth 1 -type d | sort); do
+    if ls "$d"/*.odin >/dev/null 2>&1; then
+      name=$(basename "$d")
+      odin build "$d" -out:"build/release/$name" -o:speed {{env.SKADI_FLAGS}} -minimum-os-version:{{env.SKADI_MIN_MACOS}}
+    fi
+  done
+fi
+'''
+
+[tasks.example]
+description = "Build and run an example (mise run example [name], default: hello)"
+usage = 'arg "[name]" help="Example directory name under examples/" default="hello"'
+run = '''
+set -eu
+name="${usage_name:-hello}"
+mkdir -p build/debug
+odin build "examples/$name" -out:"build/debug/$name" -debug {{env.SKADI_FLAGS}} -minimum-os-version:{{env.SKADI_MIN_MACOS}}
+"build/debug/$name"
+'''
+
+[tasks.test]
+description = "Run the test suite of every package"
+run = '''
+set -eu
+mkdir -p build/test
+for d in $(find {{env.SKADI_SRC}} -name '*_test.odin' -exec dirname {} \; | sort -u); do
+  echo "== $d"
+  odin test "$d" -out:"build/test/$(echo "$d" | tr / _)" {{env.SKADI_FLAGS}} {{env.SKADI_TEST_FLAGS}} -minimum-os-version:{{env.SKADI_MIN_MACOS}}
+done
+'''
+
+[tasks."test:one"]
+description = "Run one package's tests, or a single test (mise run test:one src/skadi <test_proc>)"
+usage = '''
+arg "<dir>" help="The package directory, e.g. src/skadi or src/spritekit"
+arg "[test]" help="A test proc in it; all of them when omitted"
+'''
+run = '''
+set -eu
+mkdir -p build/test
+names=""
+if [ -n "${usage_test:-}" ]; then names="-define:ODIN_TEST_NAMES=$(basename "$usage_dir").$usage_test"; fi
+odin test "$usage_dir" -out:"build/test/$(echo "$usage_dir" | tr / _)" {{env.SKADI_FLAGS}} {{env.SKADI_TEST_FLAGS}} -minimum-os-version:{{env.SKADI_MIN_MACOS}} $names
+'''
+
+[tasks.fmt]
+description = "Format all Odin sources in place"
+run = '''
+set -eu
+odinfmt -w {{env.SKADI_SRC}}
+if [ -d examples ]; then odinfmt -w examples; fi
+'''
+
+[tasks."fmt:check"]
+description = "Fail if any Odin source is not formatted"
+run = '''
+set -eu
+dirs="{{env.SKADI_SRC}}"
+if [ -d examples ]; then dirs="$dirs examples"; fi
+status=0
+for f in $(find $dirs -name '*.odin' | sort); do
+  if ! odinfmt "$f" | diff -u "$f" - ; then status=1; fi
+done
+exit $status
+'''
+
+[tasks.verify]
+description = "Run every check: formatting, type-check and vet, tests, and example builds"
+depends = ["fmt:check", "check", "test", "build"]
+
+[tasks.clean]
+description = "Remove build artifacts"
+run = "rm -rf build"

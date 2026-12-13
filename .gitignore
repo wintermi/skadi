@@ -1,0 +1,6 @@
+/build/
+*.dSYM/
+.DS_Store
+
+# Local overrides
+mise.local.toml

@@ -1,0 +1,153 @@
+#+build darwin:default
+//*******************************************************************
+//  Copyright (c) 2026 Matthew Winter
+//  SPDX-License-Identifier: MIT
+//*******************************************************************
+
+package spritekit
+
+import "core:math"
+import CG "core:sys/darwin/CoreGraphics"
+import "core:testing"
+import NS "vendor:darwin/AppKit"
+
+@(test)
+test_odin_scene_delegate_dispatch_and_clear :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	State :: struct {
+		update_calls: int,
+		finish_calls: int,
+		last_time:    f64,
+		last_scene:   ^Scene,
+	}
+	state := State{}
+
+	del := OdinSceneDelegate {
+		update = proc "c" (
+			self: ^OdinSceneDelegate,
+			current_time: NS.TimeInterval,
+			scene: ^Scene,
+		) {
+			s := (^State)(self.user_data)
+			s.update_calls += 1
+			s.last_time = f64(current_time)
+			s.last_scene = scene
+		},
+		didFinishUpdate = proc "c" (self: ^OdinSceneDelegate, scene: ^Scene) {
+			s := (^State)(self.user_data)
+			s.finish_calls += 1
+			s.last_scene = scene
+		},
+		user_data = &state,
+	}
+
+	scene := Scene.alloc()->initWithSize(CG.Size{320, 240})
+	defer scene->release()
+
+	// Drain an inner pool to prove the associated object keeps the delegate alive.
+	{
+		NS.scoped_autoreleasepool()
+		scene->setOdinDelegate(&del)
+	}
+
+	testing.expect_value(t, scene->odinDelegate(), &del)
+
+	raw_del := scene->delegate()
+	testing.expect(t, raw_del != nil)
+
+	raw_del->update(NS.TimeInterval(12.5), scene)
+	raw_del->didFinishUpdateForScene(scene)
+
+	testing.expect_value(t, state.update_calls, 1)
+	testing.expect_value(t, state.finish_calls, 1)
+	testing.expect_value(t, state.last_time, 12.5)
+	testing.expect_value(t, state.last_scene, scene)
+
+	scene->setOdinDelegate(nil)
+	testing.expect(t, scene->odinDelegate() == nil)
+	testing.expect(t, scene->delegate() == nil)
+}
+
+@(test)
+test_odin_view_delegate_return_value_and_default :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	State :: struct {
+		allow:     bool,
+		last_time: f64,
+	}
+	state := State {
+		allow = false,
+	}
+
+	del := OdinViewDelegate {
+		shouldRenderAtTime = proc "c" (
+			self: ^OdinViewDelegate,
+			view: ^View,
+			time: NS.TimeInterval,
+		) -> bool {
+			_ = view
+			s := (^State)(self.user_data)
+			s.last_time = f64(time)
+			return s.allow
+		},
+		user_data = &state,
+	}
+
+	view := View.alloc()->initWithFrame(CG.Rect{{0, 0}, {320, 240}})
+	defer view->release()
+
+	{
+		NS.scoped_autoreleasepool()
+		view->setOdinDelegate(&del)
+	}
+
+	raw_del := view->delegate()
+	testing.expect(t, raw_del != nil)
+	testing.expect_value(t, raw_del->view(view, NS.TimeInterval(3.25)), false)
+	testing.expect_value(t, state.last_time, 3.25)
+
+	state.allow = true
+	testing.expect_value(t, raw_del->view(view, NS.TimeInterval(4.5)), true)
+	testing.expect_value(t, state.last_time, 4.5)
+
+	// Nil callback defaults to allowing render.
+	del.shouldRenderAtTime = nil
+	testing.expect_value(t, raw_del->view(view, NS.TimeInterval(5.0)), true)
+
+	view->setOdinDelegate(nil)
+	testing.expect(t, view->odinDelegate() == nil)
+}
+
+@(test)
+test_scene_graph_hierarchy_and_coordinate_conversion :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	scene := Scene.alloc()->initWithSize(CG.Size{800, 600})
+	defer scene->release()
+
+	parent := Node.alloc()->init()
+	defer parent->release()
+	parent->setPosition(CG.Point{100, 50})
+	parent->setScale(2.0)
+
+	child := SpriteNode.alloc()->initWithColor(NS.Color.whiteColor(), CG.Size{20, 20})
+	defer child->release()
+	child->setPosition(CG.Point{10, -5})
+
+	scene->addChild(parent)
+	parent->addChild(child)
+
+	testing.expect(t, child->inParentHierarchy(scene))
+	testing.expect_value(t, child->scene(), scene)
+
+	// Local (0, 0) on child -> parent (10, -5) -> scaled by 2 -> (20, -10) + (100, 50) = (120, 40).
+	in_scene := scene->convertPoint_fromNode(CG.Point{0, 0}, child)
+	testing.expect(t, math.abs(f64(in_scene.x) - 120.0) < 1e-6)
+	testing.expect(t, math.abs(f64(in_scene.y) - 40.0) < 1e-6)
+
+	back_local := child->convertPoint_fromNode(in_scene, scene)
+	testing.expect(t, math.abs(f64(back_local.x)) < 1e-6)
+	testing.expect(t, math.abs(f64(back_local.y)) < 1e-6)
+}
