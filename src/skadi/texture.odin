@@ -154,3 +154,42 @@ texture_set_uses_mipmaps :: proc(t: Texture, enabled: bool) {
 	}
 	t.raw->setUsesMipmaps(enabled)
 }
+
+texture_create_normal_map :: proc(
+	source: Texture,
+	smoothness: f64 = 1.0,
+	contrast: f64 = 1.0,
+) -> (
+	tex: Texture,
+	ok: bool,
+) {
+	if source.raw == nil {
+		return {}, false
+	}
+	scoped_autoreleasepool()
+	raw := source.raw->textureByGeneratingNormalMap(CG.Float(smoothness), CG.Float(contrast))
+	if raw == nil {
+		return {}, false
+	}
+	raw->retain()
+	return Texture{raw = raw}, true
+}
+
+Mutable_Texture :: struct {
+	using texture: Texture,
+}
+
+mutable_texture_raw :: proc(t: Mutable_Texture) -> ^SK.MutableTexture {
+	return (^SK.MutableTexture)(t.raw)
+}
+
+mutable_texture_create :: proc(size: Size) -> (tex: Mutable_Texture, ok: bool) {
+	if size.width <= 0 || size.height <= 0 {
+		return {}, false
+	}
+	raw := SK.MutableTexture.alloc()->initWithSize(size_to_cg(size))
+	if raw == nil {
+		return {}, false
+	}
+	return Mutable_Texture{texture = Texture{raw = raw}}, true
+}

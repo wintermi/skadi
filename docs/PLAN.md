@@ -50,9 +50,10 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - Idiomatic `src/skadi/` layer: `Key_Code`, `Key_Modifiers`, `Key_Event`, `Mouse_Button`, `Mouse_Event`, `Scroll_Event`, `Input_Callbacks`, `Input_State`, `scene_set_input_callbacks`, `Audio`, `Video`, `scene_listener`/`scene_audio_engine`, playback/mixer/spatial audio actions, and mouse-moved window tracking.
   - Behavioural tests for both `src/spritekit/` and `src/skadi/`, plus interactive input demo in `examples/input/`.
 
-- [ ] **Milestone 4 — Visual Effects, Textures & Shaders**
-  - Bindings & wrappers: `SKTextureAtlas`, `SKMutableTexture`, `SKCropNode`, `SKEmitterNode`, `SKLightNode`, `SKShader`, `SKUniform`, `SKAttribute`, `SKKeyframeSequence`, `SKWarpGeometry`.
-  - `SKEffectNode` full `CoreImage` / shader integration.
+- [x] **Milestone 4 — Visual Effects, Textures & Shaders**
+  - Bindings (`src/spritekit/`): `SKTextureAtlas`, `SKMutableTexture`, `SKCropNode`, `SKEmitterNode`, `SKLightNode`, `SKShader`, `SKUniform`, `SKAttribute`/`SKAttributeValue`, `SKKeyframeSequence`, `SKWarpGeometry`/`SKWarpGeometryGrid`/`SKWarpable`, SIMD float2/3/4 & matrix2/3/4 types, warp `SKAction`s, and shader/attribute/warp support on `SKSpriteNode`, `SKEffectNode`, and `SKShapeNode`.
+  - Idiomatic `src/skadi/` layer: `Texture_Atlas`, `Mutable_Texture`, `texture_create_normal_map`, `Crop`, `Light`, `Effect`, `Emitter`, `Keyframe_Sequence`, `Shader`, `Uniform`, `Attribute`/`Attribute_Value`, `Warp_Grid`, `action_warp_to`, and sprite/shape/effect lighting & shader helpers.
+  - Behavioural tests for both `src/spritekit/` and `src/skadi/`, plus visual effects demo in `examples/effects/`.
 
 - [ ] **Milestone 5 — Tile Maps, Constraints & Advanced Rendering**
   - Bindings & wrappers: `SKTileDefinition`, `SKTileSet`, `SKTileMapNode`, `SKConstraint`, `SKReachConstraints`, `SKReferenceNode`, `SKTransformNode`, `SK3DNode`, `SKRenderer` (Metal offscreen/custom rendering).

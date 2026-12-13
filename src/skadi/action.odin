@@ -365,6 +365,15 @@ action_change_occlusion_by :: proc(delta: f32, duration: f64) -> Action {
 	return Action{raw = SK.Action.changeOcclusionBy(delta, NS.TimeInterval(duration))}
 }
 
+// Warp actions
+
+action_warp_to :: proc(grid: Warp_Grid, duration: f64) -> Action {
+	if grid.raw == nil {
+		return action_wait(0)
+	}
+	return Action{raw = SK.Action.warpTo(grid.raw, NS.TimeInterval(duration))}
+}
+
 @(private)
 actions_to_ns_array :: proc(actions: []Action) -> ^NS.Array {
 	if len(actions) == 0 {

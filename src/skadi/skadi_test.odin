@@ -686,3 +686,151 @@ test_audio_video_validation_and_scene_listener :: proc(t: ^testing.T) {
 	)
 	testing.expect(t, math.abs(action_duration(seq) - 0.5) < 1e-6)
 }
+
+@(test)
+test_keyframe_sequence_interpolation_and_empty_guard :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	empty := keyframe_sequence_create()
+	defer keyframe_sequence_destroy(&empty)
+	_, empty_ok := keyframe_sequence_sample_float(empty, 0.5)
+	testing.expect(t, !empty_ok)
+
+	floats := keyframe_sequence_create(2)
+	defer keyframe_sequence_destroy(&floats)
+	keyframe_sequence_add_float(floats, 0.0, 0.0)
+	keyframe_sequence_add_float(floats, 10.0, 1.0)
+	keyframe_sequence_set_interpolation(floats, .Linear)
+	keyframe_sequence_set_repeat(floats, .Clamp)
+
+	mid, mid_ok := keyframe_sequence_sample_float(floats, 0.5)
+	testing.expect(t, mid_ok)
+	testing.expect(t, math.abs(mid - 5.0) < 1e-4)
+
+	clamped, clamp_ok := keyframe_sequence_sample_float(floats, 2.0)
+	testing.expect(t, clamp_ok)
+	testing.expect(t, math.abs(clamped - 10.0) < 1e-4)
+
+	colors := keyframe_sequence_create(2)
+	defer keyframe_sequence_destroy(&colors)
+	keyframe_sequence_add_color(colors, COLOR_RED, 0.0)
+	keyframe_sequence_add_color(colors, COLOR_BLUE, 1.0)
+
+	blend, blend_ok := keyframe_sequence_sample_color(colors, 0.5)
+	testing.expect(t, blend_ok)
+	testing.expect(t, math.abs(blend.r - 0.5) < 0.02)
+	testing.expect(t, math.abs(blend.b - 0.5) < 0.02)
+}
+
+@(test)
+test_shader_uniform_filtering_and_lookup :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+	defer free_all(context.temp_allocator)
+
+	_, bad_sh := shader_create("")
+	testing.expect(t, !bad_sh)
+	_, bad_u := uniform_create_float("", 1.0)
+	testing.expect(t, !bad_u)
+
+	u_time, ok_t := uniform_create_float("u_time", 2.5)
+	testing.expect(t, ok_t)
+	defer uniform_destroy(&u_time)
+
+	u_vec, ok_v := uniform_create_vec3("u_dir", {1, 2, 3})
+	testing.expect(t, ok_v)
+	defer uniform_destroy(&u_vec)
+	testing.expect_value(t, uniform_vec3(u_vec), [3]f32{1, 2, 3})
+
+	// Nil Uniform entries must be filtered instead of crashing NSArray.
+	sh, ok_sh := shader_create(
+		"void main() { gl_FragColor = SKDefaultShading(); }",
+		[]Uniform{u_time, Uniform{}, u_vec},
+	)
+	testing.expect(t, ok_sh)
+	defer shader_destroy(&sh)
+
+	found, ok_found := shader_uniform_by_name(sh, "u_time")
+	testing.expect(t, ok_found)
+	testing.expect(t, math.abs(f64(uniform_float(found)) - 2.5) < 1e-5)
+
+	shader_remove_uniform(sh, "u_time")
+	_, still_found := shader_uniform_by_name(sh, "u_time")
+	testing.expect(t, !still_found)
+}
+
+@(test)
+test_warp_grid_validation_and_bounds :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	_, bad_dims := warp_grid_create(0, 2)
+	testing.expect(t, !bad_dims)
+
+	short_pts := [2][2]f32{{0, 0}, {1, 0}}
+	_, short_grid := warp_grid_create_positions(1, 1, nil, short_pts[:])
+	testing.expect(t, !short_grid)
+
+	dst := [4][2]f32{{0.1, 0.1}, {0.9, 0.0}, {0.0, 1.0}, {1.0, 0.9}}
+	grid, ok := warp_grid_create_positions(1, 1, nil, dst[:])
+	testing.expect(t, ok)
+	defer warp_grid_destroy(&grid)
+
+	testing.expect_value(t, warp_grid_vertex_count(grid), 4)
+	p0, ok_p0 := warp_grid_dest_at(grid, 0)
+	testing.expect(t, ok_p0)
+	testing.expect(t, math.abs(f64(p0.x) - 0.1) < 1e-5 && math.abs(f64(p0.y) - 0.1) < 1e-5)
+
+	_, neg_idx := warp_grid_dest_at(grid, -1)
+	testing.expect(t, !neg_idx)
+	_, oob_idx := warp_grid_dest_at(grid, 4)
+	testing.expect(t, !oob_idx)
+
+	act := action_warp_to(grid, 0.5)
+	testing.expect(t, math.abs(action_duration(act) - 0.5) < 1e-6)
+}
+
+@(test)
+test_effects_crop_light_emitter_and_normal_map :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	_, bad_mut := mutable_texture_create({0, 16})
+	testing.expect(t, !bad_mut)
+
+	mut, ok_mut := mutable_texture_create({16, 16})
+	testing.expect(t, ok_mut)
+	defer texture_destroy(&mut)
+	testing.expect_value(t, texture_size(mut), Size{16, 16})
+
+	noise, ok_noise := texture_create_noise({16, 16}, 0.5, true)
+	testing.expect(t, ok_noise)
+	defer texture_destroy(&noise)
+
+	normal_map, ok_norm := texture_create_normal_map(noise, 1.0, 1.0)
+	testing.expect(t, ok_norm)
+	defer texture_destroy(&normal_map)
+	testing.expect_value(t, texture_size(normal_map), Size{16, 16})
+
+	crop := crop_create()
+	defer node_destroy(&crop)
+	mask := shape_create_circle(24)
+	defer node_destroy(&mask)
+	crop_set_mask(crop, mask)
+	got_mask, has_mask := crop_mask(crop)
+	testing.expect(t, has_mask)
+	testing.expect_value(t, got_mask.raw, mask.raw)
+
+	light := light_create()
+	defer node_destroy(&light)
+	light_set_falloff(light, 1.5)
+	light_set_category_mask(light, 1)
+	testing.expect(t, math.abs(light_falloff(light) - 1.5) < 1e-5)
+	testing.expect_value(t, light_category_mask(light), u32(1))
+
+	emitter := emitter_create()
+	defer node_destroy(&emitter)
+	emitter_set_texture(emitter, noise)
+	emitter_set_birth_rate(emitter, 30)
+	emitter_set_lifetime(emitter, 1.0)
+	emitter_advance_time(emitter, 0.2)
+	emitter_reset(emitter)
+	testing.expect(t, math.abs(emitter_birth_rate(emitter) - 30.0) < 1e-5)
+}

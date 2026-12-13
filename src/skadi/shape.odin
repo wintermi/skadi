@@ -148,3 +148,26 @@ shape_set_blend_mode :: proc(s: Shape, mode: Blend_Mode) {
 	}
 	shape_raw(s)->setBlendMode(mode)
 }
+
+shape_set_fill_shader :: proc(s: Shape, sh: Shader) {
+	if s.raw == nil {
+		return
+	}
+	shape_raw(s)->setFillShader(sh.raw)
+}
+
+shape_set_stroke_shader :: proc(s: Shape, sh: Shader) {
+	if s.raw == nil {
+		return
+	}
+	shape_raw(s)->setStrokeShader(sh.raw)
+}
+
+shape_set_attribute_value :: proc(s: Shape, name: string, val: Attribute_Value) {
+	if s.raw == nil || len(name) == 0 || val.raw == nil {
+		return
+	}
+	ns := ns_string_from_odin(name)
+	defer ns->release()
+	shape_raw(s)->setValue(val.raw, ns)
+}

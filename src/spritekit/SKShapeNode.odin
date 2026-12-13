@@ -8,6 +8,7 @@ package spritekit
 
 import cffi "core:c"
 import CG "core:sys/darwin/CoreGraphics"
+import NS "vendor:darwin/AppKit"
 
 @(objc_class = "SKShapeNode", objc_superclass = Node)
 ShapeNode :: struct {
@@ -123,6 +124,30 @@ foreign lib {
 
 	@(objc_type = ShapeNode, objc_selector = "setStrokeTexture:", objc_name = "setStrokeTexture")
 	ShapeNode_setStrokeTexture :: proc(self: ^ShapeNode, strokeTexture: ^Texture) ---
+
+	@(objc_type = ShapeNode, objc_selector = "fillShader", objc_name = "fillShader")
+	ShapeNode_fillShader :: proc(self: ^ShapeNode) -> ^Shader ---
+
+	@(objc_type = ShapeNode, objc_selector = "setFillShader:", objc_name = "setFillShader")
+	ShapeNode_setFillShader :: proc(self: ^ShapeNode, fillShader: ^Shader) ---
+
+	@(objc_type = ShapeNode, objc_selector = "strokeShader", objc_name = "strokeShader")
+	ShapeNode_strokeShader :: proc(self: ^ShapeNode) -> ^Shader ---
+
+	@(objc_type = ShapeNode, objc_selector = "setStrokeShader:", objc_name = "setStrokeShader")
+	ShapeNode_setStrokeShader :: proc(self: ^ShapeNode, strokeShader: ^Shader) ---
+
+	@(objc_type = ShapeNode, objc_selector = "attributeValues", objc_name = "attributeValues")
+	ShapeNode_attributeValues :: proc(self: ^ShapeNode) -> ^NS.Dictionary ---
+
+	@(objc_type = ShapeNode, objc_selector = "setAttributeValues:", objc_name = "setAttributeValues")
+	ShapeNode_setAttributeValues :: proc(self: ^ShapeNode, attributeValues: ^NS.Dictionary) ---
+
+	@(objc_type = ShapeNode, objc_selector = "valueForAttributeNamed:", objc_name = "valueForAttributeNamed")
+	ShapeNode_valueForAttributeNamed :: proc(self: ^ShapeNode, key: ^NS.String) -> ^AttributeValue ---
+
+	@(objc_type = ShapeNode, objc_selector = "setValue:forAttributeNamed:", objc_name = "setValue")
+	ShapeNode_setValue :: proc(self: ^ShapeNode, value: ^AttributeValue, key: ^NS.String) ---
 }
 
 @(objc_type = ShapeNode, objc_name = "shapeNodeWithPath", objc_is_class_method = true)

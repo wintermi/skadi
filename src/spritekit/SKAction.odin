@@ -311,6 +311,16 @@ foreign lib {
 
 	@(objc_type = Action, objc_selector = "changeOcclusionBy:duration:", objc_name = "changeOcclusionBy", objc_is_class_method = true)
 	Action_changeOcclusionBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	// Warp actions
+	@(objc_type = Action, objc_selector = "warpTo:duration:", objc_name = "warpTo", objc_is_class_method = true)
+	Action_warpTo :: proc(warp: ^WarpGeometry, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "animateWithWarps:times:", objc_name = "animateWithWarps_times", objc_is_class_method = true)
+	Action_animateWithWarps_times :: proc(warps: ^NS.Array, times: ^NS.Array) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "animateWithWarps:times:restore:", objc_name = "animateWithWarps_times_restore", objc_is_class_method = true)
+	Action_animateWithWarps_times_restore :: proc(warps: ^NS.Array, times: ^NS.Array, restore: bool) -> ^Action ---
 }
 
 @(objc_type = Action, objc_name = "rotateToAngle", objc_is_class_method = true)
@@ -367,4 +377,10 @@ Action_applyForce :: proc {
 Action_applyImpulse :: proc {
 	Action_applyImpulse_duration,
 	Action_applyImpulse_atPoint_duration,
+}
+
+@(objc_type = Action, objc_name = "animateWithWarps", objc_is_class_method = true)
+Action_animateWithWarps :: proc {
+	Action_animateWithWarps_times,
+	Action_animateWithWarps_times_restore,
 }

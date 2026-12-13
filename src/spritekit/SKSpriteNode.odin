@@ -12,6 +12,7 @@ import NS "vendor:darwin/AppKit"
 @(objc_class = "SKSpriteNode", objc_superclass = Node)
 SpriteNode :: struct {
 	using _: Node,
+	using _: Warpable,
 }
 
 @(default_calling_convention = "c")
@@ -114,6 +115,24 @@ foreign lib {
 
 	@(objc_type = SpriteNode, objc_selector = "scaleToSize:", objc_name = "scaleToSize")
 	SpriteNode_scaleToSize :: proc(self: ^SpriteNode, size: CG.Size) ---
+
+	@(objc_type = SpriteNode, objc_selector = "shader", objc_name = "shader")
+	SpriteNode_shader :: proc(self: ^SpriteNode) -> ^Shader ---
+
+	@(objc_type = SpriteNode, objc_selector = "setShader:", objc_name = "setShader")
+	SpriteNode_setShader :: proc(self: ^SpriteNode, shader: ^Shader) ---
+
+	@(objc_type = SpriteNode, objc_selector = "attributeValues", objc_name = "attributeValues")
+	SpriteNode_attributeValues :: proc(self: ^SpriteNode) -> ^NS.Dictionary ---
+
+	@(objc_type = SpriteNode, objc_selector = "setAttributeValues:", objc_name = "setAttributeValues")
+	SpriteNode_setAttributeValues :: proc(self: ^SpriteNode, attributeValues: ^NS.Dictionary) ---
+
+	@(objc_type = SpriteNode, objc_selector = "valueForAttributeNamed:", objc_name = "valueForAttributeNamed")
+	SpriteNode_valueForAttributeNamed :: proc(self: ^SpriteNode, key: ^NS.String) -> ^AttributeValue ---
+
+	@(objc_type = SpriteNode, objc_selector = "setValue:forAttributeNamed:", objc_name = "setValue")
+	SpriteNode_setValue :: proc(self: ^SpriteNode, value: ^AttributeValue, key: ^NS.String) ---
 }
 
 @(objc_type = SpriteNode, objc_name = "spriteNodeWithTexture", objc_is_class_method = true)

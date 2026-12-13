@@ -355,3 +355,71 @@ test_audio_and_video_nodes_with_scene :: proc(t: ^testing.T) {
 	video->pause()
 	testing.expect_value(t, video->size(), CG.Size{320, 180})
 }
+
+@(test)
+test_shader_uniforms_and_attributes_simd_abi :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	u_v2 := Uniform.uniformWithName_vectorFloat2(NS.AT("u_v2"), vector_float2{1.5, -2.25})
+	v2 := u_v2->vectorFloat2Value()
+	testing.expect(t, math.abs(f64(simd.extract(v2, 0)) - 1.5) < 1e-5)
+	testing.expect(t, math.abs(f64(simd.extract(v2, 1)) - (-2.25)) < 1e-5)
+
+	u_v3 := Uniform.uniformWithName_vectorFloat3(NS.AT("u_v3"), vector_float3{1.0, 2.0, 3.0, 0.0})
+	v3 := u_v3->vectorFloat3Value()
+	testing.expect(t, math.abs(f64(simd.extract(v3, 0)) - 1.0) < 1e-5)
+	testing.expect(t, math.abs(f64(simd.extract(v3, 1)) - 2.0) < 1e-5)
+	testing.expect(t, math.abs(f64(simd.extract(v3, 2)) - 3.0) < 1e-5)
+
+	mat := matrix_float4x4 {
+		columns = {
+			vector_float4{1, 0, 0, 0},
+			vector_float4{0, 2, 0, 0},
+			vector_float4{0, 0, 3, 0},
+			vector_float4{4, 5, 6, 1},
+		},
+	}
+	u_m4 := Uniform.uniformWithName_matrixFloat4x4(NS.AT("u_m4"), mat)
+	got_m4 := u_m4->matrixFloat4x4Value()
+	testing.expect(t, math.abs(f64(simd.extract(got_m4.columns[1], 1)) - 2.0) < 1e-5)
+	testing.expect(t, math.abs(f64(simd.extract(got_m4.columns[3], 2)) - 6.0) < 1e-5)
+
+	shader := Shader.shaderWithSource(NS.AT("void main() { gl_FragColor = SKDefaultShading(); }"))
+	shader->addUniform(u_v2)
+	testing.expect_value(t, shader->uniformNamed(NS.AT("u_v2")), u_v2)
+	shader->removeUniformNamed(NS.AT("u_v2"))
+	testing.expect(t, shader->uniformNamed(NS.AT("u_v2")) == nil)
+
+	sprite := SpriteNode.alloc()->initWithColor(NS.Color.whiteColor(), CG.Size{32, 32})
+	defer sprite->release()
+	attr_val := AttributeValue.valueWithVectorFloat4(vector_float4{0.2, 0.4, 0.6, 0.8})
+	sprite->setValue(attr_val, NS.AT("a_tint"))
+	got_attr := sprite->valueForAttributeNamed(NS.AT("a_tint"))
+	testing.expect(t, got_attr != nil)
+	v4 := got_attr->vectorFloat4Value()
+	testing.expect(t, math.abs(f64(simd.extract(v4, 2)) - 0.6) < 1e-5)
+}
+
+@(test)
+test_warp_geometry_grid_vertex_roundtrip_and_replace :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	base := WarpGeometryGrid.gridWithColumns(2, 2)
+	testing.expect_value(t, base->vertexCount(), NS.Integer(9))
+
+	dest := [9]vector_float2 {
+		{0.0, 0.0},
+		{0.5, 0.0},
+		{1.0, 0.0},
+		{0.0, 0.5},
+		{0.6, 0.4},
+		{1.0, 0.5},
+		{0.0, 1.0},
+		{0.5, 1.0},
+		{1.0, 1.0},
+	}
+	warped := base->gridByReplacingDestPositions(raw_data(dest[:]))
+	center := warped->destPositionAtIndex(4)
+	testing.expect(t, math.abs(f64(simd.extract(center, 0)) - 0.6) < 1e-5)
+	testing.expect(t, math.abs(f64(simd.extract(center, 1)) - 0.4) < 1e-5)
+}

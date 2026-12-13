@@ -6,6 +6,8 @@
 
 package skadi
 
+import NS "vendor:darwin/AppKit"
+
 import SK "../spritekit"
 
 Sprite :: struct {
@@ -142,4 +144,75 @@ sprite_set_center_rect :: proc(s: Sprite, rect: Rect) {
 		return
 	}
 	sprite_raw(s)->setCenterRect(rect_to_cg(rect))
+}
+
+// Lighting, shaders & warp
+
+sprite_set_normal_texture :: proc(s: Sprite, tex: Texture) {
+	if s.raw == nil {
+		return
+	}
+	sprite_raw(s)->setNormalTexture(tex.raw)
+}
+
+sprite_set_lighting_mask :: proc(s: Sprite, mask: u32) {
+	if s.raw == nil {
+		return
+	}
+	sprite_raw(s)->setLightingBitMask(mask)
+}
+
+sprite_set_shadow_cast_mask :: proc(s: Sprite, mask: u32) {
+	if s.raw == nil {
+		return
+	}
+	sprite_raw(s)->setShadowCastBitMask(mask)
+}
+
+sprite_set_shadowed_mask :: proc(s: Sprite, mask: u32) {
+	if s.raw == nil {
+		return
+	}
+	sprite_raw(s)->setShadowedBitMask(mask)
+}
+
+sprite_shader :: proc(s: Sprite) -> (sh: Shader, ok: bool) {
+	if s.raw == nil {
+		return {}, false
+	}
+	raw := sprite_raw(s)->shader()
+	if raw == nil {
+		return {}, false
+	}
+	return Shader{raw = raw}, true
+}
+
+sprite_set_shader :: proc(s: Sprite, sh: Shader) {
+	if s.raw == nil {
+		return
+	}
+	sprite_raw(s)->setShader(sh.raw)
+}
+
+sprite_set_attribute_value :: proc(s: Sprite, name: string, val: Attribute_Value) {
+	if s.raw == nil || len(name) == 0 || val.raw == nil {
+		return
+	}
+	ns := ns_string_from_odin(name)
+	defer ns->release()
+	sprite_raw(s)->setValue(val.raw, ns)
+}
+
+sprite_set_warp :: proc(s: Sprite, grid: Warp_Grid) {
+	if s.raw == nil {
+		return
+	}
+	sprite_raw(s)->setWarpGeometry(grid.raw)
+}
+
+sprite_set_subdivision_levels :: proc(s: Sprite, levels: int) {
+	if s.raw == nil {
+		return
+	}
+	sprite_raw(s)->setSubdivisionLevels(NS.Integer(levels))
 }
