@@ -43,7 +43,7 @@ physics_body_create_circle :: proc(
 	body: Physics_Body,
 	ok: bool,
 ) {
-	if radius <= 0 {
+	if !is_positive_finite(radius) {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -61,7 +61,7 @@ physics_body_create_circle :: proc(
 }
 
 physics_body_create_rect :: proc(size: Size, center: Vec2 = {}) -> (body: Physics_Body, ok: bool) {
-	if size.width <= 0 || size.height <= 0 {
+	if !is_positive_finite(size.width) || !is_positive_finite(size.height) {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -104,7 +104,7 @@ physics_body_create_texture :: proc(
 	body: Physics_Body,
 	ok: bool,
 ) {
-	if tex.raw == nil || size.width <= 0 || size.height <= 0 {
+	if tex.raw == nil || !is_positive_finite(size.width) || !is_positive_finite(size.height) {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -573,7 +573,7 @@ physics_joint_pin_create :: proc(
 	joint: Physics_Joint_Pin,
 	ok: bool,
 ) {
-	if body_a.raw == nil || body_b.raw == nil {
+	if body_a.raw == nil || body_b.raw == nil || body_a.raw == body_b.raw {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -624,7 +624,7 @@ physics_joint_spring_create :: proc(
 	joint: Physics_Joint_Spring,
 	ok: bool,
 ) {
-	if body_a.raw == nil || body_b.raw == nil {
+	if body_a.raw == nil || body_b.raw == nil || body_a.raw == body_b.raw {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -662,7 +662,7 @@ physics_joint_fixed_create :: proc(
 	joint: Physics_Joint_Fixed,
 	ok: bool,
 ) {
-	if body_a.raw == nil || body_b.raw == nil {
+	if body_a.raw == nil || body_b.raw == nil || body_a.raw == body_b.raw {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -686,7 +686,7 @@ physics_joint_sliding_create :: proc(
 	joint: Physics_Joint_Sliding,
 	ok: bool,
 ) {
-	if body_a.raw == nil || body_b.raw == nil {
+	if body_a.raw == nil || body_b.raw == nil || body_a.raw == body_b.raw {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -728,7 +728,7 @@ physics_joint_limit_create :: proc(
 	joint: Physics_Joint_Limit,
 	ok: bool,
 ) {
-	if body_a.raw == nil || body_b.raw == nil {
+	if body_a.raw == nil || body_b.raw == nil || body_a.raw == body_b.raw {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -789,21 +789,36 @@ physics_world_set_speed :: proc(w: Physics_World, speed: f64) {
 	w.raw->setSpeed(CG.Float(speed))
 }
 
-// No-op unless both joint bodies are attached to nodes already in a scene;
-// SpriteKit crashes on addJoint: otherwise.
+// No-op unless both distinct joint bodies belong to w's scene and the joint is not already
+// added; SpriteKit aborts or throws on addJoint: otherwise.
 physics_world_add_joint :: proc(w: Physics_World, j: Physics_Joint) {
 	if w.raw == nil || j.raw == nil {
 		return
 	}
-	in_scene :: proc(b: ^SK.PhysicsBody) -> bool {
-		if b == nil {
+	a := j.raw->bodyA()
+	b := j.raw->bodyB()
+	if a == nil || b == nil || a == b {
+		return
+	}
+	in_world :: proc(body: ^SK.PhysicsBody, world: ^SK.PhysicsWorld) -> bool {
+		n := body->node()
+		if n == nil {
 			return false
 		}
-		n := b->node()
-		return n != nil && n->scene() != nil
+		s := n->scene()
+		return s != nil && s->physicsWorld() == world
 	}
-	if !in_scene(j.raw->bodyA()) || !in_scene(j.raw->bodyB()) {
+	if !in_world(a, w.raw) || !in_world(b, w.raw) {
 		return
+	}
+	scoped_autoreleasepool()
+	if joints := a->joints(); joints != nil {
+		count := joints->count()
+		for i in 0 ..< count {
+			if rawptr(joints->objectAtIndex(i)) == rawptr(j.raw) {
+				return
+			}
+		}
 	}
 	w.raw->addJoint(j.raw)
 }

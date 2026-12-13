@@ -49,7 +49,9 @@ tile_definition_create_animated :: proc(
 	def: Tile_Definition,
 	ok: bool,
 ) {
-	if size.width <= 0 || size.height <= 0 || time_per_frame <= 0 {
+	if !is_positive_finite(size.width) ||
+	   !is_positive_finite(size.height) ||
+	   !is_positive_finite(time_per_frame) {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -279,8 +281,8 @@ tile_map_create :: proc(
 	if set.raw == nil ||
 	   columns <= 0 ||
 	   rows <= 0 ||
-	   tile_size.width <= 0 ||
-	   tile_size.height <= 0 {
+	   !is_positive_finite(tile_size.width) ||
+	   !is_positive_finite(tile_size.height) {
 		return {}, false
 	}
 	raw := SK.TileMapNode.alloc()->initWithTileSet(
@@ -384,7 +386,7 @@ tile_map_cell_at_position :: proc(m: Tile_Map, pos: Vec2) -> (col, row: int, ok:
 	anchor := r->anchorPoint()
 	left := -anchor.x * size.width
 	bottom := -anchor.y * size.height
-	if p.x < left || p.x >= left + size.width || p.y < bottom || p.y >= bottom + size.height {
+	if !(p.x >= left && p.x < left + size.width && p.y >= bottom && p.y < bottom + size.height) {
 		return 0, 0, false
 	}
 	c := r->tileColumnIndexFromPosition(p)

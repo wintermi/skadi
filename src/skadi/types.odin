@@ -7,6 +7,7 @@
 package skadi
 
 import "base:runtime"
+import "core:math"
 import "core:strings"
 import CG "core:sys/darwin/CoreGraphics"
 import NS "vendor:darwin/AppKit"
@@ -94,6 +95,16 @@ color_from_ns :: proc(c: ^SK.Color) -> Color {
 	r, g, b, a: CG.Float
 	srgb->getRed(&r, &g, &b, &a)
 	return Color{r = f64(r), g = f64(g), b = f64(b), a = f64(a)}
+}
+
+@(private)
+is_finite :: proc(v: f64) -> bool {
+	return !math.is_nan(v) && !math.is_inf(v)
+}
+
+@(private)
+is_positive_finite :: proc(v: f64) -> bool {
+	return v > 0 && !math.is_inf(v)
 }
 
 @(private)
@@ -226,6 +237,7 @@ handles_to_ns_array :: proc(items: []$T) -> ^NS.Array where size_of(T) == size_o
 		return NS.Array.arrayWithObjects(&buf[0], NS.UInteger(n))
 	}
 	filtered := make([dynamic]NS.id, 0, len(items), context.temp_allocator)
+	defer delete(filtered)
 	for item in items {
 		if item.raw != nil {
 			append(&filtered, (NS.id)(item.raw))

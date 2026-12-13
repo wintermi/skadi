@@ -45,11 +45,18 @@ keyframe_sequence_count :: proc(seq: Keyframe_Sequence) -> int {
 	return int(seq.raw->count())
 }
 
+// No-op if the sequence already holds non-float keyframes (mixing types crashes SpriteKit).
 keyframe_sequence_add_float :: proc(seq: Keyframe_Sequence, value: f64, time: f64) {
 	if seq.raw == nil {
 		return
 	}
 	scoped_autoreleasepool()
+	if seq.raw->count() > 0 {
+		first := seq.raw->getKeyframeValueForIndex(0)
+		if first != nil && !(^NS.Object)(first)->isKindOfClass(NS.Number.class()) {
+			return
+		}
+	}
 	num := NS.Number.numberWithDouble(value)
 	seq.raw->addKeyframeValue((SK.id)(num), CG.Float(time))
 }
@@ -66,11 +73,18 @@ keyframe_sequence_sample_float :: proc(seq: Keyframe_Sequence, time: f64) -> (va
 	return f64((^NS.Number)(raw)->doubleValue()), true
 }
 
+// No-op if the sequence already holds non-color keyframes (mixing types crashes SpriteKit).
 keyframe_sequence_add_color :: proc(seq: Keyframe_Sequence, color: Color, time: f64) {
 	if seq.raw == nil {
 		return
 	}
 	scoped_autoreleasepool()
+	if seq.raw->count() > 0 {
+		first := seq.raw->getKeyframeValueForIndex(0)
+		if first != nil && !(^NS.Object)(first)->isKindOfClass(NS.Color.class()) {
+			return
+		}
+	}
 	seq.raw->addKeyframeValue((SK.id)(color_to_ns(color)), CG.Float(time))
 }
 

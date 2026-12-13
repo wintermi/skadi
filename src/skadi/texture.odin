@@ -64,7 +64,11 @@ texture_create_rgba8 :: proc(
 
 // Creates a sub-texture view in unit coordinates [0..1] from an existing texture.
 texture_create_subrect :: proc(source: Texture, unit_rect: Rect) -> (tex: Texture, ok: bool) {
-	if source.raw == nil {
+	if source.raw == nil ||
+	   !is_finite(unit_rect.x) ||
+	   !is_finite(unit_rect.y) ||
+	   !is_positive_finite(unit_rect.width) ||
+	   !is_positive_finite(unit_rect.height) {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -84,7 +88,7 @@ texture_create_noise :: proc(
 	tex: Texture,
 	ok: bool,
 ) {
-	if size.width <= 0 || size.height <= 0 {
+	if !is_positive_finite(size.width) || !is_positive_finite(size.height) {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -181,7 +185,7 @@ mutable_texture_raw :: proc(t: Mutable_Texture) -> ^SK.MutableTexture {
 }
 
 mutable_texture_create :: proc(size: Size) -> (tex: Mutable_Texture, ok: bool) {
-	if size.width <= 0 || size.height <= 0 {
+	if !is_positive_finite(size.width) || !is_positive_finite(size.height) {
 		return {}, false
 	}
 	raw := SK.MutableTexture.alloc()->initWithSize(size_to_cg(size))

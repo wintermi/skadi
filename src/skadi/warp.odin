@@ -40,7 +40,10 @@ warp_grid_create_positions :: proc(
 	grid: Warp_Grid,
 	ok: bool,
 ) {
-	if cols <= 0 || rows <= 0 {
+	if cols <= 0 || rows <= 0 || cols == max(int) || rows == max(int) {
+		return {}, false
+	}
+	if cols + 1 > max(int) / (rows + 1) {
 		return {}, false
 	}
 	needed := (cols + 1) * (rows + 1)

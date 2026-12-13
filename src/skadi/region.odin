@@ -22,7 +22,7 @@ region_create_infinite :: proc() -> Region {
 }
 
 region_create_circle :: proc(radius: f32) -> (r: Region, ok: bool) {
-	if radius <= 0 {
+	if !is_positive_finite(f64(radius)) {
 		return {}, false
 	}
 	raw := SK.Region.alloc()->initWithRadius(radius)
@@ -33,7 +33,7 @@ region_create_circle :: proc(radius: f32) -> (r: Region, ok: bool) {
 }
 
 region_create_rect :: proc(size: Size) -> (r: Region, ok: bool) {
-	if size.width <= 0 || size.height <= 0 {
+	if !is_positive_finite(size.width) || !is_positive_finite(size.height) {
 		return {}, false
 	}
 	raw := SK.Region.alloc()->initWithSize(size_to_cg(size))

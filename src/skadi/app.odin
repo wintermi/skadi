@@ -142,6 +142,7 @@ run :: proc(config: App_Config) {
 	defer delegate->release()
 
 	ns_app->setDelegate(delegate)
+	defer ns_app->setDelegate(nil)
 	ns_app->run()
 }
 

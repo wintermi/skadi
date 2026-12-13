@@ -69,6 +69,13 @@ test_texture_rgba8_validation_and_subrect :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, texture_size(tex), Size{4, 4})
 
+	_, zero_sub := texture_create_subrect(tex, Rect{0, 0, 0, 0.5})
+	testing.expect(t, !zero_sub)
+	_, neg_sub := texture_create_subrect(tex, Rect{0, 0, -0.5, 0.5})
+	testing.expect(t, !neg_sub)
+	_, nan_sub := texture_create_subrect(tex, Rect{math.nan_f64(), 0, 0.5, 0.5})
+	testing.expect(t, !nan_sub)
+
 	sub, sub_ok := texture_create_subrect(tex, Rect{0.25, 0.5, 0.5, 0.25})
 	testing.expect(t, sub_ok)
 	defer texture_destroy(&sub)
@@ -746,6 +753,17 @@ test_keyframe_sequence_interpolation_and_empty_guard :: proc(t: ^testing.T) {
 	testing.expect(t, !as_float)
 	_, as_color := keyframe_sequence_sample_color(floats, 0.5)
 	testing.expect(t, !as_color)
+
+	// Mixing types into an existing sequence must be rejected so sampleAtTime never crashes.
+	keyframe_sequence_add_color(floats, COLOR_RED, 2.0)
+	testing.expect_value(t, keyframe_sequence_count(floats), 2)
+	_, still_float := keyframe_sequence_sample_float(floats, 0.5)
+	testing.expect(t, still_float)
+
+	keyframe_sequence_add_float(colors, 1.0, 2.0)
+	testing.expect_value(t, keyframe_sequence_count(colors), 2)
+	_, still_color := keyframe_sequence_sample_color(colors, 0.5)
+	testing.expect(t, still_color)
 }
 
 @(test)
@@ -794,6 +812,12 @@ test_warp_grid_validation_and_bounds :: proc(t: ^testing.T) {
 	short_pts := [2][2]f32{{0, 0}, {1, 0}}
 	_, short_grid := warp_grid_create_positions(1, 1, nil, short_pts[:])
 	testing.expect(t, !short_grid)
+
+	// (cols + 1) * (rows + 1) overflow wrapping to 0 or negative must be rejected.
+	_, wrap_zero := warp_grid_create_positions((1 << 32) - 1, (1 << 32) - 1, short_pts[:], nil)
+	testing.expect(t, !wrap_zero)
+	_, wrap_neg := warp_grid_create_positions((1 << 31) - 1, (1 << 32) - 1, short_pts[:], nil)
+	testing.expect(t, !wrap_neg)
 
 	dst := [4][2]f32{{0.1, 0.1}, {0.9, 0.0}, {0.0, 1.0}, {1.0, 0.9}}
 	grid, ok := warp_grid_create_positions(1, 1, nil, dst[:])
@@ -926,7 +950,15 @@ test_tile_map_bounds_lookup_and_coordinate_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, col, 3)
 	testing.expect_value(t, row, 2)
 
-	outside := []Vec2{{-129, 0}, {0, -97}, {128, 0}, {0, 96}, {9999, 9999}}
+	outside := []Vec2 {
+		{-129, 0},
+		{0, -97},
+		{128, 0},
+		{0, 96},
+		{9999, 9999},
+		{math.nan_f64(), 0},
+		{0, math.nan_f64()},
+	}
 	for pos in outside {
 		_, _, inside := tile_map_cell_at_position(tm, pos)
 		testing.expect(t, !inside)
@@ -1209,4 +1241,105 @@ test_physics_world_add_joint_requires_bodies_in_scene :: proc(t: ^testing.T) {
 	node_add_child(scene, a_node)
 	node_add_child(scene, b_node)
 	physics_world_add_joint(world, pin)
+	// Duplicate add into the same world must be a no-op rather than throwing.
+	physics_world_add_joint(world, pin)
+
+	// Cross-scene and wrong-world joint additions must be no-ops rather than aborting Box2D.
+	other_scene := scene_create({400, 400})
+	defer scene_destroy(&other_scene)
+	other_world := scene_physics_world(other_scene)
+
+	c_node := node_create()
+	defer node_destroy(&c_node)
+	body_c, _ := physics_body_create_circle(12)
+	defer physics_body_destroy(&body_c)
+	node_set_physics_body(c_node, body_c)
+	node_add_child(other_scene, c_node)
+
+	cross_pin, cross_ok := physics_joint_pin_create(body_a, body_c, {0, 0})
+	testing.expect(t, cross_ok)
+	defer physics_joint_destroy(&cross_pin)
+	physics_world_add_joint(world, cross_pin)
+	physics_world_add_joint(other_world, cross_pin)
+
+	// Both bodies in scene, added to other_scene's world.
+	physics_world_remove_joint(world, pin)
+	physics_world_add_joint(other_world, pin)
+	testing.expect_value(t, int(body_a.raw->joints()->count()), 0)
+
+	// Self-joints must be rejected at creation.
+	_, self_pin := physics_joint_pin_create(body_a, body_a, {0, 0})
+	testing.expect(t, !self_pin)
+}
+
+@(test)
+test_physics_body_rejects_shared_node_ownership :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	scene := scene_create({400, 400})
+	defer scene_destroy(&scene)
+
+	n1 := node_create()
+	defer node_destroy(&n1)
+	n2 := node_create()
+	defer node_destroy(&n2)
+
+	body, _ := physics_body_create_circle(10)
+	defer physics_body_destroy(&body)
+
+	node_set_physics_body(n1, body)
+	// Already owned by n1; attaching to n2 must be a no-op so adding both to a scene does not throw.
+	node_set_physics_body(n2, body)
+	_, n2_has := node_physics_body(n2)
+	testing.expect(t, !n2_has)
+
+	node_add_child(scene, n1)
+	node_add_child(scene, n2)
+
+	// Detaching from n1 allows re-attaching to n2.
+	node_set_physics_body(n1, Physics_Body{})
+	node_set_physics_body(n2, body)
+	got, n2_now := node_physics_body(n2)
+	testing.expect(t, n2_now && got.raw == body.raw)
+}
+
+@(test)
+test_non_finite_dimensions_rejected :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	nan := math.nan_f64()
+	inf := math.inf_f64(1)
+
+	_, bad_circle := physics_body_create_circle(nan)
+	testing.expect(t, !bad_circle)
+	_, inf_rect := physics_body_create_rect({inf, 10})
+	testing.expect(t, !inf_rect)
+	_, bad_reg_c := region_create_circle(math.nan_f32())
+	testing.expect(t, !bad_reg_c)
+	_, bad_reg_r := region_create_rect({nan, 10})
+	testing.expect(t, !bad_reg_r)
+	_, bad_mut := mutable_texture_create({nan, 16})
+	testing.expect(t, !bad_mut)
+	_, bad_3d := node_3d_create({nan, 100})
+	testing.expect(t, !bad_3d)
+}
+
+@(test)
+test_handles_to_ns_array_frees_large_filtered_temp_buffer :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Point temp_allocator at the test's tracking allocator so an unfreed buffer fails the test.
+	prev_temp := context.temp_allocator
+	context.temp_allocator = context.allocator
+	defer context.temp_allocator = prev_temp
+
+	actions: [20]Action
+	for i in 0 ..< len(actions) {
+		if i % 2 == 0 {
+			actions[i] = action_wait(0.1)
+		}
+	}
+	arr := handles_to_ns_array(actions[:])
+	testing.expect(t, arr != nil)
+	testing.expect_value(t, int(arr->count()), 10)
 }

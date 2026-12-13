@@ -350,9 +350,15 @@ node_physics_body :: proc(n: Node) -> (body: Physics_Body, ok: bool) {
 	return Physics_Body{raw = raw}, true
 }
 
+// No-op if body is already attached to a different node (SpriteKit throws when both enter a scene).
 node_set_physics_body :: proc(n: Node, body: Physics_Body) {
 	if n.raw == nil {
 		return
+	}
+	if body.raw != nil {
+		if owner := body.raw->node(); owner != nil && owner != n.raw {
+			return
+		}
 	}
 	n.raw->setPhysicsBody(body.raw)
 }

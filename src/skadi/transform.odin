@@ -105,7 +105,7 @@ node_3d_raw :: proc(n: Node_3D) -> ^SK.Node3D {
 }
 
 node_3d_create :: proc(viewport_size: Size) -> (n: Node_3D, ok: bool) {
-	if viewport_size.width <= 0 || viewport_size.height <= 0 {
+	if !is_positive_finite(viewport_size.width) || !is_positive_finite(viewport_size.height) {
 		return {}, false
 	}
 	raw := SK.Node3D.alloc()->initWithViewportSize(size_to_cg(viewport_size))
