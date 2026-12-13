@@ -127,7 +127,7 @@ physics_body_create_compound :: proc(bodies: []Physics_Body) -> (body: Physics_B
 		return {}, false
 	}
 	scoped_autoreleasepool()
-	arr := physics_bodies_to_ns_array(bodies)
+	arr := handles_to_ns_array(bodies)
 	if arr == nil {
 		return {}, false
 	}
@@ -979,33 +979,6 @@ physics_contact_delegate_class :: proc "c" () -> ObjC.Class {
 	}
 	sync.atomic_store_explicit(&cached, cls, .Release)
 	return cls
-}
-
-@(private = "file")
-physics_bodies_to_ns_array :: proc(bodies: []Physics_Body) -> ^NS.Array {
-	if len(bodies) == 0 {
-		return nil
-	}
-	has_nil := false
-	for b in bodies {
-		if b.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects((^NS.id)(raw_data(bodies)), NS.UInteger(len(bodies)))
-	}
-	filtered := make([dynamic]NS.id, 0, len(bodies), context.temp_allocator)
-	for b in bodies {
-		if b.raw != nil {
-			append(&filtered, (NS.id)(b.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
 }
 
 @(private)

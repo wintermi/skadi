@@ -348,7 +348,7 @@ node_set_constraints :: proc(n: Node, constraints: []Constraint) {
 		return
 	}
 	scoped_autoreleasepool()
-	arr := constraints_to_ns_array(constraints)
+	arr := handles_to_ns_array(constraints)
 	n.raw->setConstraints(arr)
 }
 

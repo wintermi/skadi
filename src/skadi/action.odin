@@ -187,7 +187,7 @@ action_play_sound :: proc(filename: string, wait_for_completion: bool = false) -
 // Composition
 
 action_sequence :: proc(actions: ..Action) -> Action {
-	arr := actions_to_ns_array(actions)
+	arr := handles_to_ns_array(actions)
 	if arr == nil {
 		return action_wait(0)
 	}
@@ -195,7 +195,7 @@ action_sequence :: proc(actions: ..Action) -> Action {
 }
 
 action_group :: proc(actions: ..Action) -> Action {
-	arr := actions_to_ns_array(actions)
+	arr := handles_to_ns_array(actions)
 	if arr == nil {
 		return action_wait(0)
 	}
@@ -222,7 +222,7 @@ action_animate_textures :: proc(
 	resize: bool = false,
 	restore: bool = false,
 ) -> Action {
-	arr := textures_to_ns_array(textures)
+	arr := handles_to_ns_array(textures)
 	if arr == nil {
 		return action_wait(0)
 	}
@@ -390,59 +390,4 @@ action_reach_to_node :: proc(target: Node, root: Node, duration: f64) -> Action 
 		return action_wait(0)
 	}
 	return Action{raw = SK.Action.reachToNode(target.raw, root.raw, NS.TimeInterval(duration))}
-}
-
-@(private)
-actions_to_ns_array :: proc(actions: []Action) -> ^NS.Array {
-	if len(actions) == 0 {
-		return nil
-	}
-	// Filter nil handles so NSArray never raises NSInvalidArgumentException.
-	has_nil := false
-	for a in actions {
-		if a.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects((^NS.id)(raw_data(actions)), NS.UInteger(len(actions)))
-	}
-	filtered := make([dynamic]NS.id, 0, len(actions), context.temp_allocator)
-	for a in actions {
-		if a.raw != nil {
-			append(&filtered, (NS.id)(a.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
-}
-
-@(private)
-textures_to_ns_array :: proc(textures: []Texture) -> ^NS.Array {
-	if len(textures) == 0 {
-		return nil
-	}
-	has_nil := false
-	for t in textures {
-		if t.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects((^NS.id)(raw_data(textures)), NS.UInteger(len(textures)))
-	}
-	filtered := make([dynamic]NS.id, 0, len(textures), context.temp_allocator)
-	for t in textures {
-		if t.raw != nil {
-			append(&filtered, (NS.id)(t.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
 }

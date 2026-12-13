@@ -53,7 +53,7 @@ tile_definition_create_animated :: proc(
 		return {}, false
 	}
 	scoped_autoreleasepool()
-	arr := textures_to_ns_array(textures)
+	arr := handles_to_ns_array(textures)
 	if arr == nil {
 		return {}, false
 	}
@@ -131,7 +131,7 @@ tile_rule_create :: proc(
 	ok: bool,
 ) {
 	scoped_autoreleasepool()
-	arr := tile_defs_to_ns_array(defs)
+	arr := handles_to_ns_array(defs)
 	if arr == nil {
 		return {}, false
 	}
@@ -168,7 +168,7 @@ tile_group_create :: proc(def: Tile_Definition) -> (group: Tile_Group, ok: bool)
 
 tile_group_create_rules :: proc(rules: []Tile_Rule) -> (group: Tile_Group, ok: bool) {
 	scoped_autoreleasepool()
-	arr := tile_rules_to_ns_array(rules)
+	arr := handles_to_ns_array(rules)
 	if arr == nil {
 		return {}, false
 	}
@@ -223,7 +223,7 @@ tile_set_create :: proc(
 	ok: bool,
 ) {
 	scoped_autoreleasepool()
-	arr := tile_groups_to_ns_array(groups)
+	arr := handles_to_ns_array(groups)
 	if arr == nil {
 		return {}, false
 	}
@@ -427,85 +427,4 @@ tile_map_set_shader :: proc(m: Tile_Map, sh: Shader) {
 		return
 	}
 	tile_map_raw(m)->setShader(sh.raw)
-}
-
-@(private = "file")
-tile_defs_to_ns_array :: proc(defs: []Tile_Definition) -> ^NS.Array {
-	if len(defs) == 0 {
-		return nil
-	}
-	has_nil := false
-	for d in defs {
-		if d.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects((^NS.id)(raw_data(defs)), NS.UInteger(len(defs)))
-	}
-	filtered := make([dynamic]NS.id, 0, len(defs), context.temp_allocator)
-	for d in defs {
-		if d.raw != nil {
-			append(&filtered, (NS.id)(d.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
-}
-
-@(private = "file")
-tile_rules_to_ns_array :: proc(rules: []Tile_Rule) -> ^NS.Array {
-	if len(rules) == 0 {
-		return nil
-	}
-	has_nil := false
-	for r in rules {
-		if r.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects((^NS.id)(raw_data(rules)), NS.UInteger(len(rules)))
-	}
-	filtered := make([dynamic]NS.id, 0, len(rules), context.temp_allocator)
-	for r in rules {
-		if r.raw != nil {
-			append(&filtered, (NS.id)(r.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
-}
-
-@(private = "file")
-tile_groups_to_ns_array :: proc(groups: []Tile_Group) -> ^NS.Array {
-	if len(groups) == 0 {
-		return nil
-	}
-	has_nil := false
-	for g in groups {
-		if g.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects((^NS.id)(raw_data(groups)), NS.UInteger(len(groups)))
-	}
-	filtered := make([dynamic]NS.id, 0, len(groups), context.temp_allocator)
-	for g in groups {
-		if g.raw != nil {
-			append(&filtered, (NS.id)(g.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
 }

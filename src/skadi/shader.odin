@@ -313,7 +313,7 @@ shader_create :: proc(source: string, uniforms: []Uniform = nil) -> (sh: Shader,
 	defer ns->release()
 
 	raw: ^SK.Shader
-	if arr := uniforms_to_ns_array(uniforms); arr != nil {
+	if arr := handles_to_ns_array(uniforms); arr != nil {
 		raw = SK.Shader.alloc()->initWithSource(ns, arr)
 	} else {
 		raw = SK.Shader.alloc()->initWithSource(ns)
@@ -403,64 +403,10 @@ shader_set_attributes :: proc(sh: Shader, attrs: []Attribute) {
 		return
 	}
 	scoped_autoreleasepool()
-	arr := attributes_to_ns_array(attrs)
+	arr := handles_to_ns_array(attrs)
 	if arr == nil {
 		sh.raw->setAttributes(NS.Array.array())
 		return
 	}
 	sh.raw->setAttributes(arr)
-}
-
-@(private = "file")
-uniforms_to_ns_array :: proc(uniforms: []Uniform) -> ^NS.Array {
-	if len(uniforms) == 0 {
-		return nil
-	}
-	has_nil := false
-	for u in uniforms {
-		if u.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects((^NS.id)(raw_data(uniforms)), NS.UInteger(len(uniforms)))
-	}
-	filtered := make([dynamic]NS.id, 0, len(uniforms), context.temp_allocator)
-	for u in uniforms {
-		if u.raw != nil {
-			append(&filtered, (NS.id)(u.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
-}
-
-@(private = "file")
-attributes_to_ns_array :: proc(attrs: []Attribute) -> ^NS.Array {
-	if len(attrs) == 0 {
-		return nil
-	}
-	has_nil := false
-	for a in attrs {
-		if a.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects((^NS.id)(raw_data(attrs)), NS.UInteger(len(attrs)))
-	}
-	filtered := make([dynamic]NS.id, 0, len(attrs), context.temp_allocator)
-	for a in attrs {
-		if a.raw != nil {
-			append(&filtered, (NS.id)(a.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
 }

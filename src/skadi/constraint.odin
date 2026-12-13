@@ -278,33 +278,3 @@ reach_constraints_limits :: proc(rc: Reach_Constraints) -> (lower_rad, upper_rad
 	}
 	return f64(rc.raw->lowerAngleLimit()), f64(rc.raw->upperAngleLimit())
 }
-
-@(private)
-constraints_to_ns_array :: proc(constraints: []Constraint) -> ^NS.Array {
-	if len(constraints) == 0 {
-		return nil
-	}
-	has_nil := false
-	for c in constraints {
-		if c.raw == nil {
-			has_nil = true
-			break
-		}
-	}
-	if !has_nil {
-		return NS.Array.arrayWithObjects(
-			(^NS.id)(raw_data(constraints)),
-			NS.UInteger(len(constraints)),
-		)
-	}
-	filtered := make([dynamic]NS.id, 0, len(constraints), context.temp_allocator)
-	for c in constraints {
-		if c.raw != nil {
-			append(&filtered, (NS.id)(c.raw))
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
-}

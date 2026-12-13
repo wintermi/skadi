@@ -85,6 +85,7 @@ color_from_ns :: proc(c: ^SK.Color) -> Color {
 	if c == nil {
 		return COLOR_CLEAR
 	}
+	scoped_autoreleasepool()
 	srgb := c->colorUsingColorSpace(NS.ColorSpace.sRGBColorSpace())
 	if srgb == nil {
 		return COLOR_CLEAR
@@ -154,4 +155,47 @@ odin_string_from_ns :: proc(s: ^NS.String, allocator := context.temp_allocator) 
 		return ""
 	}
 	return strings.clone(s->odinString(), allocator)
+}
+
+// Converts a slice of pointer-sized handle wrappers to an autoreleased NSArray,
+// filtering nil entries so Cocoa never raises NSInvalidArgumentException.
+@(private)
+handles_to_ns_array :: proc(items: []$T) -> ^NS.Array where size_of(T) == size_of(NS.id) {
+	if len(items) == 0 {
+		return nil
+	}
+	has_nil := false
+	for item in items {
+		if item.raw == nil {
+			has_nil = true
+			break
+		}
+	}
+	if !has_nil {
+		return NS.Array.arrayWithObjects((^NS.id)(raw_data(items)), NS.UInteger(len(items)))
+	}
+	if len(items) <= 16 {
+		buf: [16]NS.id
+		n := 0
+		for item in items {
+			if item.raw != nil {
+				buf[n] = (NS.id)(item.raw)
+				n += 1
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		return NS.Array.arrayWithObjects(&buf[0], NS.UInteger(n))
+	}
+	filtered := make([dynamic]NS.id, 0, len(items), context.temp_allocator)
+	for item in items {
+		if item.raw != nil {
+			append(&filtered, (NS.id)(item.raw))
+		}
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	return NS.Array.arrayWithObjects(raw_data(filtered), NS.UInteger(len(filtered)))
 }
