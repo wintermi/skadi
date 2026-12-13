@@ -101,6 +101,20 @@ view_set_shows_draw_count :: proc(v: View, show: bool) {
 	v.raw->setShowsDrawCount(show)
 }
 
+view_set_shows_physics :: proc(v: View, show: bool) {
+	if v.raw == nil {
+		return
+	}
+	v.raw->setShowsPhysics(show)
+}
+
+view_set_shows_fields :: proc(v: View, show: bool) {
+	if v.raw == nil {
+		return
+	}
+	v.raw->setShowsFields(show)
+}
+
 view_set_ignores_sibling_order :: proc(v: View, ignore: bool) {
 	if v.raw == nil {
 		return

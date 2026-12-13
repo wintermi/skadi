@@ -321,6 +321,26 @@ node_intersects :: proc(a, b: Node) -> bool {
 	return a.raw->intersectsNode(b.raw)
 }
 
+// Physics
+
+node_physics_body :: proc(n: Node) -> (body: Physics_Body, ok: bool) {
+	if n.raw == nil {
+		return {}, false
+	}
+	raw := n.raw->physicsBody()
+	if raw == nil {
+		return {}, false
+	}
+	return Physics_Body{raw = raw}, true
+}
+
+node_set_physics_body :: proc(n: Node, body: Physics_Body) {
+	if n.raw == nil {
+		return
+	}
+	n.raw->setPhysicsBody(body.raw)
+}
+
 // Actions
 
 node_run_action :: proc(n: Node, action: Action) {

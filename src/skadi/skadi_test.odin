@@ -253,3 +253,249 @@ test_view_callbacks_control_rendering :: proc(t: ^testing.T) {
 	view_clear_callbacks(view)
 	testing.expect(t, view.raw->delegate() == nil)
 }
+
+@(test)
+test_physics_category_and_contact_match_ordering :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	CAT_BALL := physics_category(0)
+	CAT_WALL := physics_category(1)
+	CAT_SENSOR := physics_category(31)
+	testing.expect_value(t, CAT_BALL, u32(1))
+	testing.expect_value(t, CAT_SENSOR, u32(1) << 31)
+	testing.expect_value(t, physics_category(32), u32(0))
+
+	ball, ball_ok := physics_body_create_circle(12)
+	testing.expect(t, ball_ok)
+	defer physics_body_destroy(&ball)
+	physics_body_set_category_mask(ball, CAT_BALL)
+
+	wall, wall_ok := physics_body_create_rect({100, 10})
+	testing.expect(t, wall_ok)
+	defer physics_body_destroy(&wall)
+	physics_body_set_category_mask(wall, CAT_WALL)
+
+	// Canonical order works when body_a is ball and body_b is wall.
+	c1 := Physics_Contact {
+		body_a = ball,
+		body_b = wall,
+	}
+	first, second, ok1 := physics_contact_match(c1, CAT_BALL, CAT_WALL)
+	testing.expect(t, ok1)
+	testing.expect_value(t, first.raw, ball.raw)
+	testing.expect_value(t, second.raw, wall.raw)
+
+	// Canonical order also works when SpriteKit swaps body_a and body_b.
+	c2 := Physics_Contact {
+		body_a = wall,
+		body_b = ball,
+	}
+	first2, second2, ok2 := physics_contact_match(c2, CAT_BALL, CAT_WALL)
+	testing.expect(t, ok2)
+	testing.expect_value(t, first2.raw, ball.raw)
+	testing.expect_value(t, second2.raw, wall.raw)
+
+	// Non-matching category and nil bodies return false.
+	_, _, no_match := physics_contact_match(c1, CAT_BALL, CAT_SENSOR)
+	testing.expect(t, !no_match)
+	_, _, nil_match := physics_contact_match(Physics_Contact{body_a = ball}, CAT_BALL, CAT_WALL)
+	testing.expect(t, !nil_match)
+}
+
+@(test)
+test_physics_body_validation_compound_and_node_link :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+	defer free_all(context.temp_allocator)
+
+	_, bad_r := physics_body_create_circle(0)
+	testing.expect(t, !bad_r)
+	_, bad_rect := physics_body_create_rect({10, -5})
+	testing.expect(t, !bad_rect)
+	_, empty_compound := physics_body_create_compound({})
+	testing.expect(t, !empty_compound)
+	_, nil_compound := physics_body_create_compound([]Physics_Body{Physics_Body{}})
+	testing.expect(t, !nil_compound)
+
+	part_a, ok_a := physics_body_create_circle(10, {-10, 0})
+	testing.expect(t, ok_a)
+	defer physics_body_destroy(&part_a)
+
+	part_b, ok_b := physics_body_create_circle(10, {10, 0})
+	testing.expect(t, ok_b)
+	defer physics_body_destroy(&part_b)
+
+	// Compound body filters out nil entries instead of crashing NSArray.
+	compound, ok_c := physics_body_create_compound([]Physics_Body{part_a, Physics_Body{}, part_b})
+	testing.expect(t, ok_c)
+	defer physics_body_destroy(&compound)
+
+	sprite := sprite_create_color(COLOR_WHITE, {40, 20})
+	defer node_destroy(&sprite)
+
+	node_set_physics_body(sprite, compound)
+	attached, has_body := node_physics_body(sprite)
+	testing.expect(t, has_body)
+	testing.expect_value(t, attached.raw, compound.raw)
+
+	owner, has_owner := physics_body_node(attached)
+	testing.expect(t, has_owner)
+	testing.expect_value(t, owner.raw, sprite.raw)
+
+	// Passing a zero Physics_Body detaches the body from the node.
+	node_set_physics_body(sprite, Physics_Body{})
+	_, still_has := node_physics_body(sprite)
+	testing.expect(t, !still_has)
+}
+
+@(test)
+test_physics_joints_polymorphism_and_world_lifecycle :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	scene := scene_create({400, 400})
+	defer scene_destroy(&scene)
+	world := scene_physics_world(scene)
+
+	a_node := node_create()
+	defer node_destroy(&a_node)
+	b_node := node_create()
+	defer node_destroy(&b_node)
+
+	body_a, ok_a := physics_body_create_circle(12)
+	testing.expect(t, ok_a)
+	defer physics_body_destroy(&body_a)
+	physics_body_set_dynamic(body_a, false)
+
+	body_b, ok_b := physics_body_create_circle(12)
+	testing.expect(t, ok_b)
+	defer physics_body_destroy(&body_b)
+
+	node_set_physics_body(a_node, body_a)
+	node_set_physics_body(b_node, body_b)
+	node_set_position(a_node, {200, 300})
+	node_set_position(b_node, {200, 220})
+	node_add_child(scene, a_node)
+	node_add_child(scene, b_node)
+
+	// Nil body rejected.
+	_, bad_pin := physics_joint_pin_create(body_a, Physics_Body{}, {200, 300})
+	testing.expect(t, !bad_pin)
+
+	pin, pin_ok := physics_joint_pin_create(body_a, body_b, {200, 300})
+	testing.expect(t, pin_ok)
+	defer physics_joint_destroy(&pin)
+	physics_joint_pin_set_limits(pin, true, -0.5, 0.5)
+
+	spring, spring_ok := physics_joint_spring_create(body_a, body_b, {200, 300}, {200, 220})
+	testing.expect(t, spring_ok)
+	defer physics_joint_destroy(&spring)
+	physics_joint_spring_set_frequency(spring, 2.0)
+	physics_joint_spring_set_damping(spring, 0.4)
+
+	// Subtype polymorphism: pin and spring pass directly to Physics_Joint procs.
+	physics_world_add_joint(world, pin)
+	physics_world_add_joint(world, spring)
+	physics_world_remove_joint(world, pin)
+	physics_world_remove_all_joints(world)
+
+	// Double destroy must be safe.
+	physics_joint_destroy(&pin)
+	physics_joint_destroy(&pin)
+	testing.expect(t, pin.raw == nil)
+}
+
+@(test)
+test_physics_world_contact_callbacks_copy_and_restore_context :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+	defer free_all(context.temp_allocator)
+
+	State :: struct {
+		begins: int,
+		ends:   int,
+		label:  string,
+	}
+	state := State{}
+
+	scene := scene_create({400, 400})
+	defer scene_destroy(&scene)
+	world := scene_physics_world(scene)
+
+	// Attach from a helper proc so stack-local callbacks go out of scope before dispatch.
+	attach :: proc(w: Physics_World, st: ^State) {
+		physics_world_set_contact_callbacks(w, Physics_Contact_Callbacks {
+			on_begin = proc(c: Physics_Contact, user_data: rawptr) {
+				_ = c
+				s := (^State)(user_data)
+				s.begins += 1
+				s.label = fmt.tprintf("begin:%d", s.begins)
+			},
+			on_end = proc(c: Physics_Contact, user_data: rawptr) {
+				_ = c
+				s := (^State)(user_data)
+				s.ends += 1
+			},
+			user_data = st,
+		})
+	}
+	attach(world, &state)
+
+	raw_del := world.raw->contactDelegate()
+	testing.expect(t, raw_del != nil)
+	raw_del->didBeginContact(nil)
+	raw_del->didEndContact(nil)
+
+	testing.expect_value(t, state.begins, 1)
+	testing.expect_value(t, state.ends, 1)
+	testing.expect_value(t, state.label, "begin:1")
+
+	physics_world_clear_contact_callbacks(world)
+	testing.expect(t, world.raw->contactDelegate() == nil)
+}
+
+@(test)
+test_region_boolean_ops_and_field_sampling :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	_, bad_circle := region_create_circle(0)
+	testing.expect(t, !bad_circle)
+	_, bad_rect := region_create_rect({0, 10})
+	testing.expect(t, !bad_rect)
+
+	outer, ok_outer := region_create_circle(50)
+	testing.expect(t, ok_outer)
+	defer region_destroy(&outer)
+
+	inner, ok_inner := region_create_rect({20, 20})
+	testing.expect(t, ok_inner)
+	defer region_destroy(&inner)
+
+	ring := region_difference(outer, inner)
+	defer region_destroy(&ring)
+
+	// Origin is inside the cut-out square; (30, 0) is inside the outer circle only.
+	testing.expect(t, !region_contains_point(ring, {0, 0}))
+	testing.expect(t, region_contains_point(ring, {30, 0}))
+	testing.expect(t, !region_contains_point(ring, {80, 0}))
+
+	inv := region_inverse(outer)
+	defer region_destroy(&inv)
+	testing.expect(t, !region_contains_point(inv, {0, 0}))
+	testing.expect(t, region_contains_point(inv, {80, 0}))
+
+	scene := scene_create({400, 400})
+	defer scene_destroy(&scene)
+
+	field := field_create_linear_gravity({4.0, -1.5})
+	defer node_destroy(&field)
+	field_set_region(field, outer)
+	node_add_child(scene, field)
+
+	dir := field_direction(field)
+	testing.expect(t, math.abs(dir.x - 4.0) < 1e-4)
+	testing.expect(t, math.abs(dir.y - (-1.5)) < 1e-4)
+
+	// Inside the field's radius-50 region at the origin we get {4, -1.5}; outside it is {0, 0}.
+	inside := physics_world_sample_fields_at(scene_physics_world(scene), {0, 0})
+	outside := physics_world_sample_fields_at(scene_physics_world(scene), {200, 200})
+	testing.expect(t, math.abs(inside.x - 4.0) < 1e-4 && math.abs(inside.y - (-1.5)) < 1e-4)
+	testing.expect(t, math.abs(outside.x) < 1e-5 && math.abs(outside.y) < 1e-5)
+}

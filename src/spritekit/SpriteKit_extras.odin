@@ -36,6 +36,14 @@ OdinViewDelegate :: struct {
 	user_data:          rawptr,
 }
 
+// Drives an SKPhysicsWorld's contactDelegate via plain Odin callbacks without @(objc_implement).
+// Kept alive by an associated object on the physics world; the pointed-to struct must outlive the binding.
+OdinPhysicsContactDelegate :: struct {
+	didBeginContact: proc "c" (self: ^OdinPhysicsContactDelegate, contact: ^PhysicsContact),
+	didEndContact:   proc "c" (self: ^OdinPhysicsContactDelegate, contact: ^PhysicsContact),
+	user_data:       rawptr,
+}
+
 @(objc_type = Scene, objc_name = "setOdinDelegate")
 Scene_setOdinDelegate :: proc "c" (self: ^Scene, delegate: ^OdinSceneDelegate) {
 	obj: ^SceneDelegate
@@ -88,11 +96,47 @@ View_odinDelegate :: proc "c" (self: ^View) -> ^OdinViewDelegate {
 	return (^^OdinViewDelegate)(ObjC.object_getIndexedIvars(obj))^
 }
 
+@(objc_type = PhysicsWorld, objc_name = "setOdinContactDelegate")
+PhysicsWorld_setOdinContactDelegate :: proc "c" (
+	self: ^PhysicsWorld,
+	delegate: ^OdinPhysicsContactDelegate,
+) {
+	obj: ^PhysicsContactDelegate
+	if delegate != nil {
+		obj = (^PhysicsContactDelegate)(
+			ObjC.class_createInstance(
+				odin_physics_contact_delegate_class(),
+				size_of(^OdinPhysicsContactDelegate),
+			),
+		)
+		(^^OdinPhysicsContactDelegate)(ObjC.object_getIndexedIvars(obj))^ = delegate
+	}
+	// SKPhysicsWorld.contactDelegate is non-retaining (assign); clear it before replacing the
+	// associated object so contactDelegate never dangles.
+	self->setContactDelegate(obj)
+	ObjC.objc_setAssociatedObject(self, &odin_physics_contact_delegate_key, obj, .Retain)
+	if obj != nil {
+		obj->release()
+	}
+}
+
+@(objc_type = PhysicsWorld, objc_name = "odinContactDelegate")
+PhysicsWorld_odinContactDelegate :: proc "c" (self: ^PhysicsWorld) -> ^OdinPhysicsContactDelegate {
+	obj := (ObjC.id)(self->contactDelegate())
+	if obj == nil || ObjC.object_getClass(obj) != odin_physics_contact_delegate_class() {
+		return nil
+	}
+	return (^^OdinPhysicsContactDelegate)(ObjC.object_getIndexedIvars(obj))^
+}
+
 @(private = "file")
 odin_scene_delegate_key: u8
 
 @(private = "file")
 odin_view_delegate_key: u8
+
+@(private = "file")
+odin_physics_contact_delegate_key: u8
 
 @(private = "file")
 odin_scene_delegate_class :: proc "c" () -> ObjC.Class {
@@ -206,6 +250,48 @@ odin_view_delegate_class :: proc "c" () -> ObjC.Class {
 			"B@:@d",
 		)
 		if protocol := ObjC.objc_getProtocol("SKViewDelegate"); protocol != nil {
+			ObjC.class_addProtocol(cls, protocol)
+		}
+		ObjC.objc_registerClassPair(cls)
+	}
+	return cls
+}
+
+@(private = "file")
+odin_physics_contact_delegate_class :: proc "c" () -> ObjC.Class {
+	did_begin :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, contact: ^PhysicsContact) {
+		del := (^^OdinPhysicsContactDelegate)(ObjC.object_getIndexedIvars(self))^
+		if del != nil && del.didBeginContact != nil {
+			del->didBeginContact(contact)
+		}
+	}
+	did_end :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, contact: ^PhysicsContact) {
+		del := (^^OdinPhysicsContactDelegate)(ObjC.object_getIndexedIvars(self))^
+		if del != nil && del.didEndContact != nil {
+			del->didEndContact(contact)
+		}
+	}
+
+	cls := ObjC.objc_lookUpClass("SkadiSKPhysicsContactDelegate")
+	if cls == nil {
+		cls = ObjC.objc_allocateClassPair(
+			intrinsics.objc_find_class("NSObject"),
+			"SkadiSKPhysicsContactDelegate",
+			0,
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("didBeginContact:"),
+			auto_cast did_begin,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("didEndContact:"),
+			auto_cast did_end,
+			"v@:@",
+		)
+		if protocol := ObjC.objc_getProtocol("SKPhysicsContactDelegate"); protocol != nil {
 			ObjC.class_addProtocol(cls, protocol)
 		}
 		ObjC.objc_registerClassPair(cls)

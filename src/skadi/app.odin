@@ -16,6 +16,8 @@ App_Config :: struct {
 	shows_fps:             bool,
 	shows_node_count:      bool,
 	shows_draw_count:      bool,
+	shows_physics:         bool,
+	shows_fields:          bool,
 	ignores_sibling_order: bool,
 	preferred_fps:         int,
 	on_ready:              proc(app: ^App),
@@ -86,6 +88,8 @@ run :: proc(config: App_Config) {
 	view_set_shows_fps(view, config.shows_fps)
 	view_set_shows_node_count(view, config.shows_node_count)
 	view_set_shows_draw_count(view, config.shows_draw_count)
+	view_set_shows_physics(view, config.shows_physics)
+	view_set_shows_fields(view, config.shows_fields)
 	view_set_ignores_sibling_order(view, config.ignores_sibling_order)
 	if config.preferred_fps > 0 {
 		view_set_preferred_fps(view, config.preferred_fps)

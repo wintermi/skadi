@@ -126,6 +126,12 @@ foreign lib {
 	@(objc_type = Node, objc_selector = "scene", objc_name = "scene")
 	Node_scene :: proc(self: ^Node) -> ^Scene ---
 
+	@(objc_type = Node, objc_selector = "physicsBody", objc_name = "physicsBody")
+	Node_physicsBody :: proc(self: ^Node) -> ^PhysicsBody ---
+
+	@(objc_type = Node, objc_selector = "setPhysicsBody:", objc_name = "setPhysicsBody")
+	Node_setPhysicsBody :: proc(self: ^Node, physicsBody: ^PhysicsBody) ---
+
 	@(objc_type = Node, objc_selector = "userData", objc_name = "userData")
 	Node_userData :: proc(self: ^Node) -> ^NS.MutableDictionary ---
 

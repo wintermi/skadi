@@ -231,6 +231,78 @@ action_animate_textures :: proc(
 	}
 }
 
+// Physics & field actions
+
+action_apply_force :: proc(force: Vec2, duration: f64) -> Action {
+	return Action{raw = SK.Action.applyForce(vec2_to_cg_vector(force), NS.TimeInterval(duration))}
+}
+
+action_apply_force_at :: proc(force: Vec2, point: Vec2, duration: f64) -> Action {
+	return Action {
+		raw = SK.Action.applyForce(
+			vec2_to_cg_vector(force),
+			vec2_to_cg_point(point),
+			NS.TimeInterval(duration),
+		),
+	}
+}
+
+action_apply_torque :: proc(torque: f64, duration: f64) -> Action {
+	return Action{raw = SK.Action.applyTorque(torque, NS.TimeInterval(duration))}
+}
+
+action_apply_impulse :: proc(impulse: Vec2, duration: f64) -> Action {
+	return Action {
+		raw = SK.Action.applyImpulse(vec2_to_cg_vector(impulse), NS.TimeInterval(duration)),
+	}
+}
+
+action_apply_impulse_at :: proc(impulse: Vec2, point: Vec2, duration: f64) -> Action {
+	return Action {
+		raw = SK.Action.applyImpulse(
+			vec2_to_cg_vector(impulse),
+			vec2_to_cg_point(point),
+			NS.TimeInterval(duration),
+		),
+	}
+}
+
+action_apply_angular_impulse :: proc(impulse: f64, duration: f64) -> Action {
+	return Action{raw = SK.Action.applyAngularImpulse(impulse, NS.TimeInterval(duration))}
+}
+
+action_change_mass_to :: proc(mass: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeMassTo(mass, NS.TimeInterval(duration))}
+}
+
+action_change_mass_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeMassBy(delta, NS.TimeInterval(duration))}
+}
+
+action_change_charge_to :: proc(charge: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeChargeTo(charge, NS.TimeInterval(duration))}
+}
+
+action_change_charge_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeChargeBy(delta, NS.TimeInterval(duration))}
+}
+
+action_field_strength_to :: proc(strength: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.strengthTo(strength, NS.TimeInterval(duration))}
+}
+
+action_field_strength_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.strengthBy(delta, NS.TimeInterval(duration))}
+}
+
+action_field_falloff_to :: proc(falloff: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.falloffTo(falloff, NS.TimeInterval(duration))}
+}
+
+action_field_falloff_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.falloffBy(delta, NS.TimeInterval(duration))}
+}
+
 @(private)
 actions_to_ns_array :: proc(actions: []Action) -> ^NS.Array {
 	if len(actions) == 0 {

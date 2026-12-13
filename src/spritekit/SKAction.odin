@@ -221,6 +221,50 @@ foreign lib {
 
 	@(objc_type = Action, objc_selector = "actionNamed:fromURL:duration:", objc_name = "actionNamed_fromURL_duration", objc_is_class_method = true)
 	Action_actionNamed_fromURL_duration :: proc(name: ^NS.String, url: ^NS.URL, duration: NS.TimeInterval) -> ^Action ---
+
+	// Field actions
+	@(objc_type = Action, objc_selector = "falloffTo:duration:", objc_name = "falloffTo", objc_is_class_method = true)
+	Action_falloffTo :: proc(falloff: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "falloffBy:duration:", objc_name = "falloffBy", objc_is_class_method = true)
+	Action_falloffBy :: proc(falloff: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "strengthTo:duration:", objc_name = "strengthTo", objc_is_class_method = true)
+	Action_strengthTo :: proc(strength: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "strengthBy:duration:", objc_name = "strengthBy", objc_is_class_method = true)
+	Action_strengthBy :: proc(strength: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	// Physics body actions
+	@(objc_type = Action, objc_selector = "changeChargeTo:duration:", objc_name = "changeChargeTo", objc_is_class_method = true)
+	Action_changeChargeTo :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeChargeBy:duration:", objc_name = "changeChargeBy", objc_is_class_method = true)
+	Action_changeChargeBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeMassTo:duration:", objc_name = "changeMassTo", objc_is_class_method = true)
+	Action_changeMassTo :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeMassBy:duration:", objc_name = "changeMassBy", objc_is_class_method = true)
+	Action_changeMassBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "applyForce:duration:", objc_name = "applyForce_duration", objc_is_class_method = true)
+	Action_applyForce_duration :: proc(force: CG.Vector, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "applyForce:atPoint:duration:", objc_name = "applyForce_atPoint_duration", objc_is_class_method = true)
+	Action_applyForce_atPoint_duration :: proc(force: CG.Vector, point: CG.Point, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "applyTorque:duration:", objc_name = "applyTorque", objc_is_class_method = true)
+	Action_applyTorque :: proc(torque: CG.Float, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "applyImpulse:duration:", objc_name = "applyImpulse_duration", objc_is_class_method = true)
+	Action_applyImpulse_duration :: proc(impulse: CG.Vector, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "applyImpulse:atPoint:duration:", objc_name = "applyImpulse_atPoint_duration", objc_is_class_method = true)
+	Action_applyImpulse_atPoint_duration :: proc(impulse: CG.Vector, point: CG.Point, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "applyAngularImpulse:duration:", objc_name = "applyAngularImpulse", objc_is_class_method = true)
+	Action_applyAngularImpulse :: proc(impulse: CG.Float, duration: NS.TimeInterval) -> ^Action ---
 }
 
 @(objc_type = Action, objc_name = "rotateToAngle", objc_is_class_method = true)
@@ -265,4 +309,16 @@ Action_actionNamed :: proc {
 	Action_actionNamed_duration,
 	Action_actionNamed_fromURL,
 	Action_actionNamed_fromURL_duration,
+}
+
+@(objc_type = Action, objc_name = "applyForce", objc_is_class_method = true)
+Action_applyForce :: proc {
+	Action_applyForce_duration,
+	Action_applyForce_atPoint_duration,
+}
+
+@(objc_type = Action, objc_name = "applyImpulse", objc_is_class_method = true)
+Action_applyImpulse :: proc {
+	Action_applyImpulse_duration,
+	Action_applyImpulse_atPoint_duration,
 }

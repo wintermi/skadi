@@ -99,6 +99,9 @@ foreign lib {
 	@(objc_type = Scene, objc_selector = "setAnchorPoint:", objc_name = "setAnchorPoint")
 	Scene_setAnchorPoint :: proc(self: ^Scene, anchorPoint: CG.Point) ---
 
+	@(objc_type = Scene, objc_selector = "physicsWorld", objc_name = "physicsWorld")
+	Scene_physicsWorld :: proc(self: ^Scene) -> ^PhysicsWorld ---
+
 	@(objc_type = Scene, objc_selector = "view", objc_name = "view")
 	Scene_view :: proc(self: ^Scene) -> ^View ---
 

@@ -40,10 +40,10 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - Behavioural tests for both `src/spritekit/` and `src/skadi/`.
   - Runnable macOS example (`examples/hello`) presenting an animated SpriteKit scene in an AppKit window.
 
-- [ ] **Milestone 2 — Physics & Collisions**
-  - Bindings: `SKPhysicsBody`, `SKPhysicsWorld`, `SKPhysicsContact`, `SKPhysicsJoint` (all joint subclasses), `SKFieldNode`, `SKRegion`.
-  - Idiomatic `skadi` layer: `Physics_Body`, `Physics_World`, `Physics_Contact`, `Physics_Contact_Callbacks`, `Physics_Joint`, bitmask category/contact/collision helpers.
-  - Interactive physics demo in `examples/`.
+- [x] **Milestone 2 — Physics & Collisions**
+  - Bindings (`src/spritekit/`): `SKPhysicsBody`, `SKPhysicsWorld`, `SKPhysicsContact`, `SKPhysicsJoint` (Pin, Spring, Fixed, Sliding, Limit), `SKFieldNode`, `SKRegion`, `OdinPhysicsContactDelegate`, `Node.physicsBody`, `Scene.physicsWorld`, and physics/field `SKAction`s.
+  - Idiomatic `src/skadi/` layer: `Physics_Body`, `Physics_World`, `Physics_Contact`, `Physics_Contact_Callbacks`, `physics_contact_match`, `Physics_Joint` (and subtypes), `Field`, `Region`, category bitmask helpers, physics/field actions, and `shows_physics`/`shows_fields` view options.
+  - Behavioural tests for both `src/spritekit/` and `src/skadi/`, plus interactive physics demo in `examples/physics/`.
 
 - [ ] **Milestone 3 — Input, Events & Audio**
   - Keyboard and mouse event forwarding on macOS (`NSEvent` -> scene coordinates, key/mouse callback hooks on `Scene` / `View` subclass or responder bridge).

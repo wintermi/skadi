@@ -19,5 +19,8 @@ instancetype :: intrinsics.objc_instancetype
 // On macOS, SKColor is NSColor.
 Color :: NS.Color
 
+// Matches Clang's `vector_float3` (__ext_vector_type__(3)): 16-byte SIMD vector on ARM64.
+vector_float3 :: #simd[4]f32
+
 @(export)
 foreign import lib "system:SpriteKit.framework"

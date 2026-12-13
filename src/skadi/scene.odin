@@ -117,6 +117,13 @@ scene_set_camera :: proc(s: Scene, cam: Camera) {
 	scene_raw(s)->setCamera(camera_raw(cam))
 }
 
+scene_physics_world :: proc(s: Scene) -> Physics_World {
+	if s.raw == nil {
+		return {}
+	}
+	return Physics_World{raw = scene_raw(s)->physicsWorld()}
+}
+
 scene_convert_from_view :: proc(s: Scene, point: Vec2) -> Vec2 {
 	if s.raw == nil {
 		return point

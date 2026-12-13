@@ -7,6 +7,7 @@
 package spritekit
 
 import "core:math"
+import "core:simd"
 import CG "core:sys/darwin/CoreGraphics"
 import "core:testing"
 import NS "vendor:darwin/AppKit"
@@ -150,4 +151,99 @@ test_scene_graph_hierarchy_and_coordinate_conversion :: proc(t: ^testing.T) {
 	back_local := child->convertPoint_fromNode(in_scene, scene)
 	testing.expect(t, math.abs(f64(back_local.x)) < 1e-6)
 	testing.expect(t, math.abs(f64(back_local.y)) < 1e-6)
+}
+
+@(test)
+test_odin_physics_contact_delegate_dispatch_and_clear :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	State :: struct {
+		begin_calls: int,
+		end_calls:   int,
+	}
+	state := State{}
+
+	del := OdinPhysicsContactDelegate {
+		didBeginContact = proc "c" (self: ^OdinPhysicsContactDelegate, contact: ^PhysicsContact) {
+			_ = contact
+			s := (^State)(self.user_data)
+			s.begin_calls += 1
+		},
+		didEndContact = proc "c" (self: ^OdinPhysicsContactDelegate, contact: ^PhysicsContact) {
+			_ = contact
+			s := (^State)(self.user_data)
+			s.end_calls += 1
+		},
+		user_data = &state,
+	}
+
+	scene := Scene.alloc()->initWithSize(CG.Size{320, 240})
+	defer scene->release()
+	world := scene->physicsWorld()
+	testing.expect(t, world != nil)
+
+	// Drain an inner pool to prove the associated object keeps the assign delegate alive.
+	{
+		NS.scoped_autoreleasepool()
+		world->setOdinContactDelegate(&del)
+	}
+
+	testing.expect_value(t, world->odinContactDelegate(), &del)
+	raw_del := world->contactDelegate()
+	testing.expect(t, raw_del != nil)
+
+	raw_del->didBeginContact(nil)
+	raw_del->didEndContact(nil)
+	testing.expect_value(t, state.begin_calls, 1)
+	testing.expect_value(t, state.end_calls, 1)
+
+	world->setOdinContactDelegate(nil)
+	testing.expect(t, world->odinContactDelegate() == nil)
+	testing.expect(t, world->contactDelegate() == nil)
+}
+
+@(test)
+test_field_node_simd_vector_abi_and_world_sampling :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	scene := Scene.alloc()->initWithSize(CG.Size{400, 400})
+	defer scene->release()
+
+	field := FieldNode.linearGravityFieldWithVector(vector_float3{3.5, -2.0, 0.0, 0.0})
+	testing.expect(t, field != nil)
+
+	dir := field->direction()
+	testing.expect(t, math.abs(f64(simd.extract(dir, 0)) - 3.5) < 1e-4)
+	testing.expect(t, math.abs(f64(simd.extract(dir, 1)) - (-2.0)) < 1e-4)
+
+	scene->addChild(field)
+	sampled := scene->physicsWorld()->sampleFieldsAt(vector_float3{100.0, 100.0, 0.0, 0.0})
+	testing.expect(t, simd.extract(sampled, 0) > 0)
+	testing.expect(t, simd.extract(sampled, 1) < 0)
+}
+
+@(test)
+test_physics_world_spatial_queries :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	scene := Scene.alloc()->initWithSize(CG.Size{400, 400})
+	defer scene->release()
+
+	node := Node.alloc()->init()
+	defer node->release()
+	node->setPosition(CG.Point{100, 100})
+
+	body := PhysicsBody.bodyWithCircleOfRadius(20)
+	body->setDynamic(false)
+	node->setPhysicsBody(body)
+	scene->addChild(node)
+
+	world := scene->physicsWorld()
+	hit := world->bodyAtPoint(CG.Point{105, 105})
+	testing.expect_value(t, hit, body)
+	testing.expect(t, world->bodyAtPoint(CG.Point{250, 250}) == nil)
+
+	ray_hit := world->bodyAlongRayStart(CG.Point{0, 100}, CG.Point{200, 100})
+	testing.expect_value(t, ray_hit, body)
+	testing.expect(t, world->bodyAlongRayStart(CG.Point{0, 200}, CG.Point{200, 200}) == nil)
 }
