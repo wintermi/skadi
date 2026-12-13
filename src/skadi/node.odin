@@ -369,7 +369,7 @@ node_run_action :: proc(n: Node, action: Action) {
 }
 
 node_run_action_keyed :: proc(n: Node, action: Action, key: string) {
-	if n.raw == nil || action.raw == nil {
+	if n.raw == nil || action.raw == nil || len(key) == 0 {
 		return
 	}
 	ns := ns_string_from_odin(key)

@@ -379,6 +379,14 @@ tile_map_cell_at_position :: proc(m: Tile_Map, pos: Vec2) -> (col, row: int, ok:
 	}
 	r := tile_map_raw(m)
 	p := vec2_to_cg_point(pos)
+	// SpriteKit can clamp positions just outside the map to the first column or row.
+	size := r->mapSize()
+	anchor := r->anchorPoint()
+	left := -anchor.x * size.width
+	bottom := -anchor.y * size.height
+	if p.x < left || p.x >= left + size.width || p.y < bottom || p.y >= bottom + size.height {
+		return 0, 0, false
+	}
 	c := r->tileColumnIndexFromPosition(p)
 	rw := r->tileRowIndexFromPosition(p)
 	if c == NS.UIntegerMax || rw == NS.UIntegerMax {

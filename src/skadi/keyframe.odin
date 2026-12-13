@@ -60,7 +60,7 @@ keyframe_sequence_sample_float :: proc(seq: Keyframe_Sequence, time: f64) -> (va
 	}
 	scoped_autoreleasepool()
 	raw := seq.raw->sampleAtTime(CG.Float(time))
-	if raw == nil {
+	if raw == nil || !(^NS.Object)(raw)->isKindOfClass(NS.Number.class()) {
 		return 0, false
 	}
 	return f64((^NS.Number)(raw)->doubleValue()), true
@@ -86,7 +86,7 @@ keyframe_sequence_sample_color :: proc(
 	}
 	scoped_autoreleasepool()
 	raw := seq.raw->sampleAtTime(CG.Float(time))
-	if raw == nil {
+	if raw == nil || !(^NS.Object)(raw)->isKindOfClass(NS.Color.class()) {
 		return COLOR_CLEAR, false
 	}
 	return color_from_ns((^SK.Color)(raw)), true

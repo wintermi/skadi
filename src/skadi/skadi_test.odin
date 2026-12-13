@@ -59,6 +59,8 @@ test_texture_rgba8_validation_and_subrect :: proc(t: ^testing.T) {
 	testing.expect(t, !bad_h)
 	_, short_buf := texture_create_rgba8(pixels[:12], 4, 4)
 	testing.expect(t, !short_buf)
+	_, overflow := texture_create_rgba8(pixels[:], 1 << 31, 1 << 31)
+	testing.expect(t, !overflow)
 
 	tex, ok := texture_create_rgba8(pixels[:], 4, 4)
 	testing.expect(t, ok)
@@ -105,6 +107,22 @@ test_action_composition_filters_nil_and_computes_durations :: proc(t: ^testing.T
 	empty_anim := action_animate_textures([]Texture{Texture{}}, 0.1)
 	testing.expect(t, empty_anim.raw != nil)
 	testing.expect_value(t, action_duration(empty_anim), 0.0)
+}
+
+@(test)
+test_node_keyed_actions_reject_empty_keys :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+	n := node_create()
+	defer node_destroy(&n)
+
+	node_run_action_keyed(n, action_wait(1), "")
+	testing.expect(t, !node_has_actions(n))
+
+	node_run_action_keyed(n, action_wait(1), "wait")
+	_, found := node_action_for_key(n, "wait")
+	testing.expect(t, found)
+	node_remove_action(n, "wait")
+	testing.expect(t, !node_has_actions(n))
 }
 
 @(test)
@@ -722,6 +740,11 @@ test_keyframe_sequence_interpolation_and_empty_guard :: proc(t: ^testing.T) {
 	testing.expect(t, blend_ok)
 	testing.expect(t, math.abs(blend.r - 0.5) < 0.02)
 	testing.expect(t, math.abs(blend.b - 0.5) < 0.02)
+
+	_, as_float := keyframe_sequence_sample_float(colors, 0.5)
+	testing.expect(t, !as_float)
+	_, as_color := keyframe_sequence_sample_color(floats, 0.5)
+	testing.expect(t, !as_color)
 }
 
 @(test)
@@ -902,8 +925,19 @@ test_tile_map_bounds_lookup_and_coordinate_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, col, 3)
 	testing.expect_value(t, row, 2)
 
-	_, _, oob_pos := tile_map_cell_at_position(tm, {9999, 9999})
-	testing.expect(t, !oob_pos)
+	outside := []Vec2{{-129, 0}, {0, -97}, {128, 0}, {0, 96}, {9999, 9999}}
+	for pos in outside {
+		_, _, inside := tile_map_cell_at_position(tm, pos)
+		testing.expect(t, !inside)
+	}
+	tile_map_set_anchor_point(tm, {0, 0})
+	_, _, left := tile_map_cell_at_position(tm, {-1, 0})
+	testing.expect(t, !left)
+	_, _, origin := tile_map_cell_at_position(tm, {0, 0})
+	testing.expect(t, origin)
+	_, _, last := tile_map_cell_at_position(tm, {255, 191})
+	testing.expect(t, last)
+
 	_, oob_tile := tile_map_tile_group_at(tm, -1, 0)
 	testing.expect(t, !oob_tile)
 	_, oob_tile2 := tile_map_tile_group_at(tm, 8, 0)

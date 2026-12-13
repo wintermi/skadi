@@ -41,13 +41,10 @@ texture_create_rgba8 :: proc(
 	tex: Texture,
 	ok: bool,
 ) {
-	if width <= 0 || height <= 0 {
+	if width <= 0 || height <= 0 || width > len(pixels) / 4 / height {
 		return {}, false
 	}
 	expected := width * height * 4
-	if len(pixels) < expected {
-		return {}, false
-	}
 	scoped_autoreleasepool()
 	data := NS.Data.dataWithBytes(raw_data(pixels), NS.UInteger(expected))
 	if data == nil {
