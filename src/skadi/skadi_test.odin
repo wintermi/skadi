@@ -8,7 +8,9 @@ package skadi
 
 import "core:fmt"
 import "core:math"
+import CG "core:sys/darwin/CoreGraphics"
 import "core:testing"
+import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
 
 @(test)
@@ -498,4 +500,189 @@ test_region_boolean_ops_and_field_sampling :: proc(t: ^testing.T) {
 	outside := physics_world_sample_fields_at(scene_physics_world(scene), {200, 200})
 	testing.expect(t, math.abs(inside.x - 4.0) < 1e-4 && math.abs(inside.y - (-1.5)) < 1e-4)
 	testing.expect(t, math.abs(outside.x) < 1e-5 && math.abs(outside.y) < 1e-5)
+}
+
+@(test)
+test_scene_input_callbacks_dispatch_and_restore_context :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+	defer free_all(context.temp_allocator)
+
+	State :: struct {
+		last_key:    Key_Code,
+		last_repeat: bool,
+		last_mods:   Key_Modifiers,
+		last_button: Mouse_Button,
+		clicks:      int,
+		key_ups:     int,
+		summary:     string,
+	}
+	state := State{}
+
+	scene := scene_create({640, 480})
+	defer scene_destroy(&scene)
+
+	// Attach stack-local callbacks in a helper proc to verify they are copied by value.
+	attach :: proc(s: Scene, st: ^State) {
+		scene_set_input_callbacks(s, Input_Callbacks {
+			on_key_down = proc(sc: Scene, ev: Key_Event, user_data: rawptr) {
+				_ = sc
+				s_ptr := (^State)(user_data)
+				s_ptr.last_key = ev.key
+				s_ptr.last_repeat = ev.is_repeat
+				s_ptr.last_mods = ev.modifiers
+				s_ptr.summary = fmt.tprintf("key=%v", ev.key)
+			},
+			on_key_up = proc(sc: Scene, ev: Key_Event, user_data: rawptr) {
+				_ = sc
+				_ = ev
+				(^State)(user_data).key_ups += 1
+			},
+			on_mouse_down = proc(sc: Scene, ev: Mouse_Event, user_data: rawptr) {
+				_ = sc
+				s_ptr := (^State)(user_data)
+				s_ptr.last_button = ev.button
+				s_ptr.clicks = ev.click_count
+			},
+			user_data = st,
+		})
+	}
+	attach(scene, &state)
+
+	key_down := NS.Event.keyEventWithType(
+		.KeyDown,
+		CG.Point{0, 0},
+		{.Shift, .Command},
+		NS.TimeInterval(0),
+		0,
+		nil,
+		NS.AT(" "),
+		NS.AT(" "),
+		true,
+		u16(Key_Code.Space),
+	)
+	key_up := NS.Event.keyEventWithType(
+		.KeyUp,
+		CG.Point{0, 0},
+		{},
+		NS.TimeInterval(0),
+		0,
+		nil,
+		NS.AT(" "),
+		NS.AT(" "),
+		false,
+		u16(Key_Code.Space),
+	)
+	right_click := NS.Event.mouseEventWithType(
+		.RightMouseDown,
+		CG.Point{120, 80},
+		{},
+		NS.TimeInterval(0),
+		0,
+		nil,
+		0,
+		2,
+		1.0,
+	)
+
+	scene_raw(scene)->keyDown(key_down)
+	scene_raw(scene)->keyUp(key_up)
+	scene_raw(scene)->rightMouseDown(right_click)
+
+	testing.expect_value(t, state.last_key, Key_Code.Space)
+	testing.expect_value(t, state.last_repeat, true)
+	testing.expect(t, .Shift in state.last_mods && .Command in state.last_mods)
+	testing.expect_value(t, state.summary, "key=Space")
+	testing.expect_value(t, state.key_ups, 1)
+	testing.expect_value(t, state.last_button, Mouse_Button.Right)
+	testing.expect_value(t, state.clicks, 2)
+
+	// Releasing our local scene handle while presented in a view must keep input callbacks alive.
+	view := view_create(Rect{0, 0, 640, 480})
+	defer view_destroy(&view)
+	view_present_scene(view, scene)
+	scene_destroy(&scene)
+
+	presented, has_scene := view_scene(view)
+	testing.expect(t, has_scene)
+	scene_raw(presented)->keyUp(key_up)
+	testing.expect_value(t, state.key_ups, 2)
+
+	scene_clear_input_callbacks(presented)
+	scene_raw(presented)->keyUp(key_up)
+	testing.expect_value(t, state.key_ups, 2)
+}
+
+@(test)
+test_input_state_tracks_held_keys_buttons_and_bounds :: proc(t: ^testing.T) {
+	st := Input_State{}
+
+	input_state_record_key_down(&st, Key_Event{key = .W, key_code = u16(Key_Code.W)})
+	testing.expect(t, input_is_key_down(&st, .W))
+	testing.expect(t, !input_is_key_down(&st, .S))
+
+	input_state_record_key_up(&st, Key_Event{key = .W, key_code = u16(Key_Code.W)})
+	testing.expect(t, !input_is_key_down(&st, .W))
+
+	// Out-of-range key_code and nil state must never panic.
+	input_state_record_key_down(&st, Key_Event{key_code = 500})
+	testing.expect(t, !input_is_key_down(nil, .W))
+
+	input_state_record_mouse_down(&st, Mouse_Event{position = {42, 84}, button = .Left})
+	testing.expect(t, input_is_mouse_down(&st, .Left))
+	testing.expect_value(t, st.mouse_position, Vec2{42, 84})
+
+	input_state_record_mouse_up(&st, Mouse_Event{position = {50, 90}, button = .Left})
+	testing.expect(t, !input_is_mouse_down(&st, .Left))
+	testing.expect_value(t, st.mouse_position, Vec2{50, 90})
+}
+
+@(test)
+test_audio_video_validation_and_scene_listener :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	_, bad_audio_file := audio_create_file("")
+	testing.expect(t, !bad_audio_file)
+	_, bad_audio_path := audio_create_file_path("")
+	testing.expect(t, !bad_audio_path)
+
+	_, bad_video_file := video_create_file("")
+	testing.expect(t, !bad_video_file)
+	_, bad_video_player := video_create_player(nil)
+	testing.expect(t, !bad_video_player)
+
+	scene := scene_create({400, 300})
+	defer scene_destroy(&scene)
+
+	audio := audio_create_av_node(nil)
+	defer node_destroy(&audio)
+	audio_set_autoplay_looped(audio, false)
+	audio_set_positional(audio, true)
+	node_add_child(scene, audio)
+
+	listener := node_create()
+	defer node_destroy(&listener)
+	node_add_child(scene, listener)
+	scene_set_listener(scene, listener)
+
+	got_listener, ok_listener := scene_listener(scene)
+	testing.expect(t, ok_listener)
+	testing.expect_value(t, got_listener.raw, listener.raw)
+	testing.expect(t, scene_audio_engine(scene) != nil)
+
+	player := AV.Player.alloc()->init()
+	defer player->release()
+	video, ok_video := video_create_player(player)
+	testing.expect(t, ok_video)
+	defer node_destroy(&video)
+	video_set_size(video, {320, 180})
+	testing.expect_value(t, video_size(video), Size{320, 180})
+
+	// Audio/playback actions construct valid autoreleased handles.
+	seq := action_sequence(
+		action_play(),
+		action_change_volume_to(0.5, 0.25),
+		action_stereo_pan_to(-0.5, 0.25),
+		action_pause(),
+	)
+	testing.expect(t, math.abs(action_duration(seq) - 0.5) < 1e-6)
 }

@@ -9,6 +9,7 @@ package skadi
 import "base:intrinsics"
 import "base:runtime"
 import ObjC "core:sys/darwin/ObjectiveC"
+import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
 
 import SK "../spritekit"
@@ -31,7 +32,7 @@ scene_raw :: proc(s: Scene) -> ^SK.Scene {
 }
 
 scene_create :: proc(size: Size) -> Scene {
-	raw := SK.Scene.alloc()->initWithSize(size_to_cg(size))
+	raw := SK.Scene_allocInputScene(size_to_cg(size))
 	return Scene{node = Node{raw = raw}}
 }
 
@@ -122,6 +123,31 @@ scene_physics_world :: proc(s: Scene) -> Physics_World {
 		return {}
 	}
 	return Physics_World{raw = scene_raw(s)->physicsWorld()}
+}
+
+scene_listener :: proc(s: Scene) -> (listener: Node, ok: bool) {
+	if s.raw == nil {
+		return {}, false
+	}
+	raw := scene_raw(s)->listener()
+	if raw == nil {
+		return {}, false
+	}
+	return Node{raw = raw}, true
+}
+
+scene_set_listener :: proc(s: Scene, listener: Node) {
+	if s.raw == nil {
+		return
+	}
+	scene_raw(s)->setListener(listener.raw)
+}
+
+scene_audio_engine :: proc(s: Scene) -> ^AV.AudioEngine {
+	if s.raw == nil {
+		return nil
+	}
+	return scene_raw(s)->audioEngine()
 }
 
 scene_convert_from_view :: proc(s: Scene, point: Vec2) -> Vec2 {

@@ -265,6 +265,52 @@ foreign lib {
 
 	@(objc_type = Action, objc_selector = "applyAngularImpulse:duration:", objc_name = "applyAngularImpulse", objc_is_class_method = true)
 	Action_applyAngularImpulse :: proc(impulse: CG.Float, duration: NS.TimeInterval) -> ^Action ---
+
+	// Playback, mixer & audio node actions
+	@(objc_type = Action, objc_selector = "play", objc_name = "play", objc_is_class_method = true)
+	Action_play :: proc() -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "pause", objc_name = "pause", objc_is_class_method = true)
+	Action_pause :: proc() -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "stop", objc_name = "stop", objc_is_class_method = true)
+	Action_stop :: proc() -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changePlaybackRateTo:duration:", objc_name = "changePlaybackRateTo", objc_is_class_method = true)
+	Action_changePlaybackRateTo :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changePlaybackRateBy:duration:", objc_name = "changePlaybackRateBy", objc_is_class_method = true)
+	Action_changePlaybackRateBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeVolumeTo:duration:", objc_name = "changeVolumeTo", objc_is_class_method = true)
+	Action_changeVolumeTo :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeVolumeBy:duration:", objc_name = "changeVolumeBy", objc_is_class_method = true)
+	Action_changeVolumeBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "stereoPanTo:duration:", objc_name = "stereoPanTo", objc_is_class_method = true)
+	Action_stereoPanTo :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "stereoPanBy:duration:", objc_name = "stereoPanBy", objc_is_class_method = true)
+	Action_stereoPanBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeReverbTo:duration:", objc_name = "changeReverbTo", objc_is_class_method = true)
+	Action_changeReverbTo :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeReverbBy:duration:", objc_name = "changeReverbBy", objc_is_class_method = true)
+	Action_changeReverbBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeObstructionTo:duration:", objc_name = "changeObstructionTo", objc_is_class_method = true)
+	Action_changeObstructionTo :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeObstructionBy:duration:", objc_name = "changeObstructionBy", objc_is_class_method = true)
+	Action_changeObstructionBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeOcclusionTo:duration:", objc_name = "changeOcclusionTo", objc_is_class_method = true)
+	Action_changeOcclusionTo :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
+
+	@(objc_type = Action, objc_selector = "changeOcclusionBy:duration:", objc_name = "changeOcclusionBy", objc_is_class_method = true)
+	Action_changeOcclusionBy :: proc(v: f32, duration: NS.TimeInterval) -> ^Action ---
 }
 
 @(objc_type = Action, objc_name = "rotateToAngle", objc_is_class_method = true)

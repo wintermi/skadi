@@ -303,6 +303,68 @@ action_field_falloff_by :: proc(delta: f32, duration: f64) -> Action {
 	return Action{raw = SK.Action.falloffBy(delta, NS.TimeInterval(duration))}
 }
 
+// Playback, mixer & audio node actions
+
+action_play :: proc() -> Action {
+	return Action{raw = SK.Action.play()}
+}
+
+action_pause :: proc() -> Action {
+	return Action{raw = SK.Action.pause()}
+}
+
+action_stop :: proc() -> Action {
+	return Action{raw = SK.Action.stop()}
+}
+
+action_change_playback_rate_to :: proc(rate: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changePlaybackRateTo(rate, NS.TimeInterval(duration))}
+}
+
+action_change_playback_rate_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changePlaybackRateBy(delta, NS.TimeInterval(duration))}
+}
+
+action_change_volume_to :: proc(volume: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeVolumeTo(volume, NS.TimeInterval(duration))}
+}
+
+action_change_volume_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeVolumeBy(delta, NS.TimeInterval(duration))}
+}
+
+action_stereo_pan_to :: proc(pan: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.stereoPanTo(pan, NS.TimeInterval(duration))}
+}
+
+action_stereo_pan_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.stereoPanBy(delta, NS.TimeInterval(duration))}
+}
+
+action_change_reverb_to :: proc(reverb: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeReverbTo(reverb, NS.TimeInterval(duration))}
+}
+
+action_change_reverb_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeReverbBy(delta, NS.TimeInterval(duration))}
+}
+
+action_change_obstruction_to :: proc(obstruction: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeObstructionTo(obstruction, NS.TimeInterval(duration))}
+}
+
+action_change_obstruction_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeObstructionBy(delta, NS.TimeInterval(duration))}
+}
+
+action_change_occlusion_to :: proc(occlusion: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeOcclusionTo(occlusion, NS.TimeInterval(duration))}
+}
+
+action_change_occlusion_by :: proc(delta: f32, duration: f64) -> Action {
+	return Action{raw = SK.Action.changeOcclusionBy(delta, NS.TimeInterval(duration))}
+}
+
 @(private)
 actions_to_ns_array :: proc(actions: []Action) -> ^NS.Array {
 	if len(actions) == 0 {

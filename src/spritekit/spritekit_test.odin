@@ -10,6 +10,7 @@ import "core:math"
 import "core:simd"
 import CG "core:sys/darwin/CoreGraphics"
 import "core:testing"
+import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
 
 @(test)
@@ -246,4 +247,111 @@ test_physics_world_spatial_queries :: proc(t: ^testing.T) {
 	ray_hit := world->bodyAlongRayStart(CG.Point{0, 100}, CG.Point{200, 100})
 	testing.expect_value(t, ray_hit, body)
 	testing.expect(t, world->bodyAlongRayStart(CG.Point{0, 200}, CG.Point{200, 200}) == nil)
+}
+
+@(test)
+test_input_scene_responder_dispatch_and_clear :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	State :: struct {
+		key_calls:   int,
+		mouse_calls: int,
+		last_code:   u16,
+		last_scene:  ^Scene,
+	}
+	state := State{}
+
+	handler := OdinInputHandler {
+		keyDown = proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event) {
+			s := (^State)(self.user_data)
+			s.key_calls += 1
+			s.last_scene = scene
+			if event != nil {
+				s.last_code = u16(event->keyCode())
+			}
+		},
+		mouseDown = proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event) {
+			_ = event
+			s := (^State)(self.user_data)
+			s.mouse_calls += 1
+			s.last_scene = scene
+		},
+		user_data = &state,
+	}
+
+	scene := Scene_allocInputScene(CG.Size{400, 300})
+	defer scene->release()
+	testing.expect(t, scene->acceptsFirstResponder())
+
+	{
+		NS.scoped_autoreleasepool()
+		scene->setOdinInputHandler(&handler)
+	}
+	testing.expect_value(t, scene->odinInputHandler(), &handler)
+
+	key_ev := NS.Event.keyEventWithType(
+		.KeyDown,
+		CG.Point{0, 0},
+		{.Shift},
+		NS.TimeInterval(0),
+		0,
+		nil,
+		NS.AT(" "),
+		NS.AT(" "),
+		false,
+		0x31,
+	)
+	mouse_ev := NS.Event.mouseEventWithType(
+		.LeftMouseDown,
+		CG.Point{50, 60},
+		{},
+		NS.TimeInterval(0),
+		0,
+		nil,
+		0,
+		1,
+		1.0,
+	)
+
+	scene->keyDown(key_ev)
+	scene->mouseDown(mouse_ev)
+
+	testing.expect_value(t, state.key_calls, 1)
+	testing.expect_value(t, state.mouse_calls, 1)
+	testing.expect_value(t, state.last_code, u16(0x31))
+	testing.expect_value(t, state.last_scene, scene)
+
+	scene->setOdinInputHandler(nil)
+	testing.expect(t, scene->odinInputHandler() == nil)
+	scene->keyDown(key_ev)
+	testing.expect_value(t, state.key_calls, 1)
+}
+
+@(test)
+test_audio_and_video_nodes_with_scene :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+
+	scene := Scene.alloc()->initWithSize(CG.Size{400, 300})
+	defer scene->release()
+
+	audio := AudioNode.alloc()->initWithAVAudioNode(nil)
+	defer audio->release()
+	audio->setAutoplayLooped(false)
+	audio->setPositional(true)
+	scene->addChild(audio)
+
+	listener := Node.alloc()->init()
+	defer listener->release()
+	scene->addChild(listener)
+	scene->setListener(listener)
+	testing.expect_value(t, scene->listener(), listener)
+	testing.expect(t, scene->audioEngine() != nil)
+
+	player := AV.Player.alloc()->init()
+	defer player->release()
+	video := VideoNode.alloc()->initWithAVPlayer(player)
+	defer video->release()
+	video->setSize(CG.Size{320, 180})
+	video->pause()
+	testing.expect_value(t, video->size(), CG.Size{320, 180})
 }

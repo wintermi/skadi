@@ -7,6 +7,7 @@
 package spritekit
 
 import "base:intrinsics"
+import CG "core:sys/darwin/CoreGraphics"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
 
@@ -42,6 +43,58 @@ OdinPhysicsContactDelegate :: struct {
 	didBeginContact: proc "c" (self: ^OdinPhysicsContactDelegate, contact: ^PhysicsContact),
 	didEndContact:   proc "c" (self: ^OdinPhysicsContactDelegate, contact: ^PhysicsContact),
 	user_data:       rawptr,
+}
+
+// Handles macOS NSResponder keyboard, mouse, and scroll events on an input-enabled SKScene
+// created with Scene_allocInputScene. The pointed-to struct must outlive the binding.
+OdinInputHandler :: struct {
+	keyDown:           proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	keyUp:             proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	flagsChanged:      proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	mouseDown:         proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	mouseUp:           proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	mouseDragged:      proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	mouseMoved:        proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	rightMouseDown:    proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	rightMouseUp:      proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	rightMouseDragged: proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	otherMouseDown:    proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	otherMouseUp:      proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	otherMouseDragged: proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	scrollWheel:       proc "c" (self: ^OdinInputHandler, scene: ^Scene, event: ^NS.Event),
+	user_data:         rawptr,
+}
+
+// Allocates and initializes an owned (+1) SKScene subclass that accepts first responder status
+// and routes AppKit keyboard/mouse/scroll events to its attached OdinInputHandler.
+Scene_allocInputScene :: proc "c" (size: CG.Size) -> ^Scene {
+	cls := odin_input_scene_class()
+	raw := intrinsics.objc_send(^Scene, (^NS.Object)(cls), "alloc")
+	return raw->initWithSize(size)
+}
+
+@(objc_type = Scene, objc_name = "setOdinInputHandler")
+Scene_setOdinInputHandler :: proc "c" (self: ^Scene, handler: ^OdinInputHandler) {
+	box: ^NS.Object
+	if handler != nil {
+		box = (^NS.Object)(
+			ObjC.class_createInstance(odin_input_box_class(), size_of(^OdinInputHandler)),
+		)
+		(^^OdinInputHandler)(ObjC.object_getIndexedIvars(box))^ = handler
+	}
+	ObjC.objc_setAssociatedObject(self, &odin_input_handler_key, box, .Retain)
+	if box != nil {
+		box->release()
+	}
+}
+
+@(objc_type = Scene, objc_name = "odinInputHandler")
+Scene_odinInputHandler :: proc "c" (self: ^Scene) -> ^OdinInputHandler {
+	box := ObjC.objc_getAssociatedObject(self, &odin_input_handler_key)
+	if box == nil || ObjC.object_getClass(box) != odin_input_box_class() {
+		return nil
+	}
+	return (^^OdinInputHandler)(ObjC.object_getIndexedIvars(box))^
 }
 
 @(objc_type = Scene, objc_name = "setOdinDelegate")
@@ -137,6 +190,9 @@ odin_view_delegate_key: u8
 
 @(private = "file")
 odin_physics_contact_delegate_key: u8
+
+@(private = "file")
+odin_input_handler_key: u8
 
 @(private = "file")
 odin_scene_delegate_class :: proc "c" () -> ObjC.Class {
@@ -294,6 +350,206 @@ odin_physics_contact_delegate_class :: proc "c" () -> ObjC.Class {
 		if protocol := ObjC.objc_getProtocol("SKPhysicsContactDelegate"); protocol != nil {
 			ObjC.class_addProtocol(cls, protocol)
 		}
+		ObjC.objc_registerClassPair(cls)
+	}
+	return cls
+}
+
+@(private = "file")
+odin_input_box_class :: proc "c" () -> ObjC.Class {
+	cls := ObjC.objc_lookUpClass("SkadiSKInputHandlerBox")
+	if cls == nil {
+		cls = ObjC.objc_allocateClassPair(
+			intrinsics.objc_find_class("NSObject"),
+			"SkadiSKInputHandlerBox",
+			0,
+		)
+		ObjC.objc_registerClassPair(cls)
+	}
+	return cls
+}
+
+@(private = "file")
+odin_input_scene_class :: proc "c" () -> ObjC.Class {
+	get_handler :: proc "c" (self: ObjC.id) -> ^OdinInputHandler {
+		box := ObjC.objc_getAssociatedObject(self, &odin_input_handler_key)
+		if box == nil {
+			return nil
+		}
+		return (^^OdinInputHandler)(ObjC.object_getIndexedIvars(box))^
+	}
+
+	accepts_first_responder :: proc "c" (self: ObjC.id, cmd: ObjC.SEL) -> bool {
+		return true
+	}
+	on_key_down :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.keyDown != nil {
+			h->keyDown((^Scene)(self), event)
+		}
+	}
+	on_key_up :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.keyUp != nil {
+			h->keyUp((^Scene)(self), event)
+		}
+	}
+	on_flags_changed :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.flagsChanged != nil {
+			h->flagsChanged((^Scene)(self), event)
+		}
+	}
+	on_mouse_down :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.mouseDown != nil {
+			h->mouseDown((^Scene)(self), event)
+		}
+	}
+	on_mouse_up :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.mouseUp != nil {
+			h->mouseUp((^Scene)(self), event)
+		}
+	}
+	on_mouse_dragged :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.mouseDragged != nil {
+			h->mouseDragged((^Scene)(self), event)
+		}
+	}
+	on_mouse_moved :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.mouseMoved != nil {
+			h->mouseMoved((^Scene)(self), event)
+		}
+	}
+	on_right_mouse_down :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.rightMouseDown != nil {
+			h->rightMouseDown((^Scene)(self), event)
+		}
+	}
+	on_right_mouse_up :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.rightMouseUp != nil {
+			h->rightMouseUp((^Scene)(self), event)
+		}
+	}
+	on_right_mouse_dragged :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.rightMouseDragged != nil {
+			h->rightMouseDragged((^Scene)(self), event)
+		}
+	}
+	on_other_mouse_down :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.otherMouseDown != nil {
+			h->otherMouseDown((^Scene)(self), event)
+		}
+	}
+	on_other_mouse_up :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.otherMouseUp != nil {
+			h->otherMouseUp((^Scene)(self), event)
+		}
+	}
+	on_other_mouse_dragged :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.otherMouseDragged != nil {
+			h->otherMouseDragged((^Scene)(self), event)
+		}
+	}
+	on_scroll_wheel :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, event: ^NS.Event) {
+		if h := get_handler(self); h != nil && h.scrollWheel != nil {
+			h->scrollWheel((^Scene)(self), event)
+		}
+	}
+
+	cls := ObjC.objc_lookUpClass("SkadiSKInputScene")
+	if cls == nil {
+		cls = ObjC.objc_allocateClassPair(
+			intrinsics.objc_find_class("SKScene"),
+			"SkadiSKInputScene",
+			0,
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("acceptsFirstResponder"),
+			auto_cast accepts_first_responder,
+			"B@:",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("keyDown:"),
+			auto_cast on_key_down,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("keyUp:"),
+			auto_cast on_key_up,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("flagsChanged:"),
+			auto_cast on_flags_changed,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("mouseDown:"),
+			auto_cast on_mouse_down,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("mouseUp:"),
+			auto_cast on_mouse_up,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("mouseDragged:"),
+			auto_cast on_mouse_dragged,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("mouseMoved:"),
+			auto_cast on_mouse_moved,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("rightMouseDown:"),
+			auto_cast on_right_mouse_down,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("rightMouseUp:"),
+			auto_cast on_right_mouse_up,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("rightMouseDragged:"),
+			auto_cast on_right_mouse_dragged,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("otherMouseDown:"),
+			auto_cast on_other_mouse_down,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("otherMouseUp:"),
+			auto_cast on_other_mouse_up,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("otherMouseDragged:"),
+			auto_cast on_other_mouse_dragged,
+			"v@:@",
+		)
+		ObjC.class_addMethod(
+			cls,
+			intrinsics.objc_find_selector("scrollWheel:"),
+			auto_cast on_scroll_wheel,
+			"v@:@",
+		)
 		ObjC.objc_registerClassPair(cls)
 	}
 	return cls

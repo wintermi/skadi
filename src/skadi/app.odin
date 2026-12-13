@@ -96,6 +96,7 @@ run :: proc(config: App_Config) {
 	}
 
 	window->setContentView(view.raw)
+	window->setAcceptsMouseMovedEvents(true)
 	window->center()
 
 	app_state := App {

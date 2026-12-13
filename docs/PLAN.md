@@ -45,9 +45,10 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - Idiomatic `src/skadi/` layer: `Physics_Body`, `Physics_World`, `Physics_Contact`, `Physics_Contact_Callbacks`, `physics_contact_match`, `Physics_Joint` (and subtypes), `Field`, `Region`, category bitmask helpers, physics/field actions, and `shows_physics`/`shows_fields` view options.
   - Behavioural tests for both `src/spritekit/` and `src/skadi/`, plus interactive physics demo in `examples/physics/`.
 
-- [ ] **Milestone 3 — Input, Events & Audio**
-  - Keyboard and mouse event forwarding on macOS (`NSEvent` -> scene coordinates, key/mouse callback hooks on `Scene` / `View` subclass or responder bridge).
-  - Bindings & wrappers: `SKAudioNode`, `SKVideoNode`, sound action helpers, listener node integration.
+- [x] **Milestone 3 — Input, Events & Audio**
+  - Bindings (`src/spritekit/`): `SKAudioNode`, `SKVideoNode`, `Scene.audioEngine`, playback/mixer/audio-node `SKAction`s, and `OdinInputHandler` / `Scene_allocInputScene` macOS `NSResponder` input subclass.
+  - Idiomatic `src/skadi/` layer: `Key_Code`, `Key_Modifiers`, `Key_Event`, `Mouse_Button`, `Mouse_Event`, `Scroll_Event`, `Input_Callbacks`, `Input_State`, `scene_set_input_callbacks`, `Audio`, `Video`, `scene_listener`/`scene_audio_engine`, playback/mixer/spatial audio actions, and mouse-moved window tracking.
+  - Behavioural tests for both `src/spritekit/` and `src/skadi/`, plus interactive input demo in `examples/input/`.
 
 - [ ] **Milestone 4 — Visual Effects, Textures & Shaders**
   - Bindings & wrappers: `SKTextureAtlas`, `SKMutableTexture`, `SKCropNode`, `SKEmitterNode`, `SKLightNode`, `SKShader`, `SKUniform`, `SKAttribute`, `SKKeyframeSequence`, `SKWarpGeometry`.

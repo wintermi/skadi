@@ -8,6 +8,7 @@ package spritekit
 
 import "base:intrinsics"
 import CG "core:sys/darwin/CoreGraphics"
+import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
 
 SceneScaleMode :: enum NS.Integer {
@@ -80,6 +81,9 @@ foreign lib {
 
 	@(objc_type = Scene, objc_selector = "setListener:", objc_name = "setListener")
 	Scene_setListener :: proc(self: ^Scene, listener: ^Node) ---
+
+	@(objc_type = Scene, objc_selector = "audioEngine", objc_name = "audioEngine")
+	Scene_audioEngine :: proc(self: ^Scene) -> ^AV.AudioEngine ---
 
 	@(objc_type = Scene, objc_selector = "backgroundColor", objc_name = "backgroundColor")
 	Scene_backgroundColor :: proc(self: ^Scene) -> ^Color ---
