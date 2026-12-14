@@ -144,9 +144,15 @@ on_key_down :: proc(scene: skadi.Scene, ev: skadi.Key_Event, user_data: rawptr) 
 on_mouse_down :: proc(scene: skadi.Scene, ev: skadi.Mouse_Event, user_data: rawptr) {
 	_ = scene
 	_ = user_data
-	u := clamp(f32(ev.position.x / SCENE_W), 0, 1)
-	// Metal post-process UVs have origin at top-left, while scene coordinates are bottom-left.
-	v := clamp(f32(1.0 - ev.position.y / SCENE_H), 0, 1)
+	drawable := skadi.app_drawable_size(demo.app)
+	fit, ok := skadi.canvas_fit({SCENE_W, SCENE_H}, drawable)
+	if !ok {
+		return
+	}
+	vp := skadi.canvas_to_viewport(fit, ev.position)
+	u := clamp(f32(vp.x / drawable.width), 0, 1)
+	// Metal post-process UVs have origin at top-left, while viewport coordinates are bottom-left.
+	v := clamp(f32(1.0 - vp.y / drawable.height), 0, 1)
 	spawn_wave({u, v})
 }
 
@@ -164,23 +170,25 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	demo.time += dt
 
 	drawable := skadi.app_drawable_size(demo.app)
-	sx := drawable.width / SCENE_W
-	sy := drawable.height / SCENE_H
-
-	// Upload orbiting HDR point lights into Lighting_2D's 64x2 data texture.
-	skadi.lighting_2d_clear(demo.lighting)
-	for i in 0 ..< LIGHT_COUNT {
-		pos, col := light_pos_and_color(i, demo.time)
-		skadi.lighting_2d_add(
-			demo.lighting,
-			skadi.Light_2D {
-				position = {pos.x * sx, pos.y * sy},
-				radius = f32(280.0 * min(sx, sy)),
-				color = col,
-			},
-		)
+	fit, fit_ok := skadi.canvas_fit({SCENE_W, SCENE_H}, drawable)
+	if fit_ok {
+		// Upload orbiting HDR point lights into Lighting_2D's 64x2 data texture, preserving
+		// AspectFit letterboxing and scaling light_height with drawable scale for Retina parity.
+		demo.lighting.config.light_height = f32(90.0 * fit.scale)
+		skadi.lighting_2d_clear(demo.lighting)
+		for i in 0 ..< LIGHT_COUNT {
+			pos, col := light_pos_and_color(i, demo.time)
+			skadi.lighting_2d_add(
+				demo.lighting,
+				skadi.Light_2D {
+					position = skadi.canvas_to_viewport(fit, pos),
+					radius = f32(280.0 * fit.scale),
+					color = col,
+				},
+			)
+		}
+		skadi.lighting_2d_upload(demo.lighting, drawable)
 	}
-	skadi.lighting_2d_upload(demo.lighting, drawable)
 
 	// Update Metal Post_Pipeline bloom, grading, and shockwaves.
 	if pp := skadi.app_post_pipeline(demo.app); pp != nil {
@@ -205,7 +213,7 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 				skadi.Post_Shockwave {
 					uv = w.uv,
 					radius_px = w.age * f32(drawable.width) * 0.7,
-					strength_px = 26.0 * fade * fade * f32(min(sx, sy)),
+					strength_px = 26.0 * fade * fade * f32(fit.scale if fit_ok else 1.0),
 				},
 			)
 		}

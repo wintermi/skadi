@@ -214,9 +214,38 @@ overlay_bounds :: proc(ov: ^Overlay) -> Rect {
 	return ov.bounds
 }
 
-// Computes the exact visible scene-space rectangle seen by `scene` (accounting for its active
-// Camera position/scale, or anchorPoint when no camera is attached).
-overlay_bounds_from_camera :: proc(cam: Camera, scene: Scene) -> (bounds: Rect, ok: bool) {
+// Computes the visible scene-space size covered by `viewport_size` under `scale_mode`.
+@(private)
+scene_visible_extent :: proc(sc_size: Size, scale_mode: Scale_Mode, viewport_size: Size) -> Size {
+	if !is_positive_finite(viewport_size.width) || !is_positive_finite(viewport_size.height) {
+		return sc_size
+	}
+	#partial switch scale_mode {
+	case .AspectFit:
+		s := min(viewport_size.width / sc_size.width, viewport_size.height / sc_size.height)
+		if is_positive_finite(s) {
+			return Size{viewport_size.width / s, viewport_size.height / s}
+		}
+	case .AspectFill:
+		s := max(viewport_size.width / sc_size.width, viewport_size.height / sc_size.height)
+		if is_positive_finite(s) {
+			return Size{viewport_size.width / s, viewport_size.height / s}
+		}
+	}
+	return sc_size
+}
+
+// Computes the exact visible scene-space rectangle seen across `viewport_size` (accounting for
+// scaleMode letterboxing/cropping, active Camera position/scale, or scene anchorPoint).
+// Pass viewport_size = {} when viewport aspect matches scene size (e.g. .ResizeFill / .Fill).
+overlay_bounds_from_camera :: proc(
+	cam: Camera,
+	scene: Scene,
+	viewport_size := Size{},
+) -> (
+	bounds: Rect,
+	ok: bool,
+) {
 	if scene.raw == nil {
 		return {}, false
 	}
@@ -224,22 +253,25 @@ overlay_bounds_from_camera :: proc(cam: Camera, scene: Scene) -> (bounds: Rect, 
 	if !is_positive_finite(sc_size.width) || !is_positive_finite(sc_size.height) {
 		return {}, false
 	}
+	vis := scene_visible_extent(sc_size, scene_scale_mode(scene), viewport_size)
 	if cam.raw != nil {
 		pos := node_position(cam)
 		scale := node_scale(cam)
-		w := sc_size.width * math.abs(scale.x)
-		h := sc_size.height * math.abs(scale.y)
+		w := vis.width * math.abs(scale.x)
+		h := vis.height * math.abs(scale.y)
 		if !is_positive_finite(w) || !is_positive_finite(h) {
 			return {}, false
 		}
 		return Rect{x = pos.x - w * 0.5, y = pos.y - h * 0.5, width = w, height = h}, true
 	}
 	anchor := scene_anchor_point(scene)
+	center_x := (0.5 - anchor.x) * sc_size.width
+	center_y := (0.5 - anchor.y) * sc_size.height
 	return Rect {
-			x = -anchor.x * sc_size.width,
-			y = -anchor.y * sc_size.height,
-			width = sc_size.width,
-			height = sc_size.height,
+			x = center_x - vis.width * 0.5,
+			y = center_y - vis.height * 0.5,
+			width = vis.width,
+			height = vis.height,
 		},
 		true
 }

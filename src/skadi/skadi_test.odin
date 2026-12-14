@@ -3254,3 +3254,53 @@ test_metal_host_delegate_safely_noops_after_destroy :: proc(t: ^testing.T) {
 	// Calling drawInMTKView: on a retained delegate after destroy must cleanly no-op.
 	intrinsics.objc_send(nil, del, "drawInMTKView:", (^NS.Object)(nil))
 }
+
+@(test)
+test_metal_pipeline_scene_coords_respect_scale_mode_and_camera :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// AspectFit 16:9 scene (1280x720) rendered into 16:10 viewport (1280x800):
+	// uniform scale=1.0 leaves 40pt vertical letterbox margins -> visible y in [-40, 760].
+	sc := scene_create({1280, 720})
+	defer scene_destroy(&sc)
+	scene_set_scale_mode(sc, .AspectFit)
+
+	fit_bounds, ok := overlay_bounds_from_camera(Camera{}, sc, Size{1280, 800})
+	testing.expect(t, ok)
+	testing.expect(t, math.abs(fit_bounds.x - 0) < 1e-3)
+	testing.expect(t, math.abs(fit_bounds.y - (-40)) < 1e-3)
+	testing.expect(t, math.abs(fit_bounds.width - 1280) < 1e-3)
+	testing.expect(t, math.abs(fit_bounds.height - 800) < 1e-3)
+
+	// Clicking bottom-left of letterboxed scene (norm y = 40/800 = 0.05) maps to scene (0, 0).
+	p_origin := scene_point_from_normalized_viewport(sc, Vec2{0, 40.0 / 800.0}, Size{1280, 800})
+	testing.expect(t, math.abs(p_origin.x) < 1e-3 && math.abs(p_origin.y) < 1e-3)
+
+	// AspectFill crops horizontally instead -> scale = 800/720, visible width = 1152.
+	scene_set_scale_mode(sc, .AspectFill)
+	fill_bounds, fill_ok := overlay_bounds_from_camera(Camera{}, sc, Size{1280, 800})
+	testing.expect(t, fill_ok)
+	testing.expect(t, math.abs(fill_bounds.width - 1152) < 1e-2)
+	testing.expect(t, math.abs(fill_bounds.height - 720) < 1e-2)
+
+	// With camera_fit_canvas + 90-degree camera rotation, viewport top-center maps left of cam.
+	cam := camera_create()
+	defer node_destroy(&cam)
+	node_add_child(sc, cam)
+	scene_set_camera(sc, cam)
+	scene_set_scale_mode(sc, .ResizeFill)
+	_, cf_ok := camera_fit_canvas(cam, sc, {1280, 720}, {640, 360})
+	testing.expect(t, cf_ok)
+
+	// Center of viewport maps to camera position (640, 360), bottom-left maps to (0, 0).
+	p_center := scene_point_from_normalized_viewport(sc, Vec2{0.5, 0.5}, Size{640, 360})
+	p_bl := scene_point_from_normalized_viewport(sc, Vec2{0, 0}, Size{640, 360})
+	testing.expect(t, math.abs(p_center.x - 640) < 1e-2 && math.abs(p_center.y - 360) < 1e-2)
+	testing.expect(t, math.abs(p_bl.x) < 1e-2 && math.abs(p_bl.y) < 1e-2)
+
+	// Rotate camera by +90 deg: viewport top-center (0.5, 1.0) -> local (0, +360) -> (-360, 0) from center.
+	node_set_rotation(cam, math.PI * 0.5)
+	p_top_rot := scene_point_from_normalized_viewport(sc, Vec2{0.5, 1.0}, Size{640, 360})
+	testing.expect(t, math.abs(p_top_rot.x - (640 - 360)) < 1e-2)
+	testing.expect(t, math.abs(p_top_rot.y - 360) < 1e-2)
+}

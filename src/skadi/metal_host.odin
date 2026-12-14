@@ -239,7 +239,7 @@ metal_host_render_frame :: proc(h: ^Metal_Host, view: ^MTK.View) {
 	renderer_render(h.renderer, Rect{0, 0, f64(dw), f64(dh)}, cmd_buf, scene_pass)
 
 	cam, _ := scene_camera(h.scene)
-	ov_bounds, has_bounds := overlay_bounds_from_camera(cam, h.scene)
+	ov_bounds, has_bounds := overlay_bounds_from_camera(cam, h.scene, Size{f64(dw), f64(dh)})
 	if !has_bounds {
 		ov_bounds = Rect{0, 0, f64(dw), f64(dh)}
 	}

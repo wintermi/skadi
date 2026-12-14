@@ -7,6 +7,7 @@
 package skadi
 
 import "base:intrinsics"
+import "core:math"
 import "core:sync"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
@@ -559,6 +560,38 @@ mouse_button_from_number :: proc(number: int) -> Mouse_Button {
 	}
 }
 
+// Maps normalized viewport coordinates (0..1 bottom-left, Y up) into scene space accounting for
+// scene scaleMode, anchorPoint, and any active SKCameraNode (position, scale, zRotation).
+@(private)
+scene_point_from_normalized_viewport :: proc(
+	scene: Scene,
+	norm: Vec2,
+	viewport_size: Size,
+) -> Vec2 {
+	if scene.raw == nil {
+		return {}
+	}
+	sc_size := scene_size(scene)
+	if !is_positive_finite(sc_size.width) || !is_positive_finite(sc_size.height) {
+		return {}
+	}
+	vis := scene_visible_extent(sc_size, scene_scale_mode(scene), viewport_size)
+	if cam, has_cam := scene_camera(scene); has_cam {
+		pos := node_position(cam)
+		scale := node_scale(cam)
+		rot := node_rotation(cam)
+		lx := (norm.x - 0.5) * vis.width * scale.x
+		ly := (norm.y - 0.5) * vis.height * scale.y
+		c := math.cos(rot)
+		s := math.sin(rot)
+		return Vec2{pos.x + lx * c - ly * s, pos.y + lx * s + ly * c}
+	}
+	anchor := scene_anchor_point(scene)
+	center_x := (0.5 - anchor.x) * sc_size.width
+	center_y := (0.5 - anchor.y) * sc_size.height
+	return Vec2{center_x + (norm.x - 0.5) * vis.width, center_y + (norm.y - 0.5) * vis.height}
+}
+
 @(private = "file")
 event_location_in_scene :: proc(scene: ^SK.Scene, event: ^NS.Event) -> Vec2 {
 	if scene == nil || event == nil {
@@ -567,7 +600,8 @@ event_location_in_scene :: proc(scene: ^SK.Scene, event: ^NS.Event) -> Vec2 {
 	if scene->view() != nil {
 		return cg_point_to_vec2(SK.Event_locationInNode(event, scene))
 	}
-	// Under SKRenderer / MTKView, scene.view is nil; map window coordinates into scene space.
+	// Under SKRenderer / MTKView, scene.view is nil; map window coordinates into scene space
+	// applying scaleMode and any attached SKCameraNode to match SKView's locationInNode:.
 	win := event->window()
 	if win == nil {
 		return cg_point_to_vec2(event->locationInWindow())
@@ -578,17 +612,15 @@ event_location_in_scene :: proc(scene: ^SK.Scene, event: ^NS.Event) -> Vec2 {
 	}
 	local := cv->convertPoint_fromView(event->locationInWindow(), nil)
 	bounds := cv->bounds().size
-	sc_size := scene->size()
-	if bounds.width <= 0 || bounds.height <= 0 || sc_size.width <= 0 || sc_size.height <= 0 {
+	if bounds.width <= 0 || bounds.height <= 0 {
 		return cg_point_to_vec2(local)
 	}
-	nx := f64(local.x) / f64(bounds.width)
-	ny := f64(local.y) / f64(bounds.height)
-	anchor := scene->anchorPoint()
-	return Vec2 {
-		(nx - f64(anchor.x)) * f64(sc_size.width),
-		(ny - f64(anchor.y)) * f64(sc_size.height),
-	}
+	norm := Vec2{f64(local.x) / f64(bounds.width), f64(local.y) / f64(bounds.height)}
+	return scene_point_from_normalized_viewport(
+		Scene{node = Node{raw = scene}},
+		norm,
+		Size{f64(bounds.width), f64(bounds.height)},
+	)
 }
 
 @(private = "file")

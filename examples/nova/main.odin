@@ -115,7 +115,7 @@ on_mouse_down :: proc(scene: skadi.Scene, ev: skadi.Mouse_Event, user_data: rawp
 	_ = scene
 	n := (^Nova_App)(user_data)
 	skadi.input_state_record_mouse_down(&n.input, ev)
-	n.mouse_canvas = skadi.viewport_to_canvas(n.fit, ev.position)
+	n.mouse_canvas = ev.position
 	n.has_mouse = true
 }
 
@@ -123,14 +123,14 @@ on_mouse_up :: proc(scene: skadi.Scene, ev: skadi.Mouse_Event, user_data: rawptr
 	_ = scene
 	n := (^Nova_App)(user_data)
 	skadi.input_state_record_mouse_up(&n.input, ev)
-	n.mouse_canvas = skadi.viewport_to_canvas(n.fit, ev.position)
+	n.mouse_canvas = ev.position
 }
 
 on_mouse_move :: proc(scene: skadi.Scene, ev: skadi.Mouse_Event, user_data: rawptr) {
 	_ = scene
 	n := (^Nova_App)(user_data)
 	skadi.input_state_record_mouse_move(&n.input, ev)
-	n.mouse_canvas = skadi.viewport_to_canvas(n.fit, ev.position)
+	n.mouse_canvas = ev.position
 	n.has_mouse = true
 }
 
