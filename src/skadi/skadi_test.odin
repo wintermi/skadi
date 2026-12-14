@@ -2964,3 +2964,18 @@ test_input_state_records_modifier_flags_including_left_right_chord :: proc(t: ^t
 	testing.expect(t, !input_is_key_down(&st, .Right_Shift))
 	testing.expect(t, input_is_key_released(&st, .Right_Shift))
 }
+
+@(test)
+test_input_state_accumulates_and_clears_relative_mouse_delta :: proc(t: ^testing.T) {
+	st: Input_State
+	input_state_record_mouse_move(&st, Mouse_Event{position = {10, 20}, delta = {3.5, -1.5}})
+	input_state_record_mouse_move(&st, Mouse_Event{position = {10, 20}, delta = {-1.0, 4.0}})
+	testing.expect_value(t, input_mouse_delta(&st), Vec2{2.5, 2.5})
+
+	input_end_frame(&st)
+	testing.expect_value(t, input_mouse_delta(&st), Vec2{0, 0})
+
+	input_state_record_mouse_move(&st, Mouse_Event{position = {10, 20}, delta = {5.0, 6.0}})
+	input_reset(&st)
+	testing.expect_value(t, input_mouse_delta(&st), Vec2{0, 0})
+}

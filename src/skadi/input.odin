@@ -137,6 +137,7 @@ Mouse_Button :: enum int {
 
 Mouse_Event :: struct {
 	position:    Vec2, // Scene-space coordinates.
+	delta:       Vec2, // Relative motion in points (+X right, +Y up); populated on move/drag.
 	button:      Mouse_Button,
 	click_count: int,
 	modifiers:   Key_Modifiers,
@@ -171,6 +172,7 @@ Input_State :: struct {
 	keys_released:          [256]bool,
 	any_key_pressed:        bool,
 	mouse_position:         Vec2,
+	mouse_delta:            Vec2,
 	mouse_buttons:          bit_set[Mouse_Button],
 	mouse_buttons_pressed:  bit_set[Mouse_Button],
 	mouse_buttons_released: bit_set[Mouse_Button],
@@ -258,6 +260,7 @@ input_state_record_mouse_up :: proc(st: ^Input_State, ev: Mouse_Event) {
 input_state_record_mouse_move :: proc(st: ^Input_State, ev: Mouse_Event) {
 	if st != nil {
 		st.mouse_position = ev.position
+		st.mouse_delta += ev.delta
 	}
 }
 
@@ -278,6 +281,7 @@ input_end_frame :: proc(st: ^Input_State) {
 	st.any_key_pressed = false
 	st.mouse_buttons_pressed = {}
 	st.mouse_buttons_released = {}
+	st.mouse_delta = {}
 	st.scroll_delta = {}
 	st.char_head = 0
 	st.char_count = 0
@@ -352,6 +356,13 @@ input_is_mouse_released :: proc(st: ^Input_State, button: Mouse_Button) -> bool 
 		return false
 	}
 	return button in st.mouse_buttons_released
+}
+
+input_mouse_delta :: proc(st: ^Input_State) -> Vec2 {
+	if st == nil {
+		return {}
+	}
+	return st.mouse_delta
 }
 
 input_pop_char :: proc(st: ^Input_State) -> (r: rune, ok: bool) {
@@ -585,14 +596,23 @@ mouse_event_from_ns :: proc(
 	scene: ^SK.Scene,
 	event: ^NS.Event,
 	button: Mouse_Button,
+	include_delta := false,
+	include_click_count := true,
 ) -> Mouse_Event {
 	if event == nil {
 		return Mouse_Event{button = button}
 	}
+	delta: Vec2
+	if include_delta {
+		// AppKit deltaY is Y-down; negate to match Skadi's Y-up scene coordinates.
+		delta = Vec2{f64(event->deltaX()), -f64(event->deltaY())}
+	}
+	clicks := int(event->clickCount()) if include_click_count else 0
 	return Mouse_Event {
 		position = event_location_in_scene(scene, event),
+		delta = delta,
 		button = button,
-		click_count = int(event->clickCount()),
+		click_count = clicks,
 		modifiers = event->modifierFlags(),
 	}
 }
@@ -725,7 +745,7 @@ bridge_left_mouse_dragged :: proc "c" (
 		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_dragged(
 			Scene{node = Node{raw = raw_scene}},
-			mouse_event_from_ns(raw_scene, event, .Left),
+			mouse_event_from_ns(raw_scene, event, .Left, include_delta = true),
 			ivars.callbacks.user_data,
 		)
 	}
@@ -738,7 +758,13 @@ bridge_mouse_moved :: proc "c" (h: ^SK.OdinInputHandler, raw_scene: ^SK.Scene, e
 		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_moved(
 			Scene{node = Node{raw = raw_scene}},
-			mouse_event_from_ns(raw_scene, event, .Left),
+			mouse_event_from_ns(
+				raw_scene,
+				event,
+				.Left,
+				include_delta = true,
+				include_click_count = false,
+			),
 			ivars.callbacks.user_data,
 		)
 	}
@@ -789,7 +815,7 @@ bridge_right_mouse_dragged :: proc "c" (
 		context = callback_context_resolve(ivars.ctx)
 		ivars.callbacks.on_mouse_dragged(
 			Scene{node = Node{raw = raw_scene}},
-			mouse_event_from_ns(raw_scene, event, .Right),
+			mouse_event_from_ns(raw_scene, event, .Right, include_delta = true),
 			ivars.callbacks.user_data,
 		)
 	}
@@ -852,7 +878,7 @@ bridge_other_mouse_dragged :: proc "c" (
 		}
 		ivars.callbacks.on_mouse_dragged(
 			Scene{node = Node{raw = raw_scene}},
-			mouse_event_from_ns(raw_scene, event, btn),
+			mouse_event_from_ns(raw_scene, event, btn, include_delta = true),
 			ivars.callbacks.user_data,
 		)
 	}
