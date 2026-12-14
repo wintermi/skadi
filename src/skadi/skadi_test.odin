@@ -2935,3 +2935,32 @@ test_audio_voice_pool_rejects_play_when_engine_stopped :: proc(t: ^testing.T) {
 	testing.expect(t, !play_ok && vid == -1)
 	testing.expect_value(t, audio_voice_pool_active_count(pool), 0)
 }
+
+@(test)
+test_input_state_records_modifier_flags_including_left_right_chord :: proc(t: ^testing.T) {
+	st: Input_State
+
+	// Press Left Shift, then Right Shift while Left Shift is still held.
+	input_state_record_flags_changed(&st, u16(Key_Code.Shift), {.Shift})
+	testing.expect(t, input_is_key_down(&st, .Shift))
+	testing.expect(t, input_is_key_pressed(&st, .Shift))
+	input_end_frame(&st)
+
+	input_state_record_flags_changed(&st, u16(Key_Code.Right_Shift), {.Shift})
+	testing.expect(t, input_is_key_down(&st, .Shift))
+	testing.expect(t, input_is_key_down(&st, .Right_Shift))
+	testing.expect(t, input_is_key_pressed(&st, .Right_Shift))
+	input_end_frame(&st)
+
+	// Releasing Left Shift keeps .Shift bit set because Right Shift is still held.
+	input_state_record_flags_changed(&st, u16(Key_Code.Shift), {.Shift})
+	testing.expect(t, !input_is_key_down(&st, .Shift))
+	testing.expect(t, input_is_key_released(&st, .Shift))
+	testing.expect(t, input_is_key_down(&st, .Right_Shift))
+	input_end_frame(&st)
+
+	// Releasing Right Shift clears .Shift bit.
+	input_state_record_flags_changed(&st, u16(Key_Code.Right_Shift), {})
+	testing.expect(t, !input_is_key_down(&st, .Right_Shift))
+	testing.expect(t, input_is_key_released(&st, .Right_Shift))
+}

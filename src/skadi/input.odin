@@ -210,6 +210,31 @@ input_state_record_key_up :: proc(st: ^Input_State, ev: Key_Event) {
 	}
 }
 
+// Records a modifier key transition from AppKit's flagsChanged event into Input_State.
+input_state_record_flags_changed :: proc(
+	st: ^Input_State,
+	key_code: u16,
+	modifiers: Key_Modifiers,
+) {
+	if st == nil || int(key_code) >= len(st.keys_down) {
+		return
+	}
+	flag, ok := modifier_flag_for_key_code(key_code)
+	if !ok {
+		return
+	}
+	is_down := modifier_key_next_state(key_code, flag, modifiers, st.keys_down[key_code])
+	ev := Key_Event {
+		key_code  = key_code,
+		modifiers = modifiers,
+	}
+	if is_down {
+		input_state_record_key_down(st, ev)
+	} else {
+		input_state_record_key_up(st, ev)
+	}
+}
+
 input_state_record_mouse_down :: proc(st: ^Input_State, ev: Mouse_Event) {
 	if st != nil {
 		st.mouse_position = ev.position
@@ -422,6 +447,44 @@ Input_Bridge_Ivars :: struct {
 	handler:   SK.OdinInputHandler,
 	callbacks: Input_Callbacks,
 	ctx:       Callback_Context,
+	mod_down:  [256]bool,
+}
+
+@(private = "file")
+modifier_flag_for_key_code :: proc(key_code: u16) -> (flag: NS.EventModifierFlag, ok: bool) {
+	#partial switch Key_Code(key_code) {
+	case .Shift, .Right_Shift:
+		return .Shift, true
+	case .Control, .Right_Control:
+		return .Control, true
+	case .Option, .Right_Option:
+		return .Option, true
+	case .Command, .Right_Command:
+		return .Command, true
+	case .Caps_Lock:
+		return .CapsLock, true
+	case .Function:
+		return .Function, true
+	}
+	return {}, false
+}
+
+@(private = "file")
+modifier_key_next_state :: proc(
+	key_code: u16,
+	flag: NS.EventModifierFlag,
+	modifiers: Key_Modifiers,
+	was_down: bool,
+) -> bool {
+	if Key_Code(key_code) == .Caps_Lock {
+		return flag in modifiers
+	}
+	if !(flag in modifiers) {
+		return false
+	}
+	// If the flag bit is still set while this specific key was already down, a sibling key
+	// (e.g. Right Shift while Left Shift was released) is keeping the bit active.
+	return !was_down
 }
 
 @(private = "file")
@@ -580,17 +643,40 @@ bridge_flags_changed :: proc "c" (
 	event: ^NS.Event,
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
+	context = callback_context_resolve(ivars.ctx)
+	mods: Key_Modifiers
+	if event != nil {
+		mods = event->modifierFlags()
+	}
+	scene := Scene {
+		node = Node{raw = raw_scene},
+	}
 	if ivars.callbacks.on_flags_changed != nil {
-		context = callback_context_resolve(ivars.ctx)
-		mods: Key_Modifiers
-		if event != nil {
-			mods = event->modifierFlags()
+		ivars.callbacks.on_flags_changed(scene, mods, ivars.callbacks.user_data)
+	}
+	// AppKit delivers modifier keys exclusively via flagsChanged; synthesize key down/up so
+	// Input_State tracks Shift/Control/Option/Command/Caps_Lock/Function consistently.
+	if event != nil {
+		code := u16(event->keyCode())
+		if int(code) < len(ivars.mod_down) {
+			if flag, ok := modifier_flag_for_key_code(code); ok {
+				is_down := modifier_key_next_state(code, flag, mods, ivars.mod_down[code])
+				if is_down != ivars.mod_down[code] {
+					ivars.mod_down[code] = is_down
+					ev := Key_Event {
+						key_code  = code,
+						modifiers = mods,
+					}
+					if is_down {
+						if ivars.callbacks.on_key_down != nil {
+							ivars.callbacks.on_key_down(scene, ev, ivars.callbacks.user_data)
+						}
+					} else if ivars.callbacks.on_key_up != nil {
+						ivars.callbacks.on_key_up(scene, ev, ivars.callbacks.user_data)
+					}
+				}
+			}
 		}
-		ivars.callbacks.on_flags_changed(
-			Scene{node = Node{raw = raw_scene}},
-			mods,
-			ivars.callbacks.user_data,
-		)
 	}
 }
 
