@@ -2909,3 +2909,29 @@ test_gamepad_observer_safely_noops_after_manager_destroy :: proc(t: ^testing.T) 
 	intrinsics.objc_send(nil, obs, "controllerDidConnect:", notif)
 	intrinsics.objc_send(nil, obs, "controllerDidDisconnect:", notif)
 }
+
+@(test)
+test_audio_voice_pool_rejects_play_when_engine_stopped :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	pool, pool_ok := audio_voice_pool_create(eng, 2, 48000)
+	testing.expect(t, pool_ok)
+	defer audio_voice_pool_destroy(&pool, eng)
+
+	mono: [64]f32
+	for &s in mono {
+		s = 0.25
+	}
+	buf, buf_ok := audio_buffer_create_mono_f32(mono[:], 48000)
+	testing.expect(t, buf_ok)
+	defer audio_buffer_destroy(&buf)
+
+	// Engine has not been started yet; play must return false instead of throwing.
+	vid, play_ok := audio_voice_pool_play(pool, buf)
+	testing.expect(t, !play_ok && vid == -1)
+	testing.expect_value(t, audio_voice_pool_active_count(pool), 0)
+}

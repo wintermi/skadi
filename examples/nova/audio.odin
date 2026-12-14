@@ -80,7 +80,10 @@ audio_init :: proc(a: ^Game_Audio) {
 	)
 
 	skadi.audio_engine_set_master_volume(eng, 0.85)
-	skadi.audio_engine_start(eng)
+	if !skadi.audio_engine_start(eng) {
+		audio_destroy(a)
+		return
+	}
 }
 
 audio_destroy :: proc(a: ^Game_Audio) {
@@ -134,7 +137,7 @@ audio_play_sfx :: proc(
 	volume: f32 = 0.8,
 	semitones: f32 = 0.0,
 ) {
-	if a == nil || a.voices == nil {
+	if a == nil || a.voices == nil || !skadi.audio_engine_is_running(a.engine) {
 		return
 	}
 	pan := clamp(f32((world_x / ARENA_W) * 2.0 - 1.0), -0.85, 0.85)

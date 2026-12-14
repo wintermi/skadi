@@ -953,6 +953,10 @@ audio_voice_pool_play :: proc(
 	   math.abs(audio_buffer_sample_rate(buf) - pool.sample_rate) > 1.0 {
 		return -1, false
 	}
+	// Calling AVAudioPlayerNode.play() while its engine is stopped throws NSInternalInconsistencyException.
+	if eng := pool.voices[0].player->engine(); eng == nil || !eng->isRunning() {
+		return -1, false
+	}
 
 	// Prefer the first idle voice; otherwise steal round-robin.
 	chosen := -1
