@@ -2478,6 +2478,20 @@ test_lighting_2d_texel_packing_precision_and_upload :: proc(t: ^testing.T) {
 	sprite_set_shader(sp, lighting_2d_shader(l))
 	lighting_2d_set_sprite_orientation(sp, 0.5, true, false)
 
+	ns_attr := ns_string_from_odin("a_orientation")
+	defer ns_attr->release()
+	attr_val := sprite_raw(sp)->valueForAttributeNamed(ns_attr)
+	testing.expect(t, attr_val != nil)
+	if attr_val != nil {
+		v := transmute([4]f32)attr_val->vectorFloat4Value()
+		c := f32(math.cos(0.5))
+		s := f32(math.sin(0.5))
+		testing.expect(t, math.abs(v[0] - (-c)) < 1e-4)
+		testing.expect(t, math.abs(v[1] - (-s)) < 1e-4)
+		testing.expect(t, math.abs(v[2] - (-s)) < 1e-4)
+		testing.expect(t, math.abs(v[3] - c) < 1e-4)
+	}
+
 	lighting_2d_destroy(&l)
 	testing.expect(t, l == nil)
 }
@@ -2504,40 +2518,40 @@ test_post_pipeline_headless_gpu_bloom_custom_pass_and_overlay :: proc(t: ^testin
 	testing.expect(t, post_pipeline_resize(pp, 64, 64))
 	testing.expect(t, post_pipeline_resize(pp, 64, 64)) // Idempotent resize.
 
-	// Custom user Metal pass: scales RGB by uniform float4.x.
+	// Two custom user Metal passes exercising scene_tex <-> ping_tex ping-pong and uniform upload:
+	// pass 1 adds u.add.z (0.2) to blue, pass 2 adds u.add.z (0.25) to blue -> corner B ~= 0.45.
 	custom_msl :: `
-struct ScaleUniform { float4 factor; };
-fragment float4 scale_fs(
+struct AddUniform { float4 add; };
+fragment float4 add_fs(
 	PostVertexOut in [[stage_in]],
 	texture2d<float> src [[texture(0)]],
 	sampler samp [[sampler(0)]],
-	constant ScaleUniform& u [[buffer(0)]]
+	constant AddUniform& u [[buffer(0)]]
 ) {
 	float4 c = src.sample(samp, in.uv);
-	return float4(c.rgb * u.factor.x, c.a);
+	return float4(c.rgb + u.add.rgb, c.a);
 }
 `
-	custom_pass, cp_ok := post_pass_create(pp, custom_msl, "scale_fs")
+	custom_pass, cp_ok := post_pass_create(pp, custom_msl, "add_fs")
 	testing.expect(t, cp_ok)
 	defer post_pass_destroy(&custom_pass)
 
-	factor := [4]f32{1.2, 1, 1, 1}
+	add1 := [4]f32{0.0, 0.0, 0.2, 0.0}
+	add2 := [4]f32{0.0, 0.0, 0.25, 0.0}
 	testing.expect(
 		t,
-		post_pipeline_add_custom_pass(pp, custom_pass, ([^]u8)(&factor)[:size_of(factor)]),
+		post_pipeline_add_custom_pass(pp, custom_pass, ([^]u8)(&add1)[:size_of(add1)]),
 	)
 	testing.expect(
 		t,
-		post_pipeline_add_shockwave(
-			pp,
-			Post_Shockwave{uv = {0.5, 0.5}, radius_px = 12, strength_px = 2},
-		),
+		post_pipeline_add_custom_pass(pp, custom_pass, ([^]u8)(&add2)[:size_of(add2)]),
 	)
 
 	bloom_cfg := POST_BLOOM_DEFAULT
 	bloom_cfg.levels = 4
 	bloom_cfg.intensity = 1.5
 	post_pipeline_set_bloom(pp, bloom_cfg)
+	post_pipeline_set_grade(pp, POST_GRADE_NEUTRAL)
 
 	ov, ov_ok := overlay_create(device, .RGBA16Float, 2048)
 	testing.expect(t, ov_ok)
@@ -2562,7 +2576,7 @@ fragment float4 scale_fs(
 	out_att->setLoadAction(.Clear)
 	out_att->setStoreAction(.Store)
 
-	// Render a SpriteKit scene + HDR additive Overlay circle into Post_Pipeline -> out_tex.
+	// Render a SpriteKit scene + HDR additive Overlay circle + distinct green ribbon into Post_Pipeline.
 	ren, ren_ok := renderer_create(device)
 	testing.expect(t, ren_ok)
 	defer renderer_destroy(&ren)
@@ -2579,13 +2593,13 @@ fragment float4 scale_fs(
 	scene_pass := post_pipeline_scene_render_pass(pp, COLOR_BLACK)
 	renderer_render(ren, Rect{0, 0, 64, 64}, cmd, scene_pass)
 
-	// Draw a bright HDR circle at center (32, 32) radius 6 + additive ring + ribbon.
+	// Draw a bright HDR red circle at (32, 32) radius 6 + additive ring + separate green ribbon at y=52.
 	overlay_begin(ov, {64, 64})
 	overlay_set_blend_mode(ov, .Add)
-	overlay_circle(ov, {32, 32}, 6.0, color_rgba(2.5, 2.0, 1.5, 1.0), 16)
-	overlay_ring(ov, {32, 32}, 7.0, 8.5, color_rgba(1.5, 1.0, 0.5, 0.8), 16)
-	ribbon_pts := [3]Vec2{{26, 32}, {32, 32}, {38, 32}}
-	overlay_ribbon(ov, ribbon_pts[:], 2.0, color_rgba(1.0, 1.0, 1.0, 0.5))
+	overlay_circle(ov, {32, 32}, 6.0, color_rgba(2.5, 0.0, 0.0, 1.0), 16)
+	overlay_ring(ov, {32, 32}, 7.0, 8.5, color_rgba(1.5, 0.0, 0.0, 0.8), 16)
+	ribbon_pts := [3]Vec2{{10, 52}, {32, 52}, {54, 52}}
+	overlay_ribbon(ov, ribbon_pts[:], 4.0, color_rgba(0.0, 0.65, 0.0, 1.0))
 	testing.expect(t, overlay_vertex_count(ov) > 0)
 	testing.expect(t, overlay_encode(ov, cmd, post_pipeline_scene_texture(pp)))
 
@@ -2596,14 +2610,22 @@ fragment float4 scale_fs(
 	pixels: [64 * 64 * 4]u8
 	out_tex->getBytes(&pixels[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
 
-	// Center pixel (32, 32) must be bright white/warm.
+	// 1. Center pixel (32, 32) must be bright red from the HDR circle.
 	center_idx := (32 * 64 + 32) * 4
-	testing.expect(t, pixels[center_idx] > 200)
+	testing.expect(t, pixels[center_idx + 0] > 200)
 
-	// Pixel at (18, 32) is 14px away from center (outside radius 8.5), so any brightness proves
-	// the multi-level Kawase bloom pyramid spread glow outward.
+	// 2. Pixel at (18, 32) is 14px from center (outside radius 8.5): red > 0 proves Kawase bloom spread.
 	halo_idx := (32 * 64 + 18) * 4
-	testing.expect(t, pixels[halo_idx] > 0)
+	testing.expect(t, pixels[halo_idx + 0] > 0)
+
+	// 3. Separate ribbon at Y-up y=52 (Metal top-down row 12, col 32) proves overlay_ribbon rendered.
+	ribbon_idx := (12 * 64 + 32) * 4
+	testing.expect(t, pixels[ribbon_idx + 1] > 110)
+
+	// 4. Far corner (2, 2) had black scene input: blue ~= 0.45 (~115) proves both custom ping-pong
+	//    passes and their uniform buffers executed (pass 1 alone would be ~51 < 80).
+	corner_idx := (2 * 64 + 2) * 4
+	testing.expect(t, pixels[corner_idx + 2] > 90 && pixels[corner_idx + 0] < 10)
 }
 
 @(test)
