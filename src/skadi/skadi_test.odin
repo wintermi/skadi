@@ -17,6 +17,7 @@ import "core:testing"
 import "core:thread"
 import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
+import AT "vendor:darwin/AudioToolbox"
 import GC "vendor:darwin/GameController"
 
 @(test)
@@ -1868,4 +1869,232 @@ test_gamepad_manager_hotplug_polling_edges_and_input_source :: proc(t: ^testing.
 	gamepad_manager_destroy(&mgr)
 	testing.expect(t, mgr == nil)
 	gamepad_manager_destroy(&mgr)
+}
+
+@(test)
+test_audio_buffer_list_conversion_planar_interleaved_and_mono :: proc(t: ^testing.T) {
+	src := [2][2]f32{{0.25, -0.75}, {0.5, 0.5}}
+
+	// Planar stereo (2 buffers) at non-zero frame offset.
+	Planar_List :: struct #align (8) {
+		mNumberBuffers: u32,
+		mBuffers:       [2]AT.Buffer,
+	}
+	left_buf: [4]f32
+	right_buf: [4]f32
+	planar := Planar_List {
+		mNumberBuffers = 2,
+		mBuffers       = {
+			{mNumberChannels = 1, mDataByteSize = size_of(left_buf), mData = &left_buf[0]},
+			{mNumberChannels = 1, mDataByteSize = size_of(right_buf), mData = &right_buf[0]},
+		},
+	}
+	audio_write_buffer_list(src[:], 1, (^AT.BufferList)(&planar))
+	testing.expect_value(t, left_buf, [4]f32{0, 0.25, 0.5, 0})
+	testing.expect_value(t, right_buf, [4]f32{0, -0.75, 0.5, 0})
+
+	// Interleaved stereo (1 buffer, 2 channels) at offset 1.
+	interleaved_data: [8]f32
+	interleaved := AT.BufferList {
+		mNumberBuffers = 1,
+		mBuffers       = {
+			{
+				mNumberChannels = 2,
+				mDataByteSize = size_of(interleaved_data),
+				mData = &interleaved_data[0],
+			},
+		},
+	}
+	audio_write_buffer_list(src[:], 1, &interleaved)
+	testing.expect_value(t, interleaved_data, [8]f32{0, 0, 0.25, -0.75, 0.5, 0.5, 0, 0})
+
+	// Mono downmix (1 buffer, 1 channel).
+	mono_data: [4]f32
+	mono := AT.BufferList {
+		mNumberBuffers = 1,
+		mBuffers       = {
+			{mNumberChannels = 1, mDataByteSize = size_of(mono_data), mData = &mono_data[0]},
+		},
+	}
+	audio_write_buffer_list(src[:], 1, &mono)
+	testing.expect_value(t, mono_data, [4]f32{0, -0.25, 0.5, 0})
+}
+
+@(test)
+test_audio_engine_offline_stream_bus_mute_and_volume :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, eng_ok := audio_engine_create()
+	testing.expect(t, eng_ok)
+	defer audio_engine_destroy(&eng)
+
+	bus, bus_ok := audio_bus_create(eng)
+	testing.expect(t, bus_ok)
+	defer audio_bus_destroy(&bus, eng)
+
+	Signal_State :: struct {
+		left:   f32,
+		right:  f32,
+		frames: int,
+	}
+	sig := Signal_State {
+		left  = 0.5,
+		right = -0.25,
+	}
+
+	render_const :: proc(out: [][2]f32, sample_rate: f64, user_data: rawptr) {
+		_ = sample_rate
+		s := (^Signal_State)(user_data)
+		for &f in out {
+			f = {s.left, s.right}
+		}
+		s.frames += len(out)
+	}
+
+	// Reject nil render proc and non-positive sample rate.
+	_, bad_proc := audio_stream_create(eng, nil)
+	testing.expect(t, !bad_proc)
+	_, bad_sr := audio_stream_create(eng, render_const, &sig, 0)
+	testing.expect(t, !bad_sr)
+
+	stream, st_ok := audio_stream_create(eng, render_const, &sig, 48000, &bus)
+	testing.expect(t, st_ok)
+	defer audio_stream_destroy(&stream, eng)
+
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 1024))
+	testing.expect(t, audio_engine_start(eng))
+	testing.expect(t, audio_engine_is_running(eng))
+
+	// Render 256 frames offline and verify real AVAudioSourceNode -> AVAudioMixerNode output.
+	out: [256][2]f32
+	testing.expect(t, audio_engine_render_offline(eng, out[:], 48000))
+	testing.expect(t, sig.frames >= 256)
+	testing.expect(t, math.abs(out[128][0] - 0.5) < 1e-3)
+	testing.expect(t, math.abs(out[128][1] - -0.25) < 1e-3)
+
+	// Muting the bus silences output while remembering its prior volume.
+	audio_bus_set_volume(&bus, 0.5)
+	audio_bus_set_muted(&bus, true)
+	testing.expect(t, audio_bus_muted(&bus))
+	testing.expect_value(t, audio_bus_volume(&bus), f32(0.5))
+
+	// Render enough frames (~50ms) for AUMultiChannelMixer's anti-zipper gain ramp to settle.
+	for _ in 0 ..< 10 {
+		testing.expect(t, audio_engine_render_offline(eng, out[:], 48000))
+	}
+	testing.expect(t, math.abs(out[255][0]) < 1e-4)
+	testing.expect(t, math.abs(out[255][1]) < 1e-4)
+
+	// Unmuting restores the saved 0.5 volume.
+	audio_bus_set_muted(&bus, false)
+	for _ in 0 ..< 10 {
+		testing.expect(t, audio_engine_render_offline(eng, out[:], 48000))
+	}
+	testing.expect(t, math.abs(out[255][0] - 0.25) < 1e-3)
+	testing.expect(t, math.abs(out[255][1] - -0.125) < 1e-3)
+}
+
+@(test)
+test_audio_voice_pool_offline_playback_stealing_and_validation :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Validation of buffer constructors and semitone rate helper.
+	_, empty_stereo := audio_buffer_create_stereo_f32(nil, 48000)
+	testing.expect(t, !empty_stereo)
+	_, bad_mono_sr := audio_buffer_create_mono_f32([]f32{0.5}, -1)
+	testing.expect(t, !bad_mono_sr)
+	testing.expect(t, math.abs(audio_semitones_to_rate(0) - 1.0) < 1e-5)
+	testing.expect(t, math.abs(audio_semitones_to_rate(12) - 2.0) < 1e-5)
+	testing.expect(t, math.abs(audio_semitones_to_rate(-12) - 0.5) < 1e-5)
+	testing.expect_value(t, audio_semitones_to_rate(math.nan_f32()), f32(1.0))
+
+	samples: [2048]f32
+	for &s in samples {
+		s = 0.4
+	}
+	buf, buf_ok := audio_buffer_create_mono_f32(samples[:], 48000)
+	testing.expect(t, buf_ok)
+	defer audio_buffer_destroy(&buf)
+	testing.expect_value(t, audio_buffer_frame_count(buf), 2048)
+	testing.expect_value(t, audio_buffer_channels(buf), 2)
+	testing.expect(t, math.abs(audio_buffer_sample_rate(buf) - 48000.0) < 1e-3)
+
+	wrong_sr, wrong_ok := audio_buffer_create_mono_f32(samples[:128], 44100)
+	testing.expect(t, wrong_ok)
+	defer audio_buffer_destroy(&wrong_sr)
+
+	eng, eng_ok := audio_engine_create()
+	testing.expect(t, eng_ok)
+	defer audio_engine_destroy(&eng)
+
+	pool, pool_ok := audio_voice_pool_create(eng, 2, 48000)
+	testing.expect(t, pool_ok)
+	defer audio_voice_pool_destroy(&pool, eng)
+
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 1024))
+	testing.expect(t, audio_engine_start(eng))
+
+	// Sample-rate mismatch must be rejected cleanly instead of throwing in AVAudioPlayerNode.
+	_, bad_play := audio_voice_pool_play(pool, wrong_sr)
+	testing.expect(t, !bad_play)
+
+	// Polyphonic allocation and round-robin voice stealing when full.
+	v0, ok0 := audio_voice_pool_play(
+		pool,
+		buf,
+		Audio_Play_Options{volume = 0.5, pan = 0, rate = 1.0, loop = true},
+	)
+	v1, ok1 := audio_voice_pool_play(
+		pool,
+		buf,
+		Audio_Play_Options{volume = 0.5, pan = 0, rate = 1.5, loop = true},
+	)
+	testing.expect(t, ok0 && ok1 && v0 == 0 && v1 == 1)
+	testing.expect_value(t, audio_voice_pool_active_count(pool), 2)
+
+	v2, ok2 := audio_voice_pool_play(
+		pool,
+		buf,
+		Audio_Play_Options{volume = 1.0, pan = 0, rate = 1.0, loop = true},
+	)
+	testing.expect(t, ok2 && v2 == 0)
+
+	// Offline render must contain audible non-zero output from the active voices.
+	out: [512][2]f32
+	testing.expect(t, audio_engine_render_offline(eng, out[:], 48000))
+	peak := f32(0)
+	for f in out {
+		peak = max(peak, math.abs(f[0]), math.abs(f[1]))
+	}
+	testing.expect(t, peak > 0.1)
+
+	audio_voice_pool_stop_all(pool)
+	testing.expect_value(t, audio_voice_pool_active_count(pool), 0)
+}
+
+@(test)
+test_audio_bus_dsp_inserts_and_scene_engine_interop :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	scene := scene_create({320, 240})
+	defer scene_destroy(&scene)
+
+	eng, ok := audio_engine_from_scene(scene)
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	bus, bus_ok := audio_bus_create(eng)
+	testing.expect(t, bus_ok)
+	defer audio_bus_destroy(&bus, eng)
+
+	reverb, rev_ok := audio_bus_attach_reverb(&bus, eng, .SmallRoom, 20)
+	delay, del_ok := audio_bus_attach_delay(&bus, eng, 0.15, 25, 20)
+	eq, eq_ok := audio_bus_attach_eq(&bus, eng, 3)
+	testing.expect(t, rev_ok && reverb != nil)
+	testing.expect(t, del_ok && delay != nil)
+	testing.expect(t, eq_ok && eq != nil)
+	testing.expect_value(t, bus.effect_count, 3)
+
+	_, bad_eq := audio_bus_attach_eq(&bus, eng, 0)
+	testing.expect(t, !bad_eq)
 }

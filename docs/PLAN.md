@@ -72,10 +72,11 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - Keyboard & text upgrades (`src/skadi/input.odin`): full virtual key codes (including keypad/navigation/punctuation/right modifiers), per-frame edge transitions (`pressed`/`released`/`down`), filtered character ring buffer, and `input_reset` for focus loss.
   - Behavioural tests in `src/skadi/skadi_test.odin` and updated demo in `examples/input/`.
 
-- [ ] **Milestone 8 — Audio Engine, Real-Time PCM Streams & Mixing**
-  - `AVAudioEngine` wrapper with submix buses (`AVAudioMixerNode`) and optional DSP inserts.
-  - Real-time PCM `Audio_Stream` (`AVAudioSourceNode` via `intrinsics.objc_block`) for zero-allocation procedural audio and custom synths/trackers.
-  - Pooled `AVAudioPlayerNode` / `AVAudioPCMBuffer` playback for low-latency polyphonic SFX with dynamic gain, pan, and pitch.
+- [x] **Milestone 8 — Audio Engine, Real-Time PCM Streams & Mixing**
+  - `AVAudioEngine` wrapper (`src/skadi/audio_engine.odin`) supporting standalone or scene-shared engines, offline manual rendering, submix buses (`Audio_Bus` / `AVAudioMixerNode`) with mute/volume/pan, and DSP inserts (`Reverb`, `Delay`, `EQ`).
+  - Real-time PCM `Audio_Stream` (`AVAudioSourceNode` via `intrinsics.objc_block`) with zero-allocation chunked stereo rendering and planar/interleaved/mono `AudioBufferList` support for custom synths and trackers.
+  - `Audio_Buffer` (in-memory stereo/mono float32 and file decoding via `AVAudioFile`) and polyphonic `Audio_Voice_Pool` (`AVAudioPlayerNode` + `AVAudioUnitVarispeed`) with dynamic volume, pan, pitch/rate, and round-robin voice stealing.
+  - Offline-rendered `AVAudioEngine` behavioural tests in `src/skadi/skadi_test.odin` and interactive demo in `examples/audio/`.
 
 - [ ] **Milestone 9 — Textures, Mutable GPU Data, Pooling & Bitmap Fonts**
   - In-memory PNG texture decoding (`core:image/png`) with straight-to-premultiplied RGBA8 conversion, `Mutable_Texture` safe write blocks, and `view_render_to_texture`.

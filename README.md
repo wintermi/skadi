@@ -66,6 +66,7 @@ mise run example input         # run examples/input
 mise run example effects       # run examples/effects
 mise run example tilemap       # run examples/tilemap
 mise run example window        # run examples/window
+mise run example audio         # run examples/audio
 ```
 
 ## License
