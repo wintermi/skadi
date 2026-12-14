@@ -12,6 +12,7 @@ import NS "vendor:darwin/AppKit"
 import MTL "vendor:darwin/Metal"
 
 OVERLAY_MAX_RUNS :: 128
+OVERLAY_RING_BUFFERS :: 4
 
 Overlay_Blend :: enum {
 	Alpha,
@@ -42,7 +43,9 @@ Overlay :: struct {
 	device:        ^MTL.Device,
 	pso_alpha:     ^MTL.RenderPipelineState,
 	pso_add:       ^MTL.RenderPipelineState,
-	vertex_buf:    ^MTL.Buffer,
+	vertex_bufs:   [OVERLAY_RING_BUFFERS]^MTL.Buffer,
+	ring_index:    int,
+	max_vertices:  int,
 	vertices:      []Overlay_Vertex,
 	vertex_count:  int,
 	runs:          [OVERLAY_MAX_RUNS]Overlay_Run,
@@ -130,11 +133,17 @@ overlay_create :: proc(
 	}
 
 	byte_len := NS.UInteger(max_vertices * size_of(Overlay_Vertex))
-	vbuf := device->newBufferWithLength(byte_len, {})
-	if vbuf == nil {
-		pso_alpha->release()
-		pso_add->release()
-		return nil, false
+	vbufs: [OVERLAY_RING_BUFFERS]^MTL.Buffer
+	for i in 0 ..< OVERLAY_RING_BUFFERS {
+		vbufs[i] = device->newBufferWithLength(byte_len, {})
+		if vbufs[i] == nil {
+			for j in 0 ..< i {
+				vbufs[j]->release()
+			}
+			pso_alpha->release()
+			pso_add->release()
+			return nil, false
+		}
 	}
 
 	device->retain()
@@ -143,8 +152,10 @@ overlay_create :: proc(
 	res.device = device
 	res.pso_alpha = pso_alpha
 	res.pso_add = pso_add
-	res.vertex_buf = vbuf
-	res.vertices = ([^]Overlay_Vertex)(vbuf->contents())[:max_vertices]
+	res.vertex_bufs = vbufs
+	res.ring_index = OVERLAY_RING_BUFFERS - 1
+	res.max_vertices = max_vertices
+	res.vertices = ([^]Overlay_Vertex)(vbufs[0]->contents())[:max_vertices]
 	res.allocator = allocator
 	return res, true
 }
@@ -156,8 +167,10 @@ overlay_destroy :: proc(ov_ptr: ^^Overlay) {
 	ov := ov_ptr^
 	ov_ptr^ = nil
 
-	if ov.vertex_buf != nil {
-		ov.vertex_buf->release()
+	for i in 0 ..< OVERLAY_RING_BUFFERS {
+		if ov.vertex_bufs[i] != nil {
+			ov.vertex_bufs[i]->release()
+		}
 	}
 	if ov.pso_alpha != nil {
 		ov.pso_alpha->release()
@@ -181,6 +194,9 @@ overlay_begin_rect :: proc(ov: ^Overlay, bounds: Rect) {
 	if ov == nil {
 		return
 	}
+	// Rotate through ring buffers so consecutive frames / passes never overwrite in-flight GPU vertices.
+	ov.ring_index = (ov.ring_index + 1) % OVERLAY_RING_BUFFERS
+	ov.vertices = ([^]Overlay_Vertex)(ov.vertex_bufs[ov.ring_index]->contents())[:ov.max_vertices]
 	ov.vertex_count = 0
 	ov.run_count = 0
 	ov.current_blend = .Alpha
@@ -425,7 +441,7 @@ overlay_encode :: proc(
 	u := Overlay_Uniforms {
 		bounds = {f32(ov.bounds.x), f32(ov.bounds.y), f32(ov.bounds.width), f32(ov.bounds.height)},
 	}
-	enc->setVertexBuffer(ov.vertex_buf, 0, 0)
+	enc->setVertexBuffer(ov.vertex_bufs[ov.ring_index], 0, 0)
 	enc->setVertexBytes(&u, size_of(u), 1)
 
 	for i in 0 ..< ov.run_count {

@@ -2792,3 +2792,63 @@ test_lighting_2d_headless_gpu_render_and_light_position :: proc(t: ^testing.T) {
 	testing.expect(t, pixels[flipped_i + 0] < 10)
 	testing.expect(t, pixels[dark_i + 0] < 10)
 }
+
+@(test)
+test_overlay_ring_buffers_isolated_across_passes :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	ov, ok := overlay_create(device, .RGBA8Unorm, 64)
+	testing.expect(t, ok)
+	defer overlay_destroy(&ov)
+
+	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.RGBA8Unorm, 32, 32, false)
+	desc->setUsage({.RenderTarget, .ShaderRead})
+	desc->setStorageMode(.Shared)
+	tex := device->newTextureWithDescriptor(desc)
+	testing.expect(t, tex != nil)
+	defer tex->release()
+
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+
+	// Clear target first.
+	clear_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	att := clear_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	att->setTexture(tex)
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+	if enc := cmd->renderCommandEncoderWithDescriptor(clear_pass); enc != nil {
+		enc->endEncoding()
+	}
+
+	// Encode two independent passes on the same Overlay inside one uncommitted command buffer.
+	// Without ring-buffered vertex storage, pass 2 overwrites pass 1's vertices before GPU execution.
+	overlay_begin(ov, {32, 32})
+	overlay_rect(ov, Rect{2, 8, 10, 16}, COLOR_RED)
+	testing.expect(t, overlay_encode(ov, cmd, tex))
+
+	overlay_begin(ov, {32, 32})
+	overlay_rect(ov, Rect{20, 8, 10, 16}, COLOR_BLUE)
+	testing.expect(t, overlay_encode(ov, cmd, tex))
+
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	pixels: [32 * 32 * 4]u8
+	tex->getBytes(&pixels[0], 32 * 4, MTL.Region{{0, 0, 0}, {32, 32, 1}}, 0)
+
+	left_i := (16 * 32 + 6) * 4
+	right_i := (16 * 32 + 24) * 4
+	testing.expect(t, pixels[left_i + 0] > 220 && pixels[left_i + 2] < 10)
+	testing.expect(t, pixels[right_i + 2] > 220 && pixels[right_i + 0] < 10)
+}
