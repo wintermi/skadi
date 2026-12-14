@@ -3066,3 +3066,29 @@ test_audio_render_offline_chunks_over_max_frames_and_handles_mono :: proc(t: ^te
 	testing.expect(t, math.abs(out[599][0]) > 0.1)
 	testing.expect_value(t, out[599][0], out[599][1])
 }
+
+@(test)
+test_sprite_pool_textured_white_blend_sets_opaque_color :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	px := [4]u8{255, 255, 255, 255}
+	tex, tok := texture_create_rgba8(px[:], 1, 1)
+	testing.expect(t, tok)
+	defer texture_destroy(&tex)
+
+	pool, pok := sprite_pool_create(2, tex)
+	testing.expect(t, pok)
+	defer sprite_pool_destroy(&pool)
+
+	sprite_pool_begin_frame(pool)
+	params := SPRITE_EMIT_DEFAULT
+	params.color = COLOR_WHITE
+	params.color_blend = 1.0
+	sp, ok := sprite_pool_emit(pool, params)
+	testing.expect(t, ok)
+	sprite_pool_end_frame(pool)
+
+	// SKSpriteNode(texture:) starts with alpha=0 color; pool must sync COLOR_WHITE alpha=1.
+	c := sprite_color(sp)
+	testing.expect(t, math.abs(c.a - 1.0) < 1e-3)
+}

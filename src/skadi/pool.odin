@@ -100,7 +100,8 @@ sprite_pool_create :: proc(
 			anchor      = {0.5, 0.5},
 			color       = COLOR_WHITE,
 			color_blend = 0.0,
-			color_valid = true,
+			// SKSpriteNode(texture:) starts with clear color {1,1,1,0}, so force first sync.
+			color_valid = default_texture.raw == nil,
 		}
 	}
 
