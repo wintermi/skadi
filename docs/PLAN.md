@@ -67,9 +67,10 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - Aspect-preserving virtual canvas framing with full-bleed background support (`Canvas_Fit`, `canvas_fit`, `canvas_to_viewport`, `viewport_to_canvas`, `camera_fit_canvas`).
   - Behavioural tests in `src/skadi/skadi_test.odin` and interactive demo in `examples/window/`.
 
-- [ ] **Milestone 7 — Complete Input: Gamepads, Haptics & Frame-Edge Polling**
-  - `GameController` + `CoreHaptics` gamepad subsystem: hot-plug connect/disconnect notifications, multi-controller slots, normalized extended/micro gamepad state, radial/axial deadzones, controller glyph family & last-used input tracking, and rumble.
-  - Keyboard & text upgrades: full virtual key codes, per-frame edge transitions (`pressed`/`released`/`down`), character ring buffer, and automatic key-state reset on focus loss.
+- [x] **Milestone 7 — Complete Input: Gamepads, Haptics & Frame-Edge Polling**
+  - `GameController` + `CoreHaptics` gamepad subsystem (`src/skadi/gamepad.odin`): hot-plug connect/disconnect notifications, multi-controller slots (`MAX_GAMEPADS = 4`), normalized extended/micro gamepad state, radial/axial deadzones, controller glyph family & last-used input tracking, and rumble.
+  - Keyboard & text upgrades (`src/skadi/input.odin`): full virtual key codes (including keypad/navigation/punctuation/right modifiers), per-frame edge transitions (`pressed`/`released`/`down`), filtered character ring buffer, and `input_reset` for focus loss.
+  - Behavioural tests in `src/skadi/skadi_test.odin` and updated demo in `examples/input/`.
 
 - [ ] **Milestone 8 — Audio Engine, Real-Time PCM Streams & Mixing**
   - `AVAudioEngine` wrapper with submix buses (`AVAudioMixerNode`) and optional DSP inserts.

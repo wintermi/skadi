@@ -17,6 +17,7 @@ import "core:testing"
 import "core:thread"
 import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
+import GC "vendor:darwin/GameController"
 
 @(test)
 test_color_conversions_handle_grayscale_and_nil :: proc(t: ^testing.T) {
@@ -1605,4 +1606,266 @@ test_canvas_fit_aspect_bleed_roundtrip_and_camera :: proc(t: ^testing.T) {
 	cam_scale := node_scale(cam)
 	testing.expect(t, math.abs(cam_scale.x - 1.0 / cam_fit.scale) < 1e-6)
 	testing.expect(t, math.abs(cam_scale.y - 1.0 / cam_fit.scale) < 1e-6)
+}
+
+@(test)
+test_input_state_edges_text_ring_buffer_and_focus_reset :: proc(t: ^testing.T) {
+	st: Input_State
+
+	// Key down triggers pressed once; auto-repeat and duplicate down do not re-trigger pressed.
+	down_a := Key_Event {
+		key        = .A,
+		key_code   = u16(Key_Code.A),
+		characters = "a",
+	}
+	input_state_record_key_down(&st, down_a)
+	testing.expect(t, input_is_key_down(&st, .A))
+	testing.expect(t, input_is_key_pressed(&st, .A))
+	testing.expect(t, input_any_key_pressed(&st))
+
+	// Stray key up for an unheld key must not trigger released.
+	input_state_record_key_up(&st, Key_Event{key = .B, key_code = u16(Key_Code.B)})
+	testing.expect(t, !input_is_key_released(&st, .B))
+
+	// Filter control chars, Apple PUA function keys, and Cmd/Ctrl shortcut chords from text queue.
+	input_state_record_key_down(
+		&st,
+		Key_Event{key = .Return, key_code = u16(Key_Code.Return), characters = "\r"},
+	)
+	input_state_record_key_down(
+		&st,
+		Key_Event{key = .Up, key_code = u16(Key_Code.Up), characters = "\uF700"},
+	)
+	input_state_record_key_down(
+		&st,
+		Key_Event{key = .F, key_code = u16(Key_Code.F), characters = "f", modifiers = {.Command}},
+	)
+	input_state_record_key_down(
+		&st,
+		Key_Event{key = .E, key_code = u16(Key_Code.E), characters = "é"},
+	)
+
+	r1, ok1 := input_pop_char(&st)
+	r2, ok2 := input_pop_char(&st)
+	_, ok3 := input_pop_char(&st)
+	testing.expect(t, ok1 && r1 == 'a')
+	testing.expect(t, ok2 && r2 == 'é')
+	testing.expect(t, !ok3)
+
+	// Mouse edges & scroll accumulation.
+	input_state_record_mouse_down(&st, Mouse_Event{position = {120, 80}, button = .Left})
+	input_state_record_scroll(&st, Scroll_Event{position = {120, 80}, delta = {1, -2}})
+	input_state_record_scroll(&st, Scroll_Event{position = {120, 80}, delta = {0.5, -1}})
+	testing.expect(t, input_is_mouse_down(&st, .Left))
+	testing.expect(t, input_is_mouse_pressed(&st, .Left))
+	testing.expect_value(t, st.scroll_delta, Vec2{1.5, -3})
+
+	// input_end_frame clears edges and scroll delta while preserving held state.
+	input_end_frame(&st)
+	testing.expect(t, input_is_key_down(&st, .A))
+	testing.expect(t, !input_is_key_pressed(&st, .A))
+	testing.expect(t, !input_any_key_pressed(&st))
+	testing.expect(t, input_is_mouse_down(&st, .Left))
+	testing.expect(t, !input_is_mouse_pressed(&st, .Left))
+	testing.expect_value(t, st.scroll_delta, Vec2{})
+
+	// Repeat key down after end_frame does not re-trigger pressed.
+	rep_a := Key_Event {
+		key        = .A,
+		key_code   = u16(Key_Code.A),
+		characters = "a",
+		is_repeat  = true,
+	}
+	input_state_record_key_down(&st, rep_a)
+	testing.expect(t, !input_is_key_pressed(&st, .A))
+
+	// Key up and mouse up trigger released edges.
+	input_state_record_key_up(&st, Key_Event{key = .A, key_code = u16(Key_Code.A)})
+	input_state_record_mouse_up(&st, Mouse_Event{position = {120, 80}, button = .Left})
+	testing.expect(t, !input_is_key_down(&st, .A))
+	testing.expect(t, input_is_key_released(&st, .A))
+	testing.expect(t, !input_is_mouse_down(&st, .Left))
+	testing.expect(t, input_is_mouse_released(&st, .Left))
+
+	// Ring buffer drops oldest runes when overflowing capacity.
+	input_clear_chars(&st)
+	for i in 0 ..< INPUT_CHAR_QUEUE_CAP + 4 {
+		r := rune('A' + (i % 26))
+		buf := [1]u8{u8(r)}
+		input_state_record_key_down(
+			&st,
+			Key_Event{key = .A, key_code = u16(Key_Code.A), characters = string(buf[:])},
+		)
+	}
+	first, has_first := input_pop_char(&st)
+	testing.expect(t, has_first && first == rune('A' + (4 % 26)))
+
+	// Focus loss reset clears all held inputs while keeping mouse position.
+	input_reset(&st)
+	testing.expect(t, !input_is_key_down(&st, .A))
+	testing.expect(t, !input_is_key_down(&st, .E))
+	testing.expect(t, !input_is_mouse_down(&st, .Left))
+	_, has_char := input_pop_char(&st)
+	testing.expect(t, !has_char)
+	testing.expect_value(t, st.mouse_position, Vec2{120, 80})
+}
+
+@(test)
+test_gamepad_deadzone_and_glyph_classification :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Radial deadzone zeroes inside circle, rescales smoothly, and clamps diagonals onto unit circle.
+	testing.expect_value(t, gamepad_apply_deadzone({0.14, 0.14}, 0.2, .Radial), [2]f32{})
+	half := gamepad_apply_deadzone({0.6, 0.0}, 0.2, .Radial)
+	testing.expect(t, math.abs(half.x - 0.5) < 1e-5 && math.abs(half.y) < 1e-5)
+
+	diag := gamepad_apply_deadzone({1.0, 1.0}, 0.2, .Radial)
+	diag_len := math.sqrt(diag.x * diag.x + diag.y * diag.y)
+	testing.expect(t, math.abs(diag_len - 1.0) < 1e-5)
+
+	// Axial deadzone filters each axis independently.
+	axial := gamepad_apply_deadzone({0.1, -0.6}, 0.2, .Axial)
+	testing.expect_value(t, axial.x, f32(0))
+	testing.expect(t, math.abs(axial.y - -0.5) < 1e-5)
+
+	// Invalid / NaN / full deadzone guards.
+	testing.expect_value(t, gamepad_apply_deadzone({math.nan_f32(), 0.5}, 0.2, .Radial), [2]f32{})
+	testing.expect_value(t, gamepad_apply_deadzone({0.9, 0.0}, 1.0, .Radial), [2]f32{})
+	testing.expect_value(t, gamepad_apply_trigger_deadzone(0.05, 0.1), f32(0))
+	testing.expect(t, math.abs(gamepad_apply_trigger_deadzone(0.55, 0.1) - 0.5) < 1e-5)
+	testing.expect_value(t, gamepad_apply_trigger_deadzone(math.nan_f32(), 0.1), f32(0))
+
+	// Glyph family classification across major controller vendors.
+	testing.expect_value(
+		t,
+		gamepad_classify_glyph_family("DualSense Wireless Controller", "Sony"),
+		Gamepad_Glyph_Family.PlayStation,
+	)
+	testing.expect_value(
+		t,
+		gamepad_classify_glyph_family("Xbox Wireless Controller", ""),
+		Gamepad_Glyph_Family.Xbox,
+	)
+	testing.expect_value(
+		t,
+		gamepad_classify_glyph_family("Switch Pro Controller", "Nintendo"),
+		Gamepad_Glyph_Family.Nintendo,
+	)
+	testing.expect_value(
+		t,
+		gamepad_classify_glyph_family("USB Gamepad", "Generic"),
+		Gamepad_Glyph_Family.Generic,
+	)
+}
+
+@(test)
+test_gamepad_manager_hotplug_polling_edges_and_input_source :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	Events :: struct {
+		connects:    int,
+		disconnects: int,
+		last_slot:   int,
+	}
+	ev: Events
+
+	mgr := gamepad_manager_create(Gamepad_Callbacks {
+		on_connected = proc(
+			slot: int,
+			glyph: Gamepad_Glyph_Family,
+			name: string,
+			user_data: rawptr,
+		) {
+			_ = glyph
+			_ = name
+			e := (^Events)(user_data)
+			e.connects += 1
+			e.last_slot = slot
+		},
+		on_disconnected = proc(slot: int, user_data: rawptr) {
+			e := (^Events)(user_data)
+			e.disconnects += 1
+			e.last_slot = slot
+		},
+		user_data = &ev,
+	})
+	defer gamepad_manager_destroy(&mgr)
+
+	// Virtual extended and micro controllers let us exercise real GameController polling.
+	ext_ctrl := GC.Controller.controllerWithExtendedGamepad()
+	micro_ctrl := GC.Controller.controllerWithMicroGamepad()
+	testing.expect(t, ext_ctrl != nil && micro_ctrl != nil)
+
+	// Attach via NSNotificationCenter just like macOS hot-plug delivery.
+	center := NS.NotificationCenter.defaultCenter()
+	center->postNotificationName(GC.ControllerDidConnectNotification, ext_ctrl)
+	testing.expect_value(t, ev.connects, 1)
+	slot_ext := ev.last_slot
+	testing.expect(t, slot_ext >= 0 && slot_ext < MAX_GAMEPADS)
+	testing.expect(t, gamepad_is_connected(mgr, slot_ext))
+
+	// Duplicate connect notification for the same controller must be ignored.
+	center->postNotificationName(GC.ControllerDidConnectNotification, ext_ctrl)
+	testing.expect_value(t, ev.connects, 1)
+
+	// Attach micro gamepad into a second slot.
+	slot_micro, micro_ok := gamepad_manager_attach(mgr, micro_ctrl)
+	testing.expect(t, micro_ok && slot_micro != slot_ext)
+
+	// Drive button + stick + trigger values on the extended controller and poll frame 1.
+	ext := ext_ctrl->extendedGamepad()
+	ext->buttonA()->setValue(1.0)
+	ext->leftThumbstick()->setValueForXAxis(0.6, 0.0)
+	ext->leftTrigger()->setValue(0.525)
+
+	gamepad_manager_poll(mgr)
+	testing.expect(t, gamepad_was_connected(mgr, slot_ext))
+	testing.expect(t, gamepad_is_button_down(mgr, .South, slot_ext))
+	testing.expect(t, gamepad_is_button_pressed(mgr, .South, slot_ext))
+	testing.expect(t, gamepad_any_button_pressed(mgr, slot_ext))
+	testing.expect(t, math.abs(gamepad_left_stick(mgr, slot_ext).x - 0.5) < 1e-4)
+	testing.expect(t, math.abs(gamepad_left_trigger(mgr, slot_ext) - 0.5) < 1e-4)
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Gamepad)
+
+	// Keyboard input switches last_input_source back to Keyboard_Mouse.
+	kb: Input_State
+	input_state_record_key_down(&kb, Key_Event{key = .Space, key_code = u16(Key_Code.Space)})
+	gamepad_manager_sync_input_source(mgr, &kb)
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Keyboard_Mouse)
+
+	// Frame 2: holding buttonA clears pressed and just_connected edges; micro buttonX presses.
+	micro_ctrl->microGamepad()->buttonX()->setValue(1.0)
+	gamepad_manager_poll(mgr)
+	testing.expect(t, !gamepad_was_connected(mgr, slot_ext))
+	testing.expect(t, gamepad_is_button_down(mgr, .South, slot_ext))
+	testing.expect(t, !gamepad_is_button_pressed(mgr, .South, slot_ext))
+	testing.expect(t, gamepad_is_button_pressed(mgr, .West, slot_micro))
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Gamepad)
+
+	// Frame 3: releasing buttonA fires released edge.
+	ext->buttonA()->setValue(0.0)
+	gamepad_manager_poll(mgr)
+	testing.expect(t, !gamepad_is_button_down(mgr, .South, slot_ext))
+	testing.expect(t, gamepad_is_button_released(mgr, .South, slot_ext))
+
+	// Snapshot controllers have no haptics hardware; rumble must fail cleanly without crashing.
+	testing.expect(t, !gamepad_rumble(mgr, 0.8, 0.5, 0.2, slot_ext))
+	testing.expect(t, !gamepad_rumble(mgr, 0.8, 0.5, 0.0, slot_ext))
+	testing.expect(t, !gamepad_rumble(mgr, 0.8, 0.5, 0.2, 99))
+
+	// Disconnect via notification fires callback and sets just_disconnected for exactly one frame.
+	center->postNotificationName(GC.ControllerDidDisconnectNotification, ext_ctrl)
+	testing.expect_value(t, ev.disconnects, 1)
+	testing.expect(t, !gamepad_is_connected(mgr, slot_ext))
+
+	gamepad_manager_poll(mgr)
+	testing.expect(t, gamepad_was_disconnected(mgr, slot_ext))
+
+	gamepad_manager_poll(mgr)
+	testing.expect(t, !gamepad_was_disconnected(mgr, slot_ext))
+
+	// Explicit destroy zeroes handle and safely ignores repeat calls.
+	gamepad_manager_destroy(&mgr)
+	testing.expect(t, mgr == nil)
+	gamepad_manager_destroy(&mgr)
 }

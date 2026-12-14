@@ -15,68 +15,107 @@ import SK "../spritekit"
 
 // macOS hardware virtual key codes from Carbon HIToolbox Events.h (kVK_*).
 Key_Code :: enum u16 {
-	A              = 0x00,
-	S              = 0x01,
-	D              = 0x02,
-	F              = 0x03,
-	H              = 0x04,
-	G              = 0x05,
-	Z              = 0x06,
-	X              = 0x07,
-	C              = 0x08,
-	V              = 0x09,
-	B              = 0x0B,
-	Q              = 0x0C,
-	W              = 0x0D,
-	E              = 0x0E,
-	R              = 0x0F,
-	Y              = 0x10,
-	T              = 0x11,
-	Num_1          = 0x12,
-	Num_2          = 0x13,
-	Num_3          = 0x14,
-	Num_4          = 0x15,
-	Num_6          = 0x16,
-	Num_5          = 0x17,
-	Num_9          = 0x19,
-	Num_7          = 0x1A,
-	Num_8          = 0x1C,
-	Num_0          = 0x1D,
-	O              = 0x1F,
-	U              = 0x20,
-	I              = 0x22,
-	P              = 0x23,
-	Return         = 0x24,
-	L              = 0x25,
-	J              = 0x26,
-	K              = 0x28,
-	N              = 0x2D,
-	M              = 0x2E,
-	Tab            = 0x30,
-	Space          = 0x31,
-	Delete         = 0x33,
-	Escape         = 0x35,
-	Command        = 0x37,
-	Shift          = 0x38,
-	Option         = 0x3A,
-	Control        = 0x3B,
-	F5             = 0x60,
-	F6             = 0x61,
-	F7             = 0x62,
-	F3             = 0x63,
-	F8             = 0x64,
-	F9             = 0x65,
-	F11            = 0x67,
-	F10            = 0x6D,
-	F12            = 0x6F,
-	Forward_Delete = 0x75,
-	F4             = 0x76,
-	F2             = 0x78,
-	F1             = 0x7A,
-	Left           = 0x7B,
-	Right          = 0x7C,
-	Down           = 0x7D,
-	Up             = 0x7E,
+	A               = 0x00,
+	S               = 0x01,
+	D               = 0x02,
+	F               = 0x03,
+	H               = 0x04,
+	G               = 0x05,
+	Z               = 0x06,
+	X               = 0x07,
+	C               = 0x08,
+	V               = 0x09,
+	B               = 0x0B,
+	Q               = 0x0C,
+	W               = 0x0D,
+	E               = 0x0E,
+	R               = 0x0F,
+	Y               = 0x10,
+	T               = 0x11,
+	Num_1           = 0x12,
+	Num_2           = 0x13,
+	Num_3           = 0x14,
+	Num_4           = 0x15,
+	Num_6           = 0x16,
+	Num_5           = 0x17,
+	Equal           = 0x18,
+	Num_9           = 0x19,
+	Num_7           = 0x1A,
+	Minus           = 0x1B,
+	Num_8           = 0x1C,
+	Num_0           = 0x1D,
+	Right_Bracket   = 0x1E,
+	O               = 0x1F,
+	U               = 0x20,
+	Left_Bracket    = 0x21,
+	I               = 0x22,
+	P               = 0x23,
+	Return          = 0x24,
+	L               = 0x25,
+	J               = 0x26,
+	Quote           = 0x27,
+	K               = 0x28,
+	Semicolon       = 0x29,
+	Backslash       = 0x2A,
+	Comma           = 0x2B,
+	Slash           = 0x2C,
+	N               = 0x2D,
+	M               = 0x2E,
+	Period          = 0x2F,
+	Tab             = 0x30,
+	Space           = 0x31,
+	Grave           = 0x32,
+	Delete          = 0x33,
+	Escape          = 0x35,
+	Right_Command   = 0x36,
+	Command         = 0x37,
+	Shift           = 0x38,
+	Caps_Lock       = 0x39,
+	Option          = 0x3A,
+	Control         = 0x3B,
+	Right_Shift     = 0x3C,
+	Right_Option    = 0x3D,
+	Right_Control   = 0x3E,
+	Function        = 0x3F,
+	Keypad_Decimal  = 0x41,
+	Keypad_Multiply = 0x43,
+	Keypad_Plus     = 0x45,
+	Keypad_Clear    = 0x47,
+	Keypad_Divide   = 0x4B,
+	Keypad_Enter    = 0x4C,
+	Keypad_Minus    = 0x4E,
+	Keypad_Equals   = 0x51,
+	Keypad_0        = 0x52,
+	Keypad_1        = 0x53,
+	Keypad_2        = 0x54,
+	Keypad_3        = 0x55,
+	Keypad_4        = 0x56,
+	Keypad_5        = 0x57,
+	Keypad_6        = 0x58,
+	Keypad_7        = 0x59,
+	Keypad_8        = 0x5B,
+	Keypad_9        = 0x5C,
+	F5              = 0x60,
+	F6              = 0x61,
+	F7              = 0x62,
+	F3              = 0x63,
+	F8              = 0x64,
+	F9              = 0x65,
+	F11             = 0x67,
+	F10             = 0x6D,
+	F12             = 0x6F,
+	Home            = 0x73,
+	Page_Up         = 0x74,
+	Forward_Delete  = 0x75,
+	F4              = 0x76,
+	End             = 0x77,
+	F2              = 0x78,
+	Page_Down       = 0x79,
+	F1              = 0x7A,
+	Left            = 0x7B,
+	Right           = 0x7C,
+	Down            = 0x7D,
+	Up              = 0x7E,
 }
 
 Key_Modifiers :: NS.EventModifierFlags
@@ -122,21 +161,51 @@ Input_Callbacks :: struct {
 	user_data:        rawptr,
 }
 
-// Optional lightweight state tracker for polling held keys and mouse position during on_update.
+INPUT_CHAR_QUEUE_CAP :: 64
+
+// Tracks held keys/mouse buttons, per-frame edge transitions, scroll deltas, and typed text.
+// Call input_end_frame at the end of each update step, and input_reset on window focus loss.
 Input_State :: struct {
-	keys_down:      [256]bool,
-	mouse_position: Vec2,
-	mouse_buttons:  bit_set[Mouse_Button],
+	keys_down:              [256]bool,
+	keys_pressed:           [256]bool,
+	keys_released:          [256]bool,
+	any_key_pressed:        bool,
+	mouse_position:         Vec2,
+	mouse_buttons:          bit_set[Mouse_Button],
+	mouse_buttons_pressed:  bit_set[Mouse_Button],
+	mouse_buttons_released: bit_set[Mouse_Button],
+	scroll_delta:           Vec2,
+	char_queue:             [INPUT_CHAR_QUEUE_CAP]rune,
+	char_head:              int,
+	char_count:             int,
 }
 
 input_state_record_key_down :: proc(st: ^Input_State, ev: Key_Event) {
-	if st != nil && int(ev.key_code) < len(st.keys_down) {
+	if st == nil {
+		return
+	}
+	if int(ev.key_code) < len(st.keys_down) {
+		if !ev.is_repeat && !st.keys_down[ev.key_code] {
+			st.keys_pressed[ev.key_code] = true
+			st.any_key_pressed = true
+		}
 		st.keys_down[ev.key_code] = true
+	}
+	// Skip shortcut chords (Cmd/Ctrl) and non-printable / Apple function-key PUA runes.
+	if !(.Command in ev.modifiers || .Control in ev.modifiers) {
+		for r in ev.characters {
+			if is_printable_text_rune(r) {
+				input_push_char(st, r)
+			}
+		}
 	}
 }
 
 input_state_record_key_up :: proc(st: ^Input_State, ev: Key_Event) {
 	if st != nil && int(ev.key_code) < len(st.keys_down) {
+		if st.keys_down[ev.key_code] {
+			st.keys_released[ev.key_code] = true
+		}
 		st.keys_down[ev.key_code] = false
 	}
 }
@@ -144,6 +213,9 @@ input_state_record_key_up :: proc(st: ^Input_State, ev: Key_Event) {
 input_state_record_mouse_down :: proc(st: ^Input_State, ev: Mouse_Event) {
 	if st != nil {
 		st.mouse_position = ev.position
+		if !(ev.button in st.mouse_buttons) {
+			st.mouse_buttons_pressed += {ev.button}
+		}
 		st.mouse_buttons += {ev.button}
 	}
 }
@@ -151,6 +223,9 @@ input_state_record_mouse_down :: proc(st: ^Input_State, ev: Mouse_Event) {
 input_state_record_mouse_up :: proc(st: ^Input_State, ev: Mouse_Event) {
 	if st != nil {
 		st.mouse_position = ev.position
+		if ev.button in st.mouse_buttons {
+			st.mouse_buttons_released += {ev.button}
+		}
 		st.mouse_buttons -= {ev.button}
 	}
 }
@@ -159,6 +234,38 @@ input_state_record_mouse_move :: proc(st: ^Input_State, ev: Mouse_Event) {
 	if st != nil {
 		st.mouse_position = ev.position
 	}
+}
+
+input_state_record_scroll :: proc(st: ^Input_State, ev: Scroll_Event) {
+	if st != nil {
+		st.mouse_position = ev.position
+		st.scroll_delta += ev.delta
+	}
+}
+
+// Clears per-frame edge transitions, scroll deltas, and unconsumed text characters.
+input_end_frame :: proc(st: ^Input_State) {
+	if st == nil {
+		return
+	}
+	st.keys_pressed = {}
+	st.keys_released = {}
+	st.any_key_pressed = false
+	st.mouse_buttons_pressed = {}
+	st.mouse_buttons_released = {}
+	st.scroll_delta = {}
+	st.char_head = 0
+	st.char_count = 0
+}
+
+// Clears all held keys, mouse buttons, edges, and queued text (call on window focus loss).
+input_reset :: proc(st: ^Input_State) {
+	if st == nil {
+		return
+	}
+	pos := st.mouse_position
+	st^ = {}
+	st.mouse_position = pos
 }
 
 input_is_key_down :: proc(st: ^Input_State, key: Key_Code) -> bool {
@@ -172,11 +279,96 @@ input_is_key_down :: proc(st: ^Input_State, key: Key_Code) -> bool {
 	return st.keys_down[idx]
 }
 
+input_is_key_pressed :: proc(st: ^Input_State, key: Key_Code) -> bool {
+	if st == nil {
+		return false
+	}
+	idx := int(u16(key))
+	if idx >= len(st.keys_pressed) {
+		return false
+	}
+	return st.keys_pressed[idx]
+}
+
+input_is_key_released :: proc(st: ^Input_State, key: Key_Code) -> bool {
+	if st == nil {
+		return false
+	}
+	idx := int(u16(key))
+	if idx >= len(st.keys_released) {
+		return false
+	}
+	return st.keys_released[idx]
+}
+
+input_any_key_pressed :: proc(st: ^Input_State) -> bool {
+	if st == nil {
+		return false
+	}
+	return st.any_key_pressed
+}
+
 input_is_mouse_down :: proc(st: ^Input_State, button: Mouse_Button) -> bool {
 	if st == nil {
 		return false
 	}
 	return button in st.mouse_buttons
+}
+
+input_is_mouse_pressed :: proc(st: ^Input_State, button: Mouse_Button) -> bool {
+	if st == nil {
+		return false
+	}
+	return button in st.mouse_buttons_pressed
+}
+
+input_is_mouse_released :: proc(st: ^Input_State, button: Mouse_Button) -> bool {
+	if st == nil {
+		return false
+	}
+	return button in st.mouse_buttons_released
+}
+
+input_pop_char :: proc(st: ^Input_State) -> (r: rune, ok: bool) {
+	if st == nil || st.char_count <= 0 {
+		return 0, false
+	}
+	r = st.char_queue[st.char_head]
+	st.char_head = (st.char_head + 1) % INPUT_CHAR_QUEUE_CAP
+	st.char_count -= 1
+	return r, true
+}
+
+input_clear_chars :: proc(st: ^Input_State) {
+	if st == nil {
+		return
+	}
+	st.char_head = 0
+	st.char_count = 0
+}
+
+@(private = "file")
+is_printable_text_rune :: proc(r: rune) -> bool {
+	if r < 0x20 || r == 0x7F {
+		return false
+	}
+	// macOS AppKit encodes arrow/function/navigation keys in Unicode PUA 0xF700..0xF8FF.
+	if r >= 0xF700 && r <= 0xF8FF {
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+input_push_char :: proc(st: ^Input_State, r: rune) {
+	if st.char_count >= INPUT_CHAR_QUEUE_CAP {
+		// Drop the oldest rune when full so recent typing is preserved.
+		st.char_head = (st.char_head + 1) % INPUT_CHAR_QUEUE_CAP
+		st.char_count -= 1
+	}
+	tail := (st.char_head + st.char_count) % INPUT_CHAR_QUEUE_CAP
+	st.char_queue[tail] = r
+	st.char_count += 1
 }
 
 // Attaches Odin keyboard, mouse, and scroll callbacks to a scene created with scene_create.
