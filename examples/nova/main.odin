@@ -62,6 +62,8 @@ Nova_App :: struct {
 	mouse_canvas: skadi.Vec2,
 	has_mouse:    bool,
 	show_debug:   bool,
+	pending_dash: bool,
+	pending_nova: bool,
 	accum:        f64,
 	last_time:    f64,
 	has_time:     bool,
@@ -139,6 +141,8 @@ on_focus_changed :: proc(app: ^skadi.App, focused: bool) {
 	audio_set_focused(&nova.audio, focused)
 	if !focused {
 		skadi.input_reset(&nova.input)
+		nova.pending_dash = false
+		nova.pending_nova = false
 		if nova.game.mode == .Playing {
 			nova.game.mode = .Paused
 		}
@@ -614,11 +618,25 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	n.accum += dt
 
 	ctrl := gather_control_input(n)
+	if n.game.mode == .Playing {
+		n.pending_dash ||= ctrl.dash_pressed
+		n.pending_nova ||= ctrl.nova_pressed
+	} else {
+		n.pending_dash = false
+		n.pending_nova = false
+	}
+
 	steps := 0
 	for n.accum >= FIXED_DT && steps < 6 {
-		game_step(&n.game, FIXED_DT, ctrl)
-		ctrl.dash_pressed = false
-		ctrl.nova_pressed = false
+		step_ctrl := ctrl
+		step_ctrl.dash_pressed = n.pending_dash
+		step_ctrl.nova_pressed = n.pending_nova
+		can_consume := n.game.mode == .Playing && n.game.hit_stop <= 0
+		game_step(&n.game, FIXED_DT, step_ctrl)
+		if can_consume {
+			n.pending_dash = false
+			n.pending_nova = false
+		}
 		n.accum -= FIXED_DT
 		steps += 1
 	}
