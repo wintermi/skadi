@@ -84,8 +84,11 @@ void main() {
 		vec2 n_xy = tn.x * orient.xy + tn.y * orient.zw;
 		vec3 n = normalize(vec3(n_xy, max(tn.z, 0.05)));
 
-		vec3 key_d = normalize(u_key_dir);
-		vec3 light = u_ambient + u_key_color * max(dot(n, key_d), 0.0);
+		vec3 light = u_ambient;
+		float key_len = length(u_key_dir);
+		if (key_len > 0.0001) {
+			light += u_key_color * max(dot(n, u_key_dir / key_len), 0.0);
+		}
 
 		// SpriteKit's Metal backend maps gl_FragCoord to top-left Y-down [[position]];
 		// flip Y into bottom-left Y-up space to match SpriteKit scene coordinates.

@@ -2734,8 +2734,10 @@ test_lighting_2d_headless_gpu_render_and_light_position :: proc(t: ^testing.T) {
 	scene_set_background_color(sc, COLOR_BLACK)
 
 	// Pure dark ambient + no key light, single red point light at (16, 48) (upper-left in Y-up).
+	// Also set key_dir = {0, 0, 0} to verify zero directional vector does not produce NaN.
 	cfg := LIGHTING_2D_DEFAULT_CONFIG
 	cfg.ambient = {0, 0, 0}
+	cfg.key_dir = {0, 0, 0}
 	cfg.key_color = {0, 0, 0}
 	cfg.light_height = 8.0
 	cfg.max_radius = 128.0
