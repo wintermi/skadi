@@ -235,7 +235,17 @@ window_set_borderless :: proc(w: ^NS.Window, borderless: bool) {
 	mask := w->styleMask()
 	updated := window_style_mask_apply_borderless(mask, borderless)
 	if updated != mask {
+		// Mutating NSWindow.styleMask resets firstResponder back to the window; preserve it so
+		// keyboard events continue flowing to the scene view without requiring a mouse click.
+		prev := w->firstResponder()
 		w->setStyleMask(updated)
+		target := prev
+		if target == nil || target == (^NS.Responder)(w) {
+			target = (^NS.Responder)(w->contentView())
+		}
+		if target != nil {
+			w->makeFirstResponder(target)
+		}
 	}
 }
 
