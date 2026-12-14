@@ -486,6 +486,38 @@ mouse_button_from_number :: proc(number: int) -> Mouse_Button {
 }
 
 @(private = "file")
+event_location_in_scene :: proc(scene: ^SK.Scene, event: ^NS.Event) -> Vec2 {
+	if scene == nil || event == nil {
+		return {}
+	}
+	if scene->view() != nil {
+		return cg_point_to_vec2(SK.Event_locationInNode(event, scene))
+	}
+	// Under SKRenderer / MTKView, scene.view is nil; map window coordinates into scene space.
+	win := event->window()
+	if win == nil {
+		return cg_point_to_vec2(event->locationInWindow())
+	}
+	cv := win->contentView()
+	if cv == nil {
+		return cg_point_to_vec2(event->locationInWindow())
+	}
+	local := cv->convertPoint_fromView(event->locationInWindow(), nil)
+	bounds := cv->bounds().size
+	sc_size := scene->size()
+	if bounds.width <= 0 || bounds.height <= 0 || sc_size.width <= 0 || sc_size.height <= 0 {
+		return cg_point_to_vec2(local)
+	}
+	nx := f64(local.x) / f64(bounds.width)
+	ny := f64(local.y) / f64(bounds.height)
+	anchor := scene->anchorPoint()
+	return Vec2 {
+		(nx - f64(anchor.x)) * f64(sc_size.width),
+		(ny - f64(anchor.y)) * f64(sc_size.height),
+	}
+}
+
+@(private = "file")
 mouse_event_from_ns :: proc(
 	scene: ^SK.Scene,
 	event: ^NS.Event,
@@ -495,7 +527,7 @@ mouse_event_from_ns :: proc(
 		return Mouse_Event{button = button}
 	}
 	return Mouse_Event {
-		position = cg_point_to_vec2(SK.Event_locationInNode(event, scene)),
+		position = event_location_in_scene(scene, event),
 		button = button,
 		click_count = int(event->clickCount()),
 		modifiers = event->modifierFlags(),
@@ -508,7 +540,7 @@ scroll_event_from_ns :: proc(scene: ^SK.Scene, event: ^NS.Event) -> Scroll_Event
 		return {}
 	}
 	return Scroll_Event {
-		position = cg_point_to_vec2(SK.Event_locationInNode(event, scene)),
+		position = event_location_in_scene(scene, event),
 		delta = Vec2{f64(event->scrollingDeltaX()), f64(event->scrollingDeltaY())},
 		has_precise_deltas = event->hasPreciseScrollingDeltas(),
 		modifiers = event->modifierFlags(),

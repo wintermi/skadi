@@ -19,6 +19,7 @@ import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
 import AT "vendor:darwin/AudioToolbox"
 import GC "vendor:darwin/GameController"
+import MTL "vendor:darwin/Metal"
 
 @(test)
 test_color_conversions_handle_grayscale_and_nil :: proc(t: ^testing.T) {
@@ -2383,4 +2384,214 @@ test_bitmap_font_measure_fit_sheet_switching_and_diffing :: proc(t: ^testing.T) 
 	bitmap_text_set(bt, "AB", 20.0, COLOR_YELLOW, .Right, 0.0, 2.0)
 	testing.expect_value(t, node_position(bt.pool.slots[0].sprite), Vec2{-32, 0})
 	testing.expect_value(t, node_position(bt.pool.slots[1].sprite), Vec2{-16, 0})
+}
+
+@(test)
+test_effect_ci_filter_attach_and_clear :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	_, bad_empty := ci_filter_create("")
+	testing.expect(t, !bad_empty)
+	_, bad_name := ci_filter_create("NotARealCoreImageFilter_XYZ")
+	testing.expect(t, !bad_name)
+
+	blur, ok := ci_filter_create("CIGaussianBlur")
+	testing.expect(t, ok)
+	defer ci_filter_destroy(&blur)
+	ci_filter_set_float(blur, "inputRadius", 8.0)
+
+	eff := effect_create()
+	defer node_destroy(&eff)
+	effect_set_filter(eff, blur)
+	testing.expect(t, effect_raw(eff)->filter() == blur.raw)
+
+	effect_clear_filter(eff)
+	testing.expect(t, effect_raw(eff)->filter() == nil)
+}
+
+@(test)
+test_lighting_2d_texel_packing_precision_and_upload :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Verify 16-bit normalized position + HDR color + radius packing round-trips accurately.
+	vp := Size{1920, 1080}
+	max_r := f32(1024)
+	test_lights := [2]Light_2D {
+		{position = {960.25, 540.75}, radius = 320, color = {2.0, 1.0, 0.5}},
+		{position = {-120.0, 1200.0}, radius = 800, color = {4.0, 0.0, 1.5}},
+	}
+	buf: [MAX_LIGHTS_2D * 2 * 4]u8
+	lighting_2d_pack_texels(test_lights[:], vp, max_r, buf[:])
+
+	for lt, i in test_lights {
+		b0 := i * 4
+		nx := (f64(buf[b0 + 0]) * 256.0 + f64(buf[b0 + 1])) / 65535.0
+		ny := (f64(buf[b0 + 2]) * 256.0 + f64(buf[b0 + 3])) / 65535.0
+		dec_x := (nx * 2.0 - 0.5) * vp.width
+		dec_y := (ny * 2.0 - 0.5) * vp.height
+		testing.expect(t, math.abs(dec_x - lt.position.x) < 0.1)
+		testing.expect(t, math.abs(dec_y - lt.position.y) < 0.1)
+
+		b1 := MAX_LIGHTS_2D * 4 + i * 4
+		dec_r := f32(buf[b1 + 0]) / 255.0 * LIGHTING_2D_MAX_HDR_COLOR
+		dec_rad := f32(buf[b1 + 3]) / 255.0 * max_r
+		testing.expect(t, math.abs(dec_r - lt.color[0]) < 0.03)
+		testing.expect(t, math.abs(dec_rad - lt.radius) < 5.0)
+	}
+
+	// Capacity enforcement (64 max), invalid light rejection, and live shader upload.
+	l, lok := lighting_2d_create()
+	testing.expect(t, lok)
+	defer lighting_2d_destroy(&l)
+
+	testing.expect(
+		t,
+		!lighting_2d_add(l, Light_2D{position = {10, 10}, radius = 0, color = {1, 1, 1}}),
+	)
+	for i in 0 ..< MAX_LIGHTS_2D {
+		testing.expect(
+			t,
+			lighting_2d_add(
+				l,
+				Light_2D{position = {f64(i * 10), 100}, radius = 200, color = {1, 0.5, 0.25}},
+			),
+		)
+	}
+	testing.expect(
+		t,
+		!lighting_2d_add(l, Light_2D{position = {0, 0}, radius = 100, color = {1, 1, 1}}),
+	)
+	testing.expect(t, lighting_2d_upload(l, vp))
+
+	sp := sprite_create_color(COLOR_WHITE, {32, 32})
+	defer node_destroy(&sp)
+	sprite_set_shader(sp, lighting_2d_shader(l))
+	lighting_2d_set_sprite_orientation(sp, 0.5, true, false)
+
+	lighting_2d_destroy(&l)
+	testing.expect(t, l == nil)
+}
+
+@(test)
+test_post_pipeline_headless_gpu_bloom_custom_pass_and_overlay :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	pp, pp_ok := post_pipeline_create(device, .RGBA8Unorm)
+	testing.expect(t, pp_ok)
+	defer post_pipeline_destroy(&pp)
+
+	testing.expect(t, !post_pipeline_resize(pp, 0, 64))
+	testing.expect(t, post_pipeline_resize(pp, 64, 64))
+	testing.expect(t, post_pipeline_resize(pp, 64, 64)) // Idempotent resize.
+
+	// Custom user Metal pass: scales RGB by uniform float4.x.
+	custom_msl :: `
+struct ScaleUniform { float4 factor; };
+fragment float4 scale_fs(
+	PostVertexOut in [[stage_in]],
+	texture2d<float> src [[texture(0)]],
+	sampler samp [[sampler(0)]],
+	constant ScaleUniform& u [[buffer(0)]]
+) {
+	float4 c = src.sample(samp, in.uv);
+	return float4(c.rgb * u.factor.x, c.a);
+}
+`
+	custom_pass, cp_ok := post_pass_create(pp, custom_msl, "scale_fs")
+	testing.expect(t, cp_ok)
+	defer post_pass_destroy(&custom_pass)
+
+	factor := [4]f32{1.2, 1, 1, 1}
+	testing.expect(
+		t,
+		post_pipeline_add_custom_pass(pp, custom_pass, ([^]u8)(&factor)[:size_of(factor)]),
+	)
+	testing.expect(
+		t,
+		post_pipeline_add_shockwave(
+			pp,
+			Post_Shockwave{uv = {0.5, 0.5}, radius_px = 12, strength_px = 2},
+		),
+	)
+
+	bloom_cfg := POST_BLOOM_DEFAULT
+	bloom_cfg.levels = 4
+	bloom_cfg.intensity = 1.5
+	post_pipeline_set_bloom(pp, bloom_cfg)
+
+	ov, ov_ok := overlay_create(device, .RGBA16Float, 2048)
+	testing.expect(t, ov_ok)
+	defer overlay_destroy(&ov)
+
+	// Shared RGBA8Unorm output target so we can read pixels back on CPU.
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.RGBA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	out_att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	out_att->setTexture(out_tex)
+	out_att->setLoadAction(.Clear)
+	out_att->setStoreAction(.Store)
+
+	// Render a SpriteKit scene + HDR additive Overlay circle into Post_Pipeline -> out_tex.
+	ren, ren_ok := renderer_create(device)
+	testing.expect(t, ren_ok)
+	defer renderer_destroy(&ren)
+
+	sc := scene_create({64, 64})
+	defer scene_destroy(&sc)
+	scene_set_background_color(sc, COLOR_BLACK)
+	renderer_set_scene(ren, sc)
+	renderer_update(ren, 0.0)
+
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+
+	scene_pass := post_pipeline_scene_render_pass(pp, COLOR_BLACK)
+	renderer_render(ren, Rect{0, 0, 64, 64}, cmd, scene_pass)
+
+	// Draw a bright HDR circle at center (32, 32) radius 6 + additive ring + ribbon.
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Add)
+	overlay_circle(ov, {32, 32}, 6.0, color_rgba(2.5, 2.0, 1.5, 1.0), 16)
+	overlay_ring(ov, {32, 32}, 7.0, 8.5, color_rgba(1.5, 1.0, 0.5, 0.8), 16)
+	ribbon_pts := [3]Vec2{{26, 32}, {32, 32}, {38, 32}}
+	overlay_ribbon(ov, ribbon_pts[:], 2.0, color_rgba(1.0, 1.0, 1.0, 0.5))
+	testing.expect(t, overlay_vertex_count(ov) > 0)
+	testing.expect(t, overlay_encode(ov, cmd, post_pipeline_scene_texture(pp)))
+
+	testing.expect(t, post_pipeline_execute(pp, cmd, out_pass))
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	pixels: [64 * 64 * 4]u8
+	out_tex->getBytes(&pixels[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+
+	// Center pixel (32, 32) must be bright white/warm.
+	center_idx := (32 * 64 + 32) * 4
+	testing.expect(t, pixels[center_idx] > 200)
+
+	// Pixel at (18, 32) is 14px away from center (outside radius 8.5), so any brightness proves
+	// the multi-level Kawase bloom pyramid spread glow outward.
+	halo_idx := (32 * 64 + 18) * 4
+	testing.expect(t, pixels[halo_idx] > 0)
 }

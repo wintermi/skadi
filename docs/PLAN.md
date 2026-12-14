@@ -84,7 +84,8 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - Custom `Bitmap_Font` and diffing `Bitmap_Text` (`src/skadi/bitmap_font.odin`) with top-down grid construction, cached sub-textures, ASCII fast path + UTF-8 map + fallback glyph, multi-line measurement/fitting, alignment, and DPI-aware large-sheet switching.
   - Behavioural tests in `src/skadi/skadi_test.odin`.
 
-- [ ] **Milestone 10 — Metal Post-Processing Pipeline & Advanced 2D Lighting**
-  - Optional `.Metal_Pipeline` backend in `App_Config` (`MTKView` + `SKRenderer`) rendering into an offscreen `RGBA16Float` HDR target.
-  - Composable `Post_Pipeline` with built-in dual-filter Kawase bloom, shockwave distortion, color grading/tone mapping, custom user Metal passes, plus `SKEffectNode.filter` (`CIFilter`) bindings.
-  - Scalable 2D normal-mapped lighting (`Lighting_2D` via data texture + `SKShader`) supporting 64+ point lights and directional key light, plus a batched Metal 2D primitive overlay.
+- [x] **Milestone 10 — Metal Post-Processing Pipeline & Advanced 2D Lighting**
+  - Optional `.Metal_Pipeline` backend in `App_Config` (`src/skadi/metal_host.odin`, `src/skadi/app.odin`) hosting `MTKView` + `SKRenderer` with `NSResponder` input forwarding and offscreen `RGBA16Float` HDR rendering.
+  - Composable `Post_Pipeline` (`src/skadi/post.odin`) with built-in multi-level dual-filter Kawase bloom, up to 8 screen-space shockwaves, soft-knee HDR rolloff, lift/gamma/gain color grading + vignette, and custom user MSL passes (`post_pass_create`), plus `SKEffectNode.filter` (`CIFilter`) bindings (`src/spritekit/SKEffectNode.odin`, `src/skadi/effect.odin`).
+  - Scalable 2D normal-mapped lighting (`Lighting_2D` in `src/skadi/lighting_2d.odin`) supporting 64 HDR point lights via a 16-bit packed `64x2` `Mutable_Texture` data table + `SKShader` and per-sprite orientation attributes, plus a batched Metal 2D primitive `Overlay` (`src/skadi/overlay.odin`).
+  - Headless Metal GPU & lighting behavioural tests in `src/skadi/skadi_test.odin` and interactive demo in `examples/postprocess/`.

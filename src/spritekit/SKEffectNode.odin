@@ -16,6 +16,12 @@ EffectNode :: struct {
 
 @(default_calling_convention = "c")
 foreign lib {
+	@(objc_type = EffectNode, objc_selector = "filter", objc_name = "filter")
+	EffectNode_filter :: proc(self: ^EffectNode) -> ^NS.CIFilter ---
+
+	@(objc_type = EffectNode, objc_selector = "setFilter:", objc_name = "setFilter")
+	EffectNode_setFilter :: proc(self: ^EffectNode, filter: ^NS.CIFilter) ---
+
 	@(objc_type = EffectNode, objc_selector = "shouldCenterFilter", objc_name = "shouldCenterFilter")
 	EffectNode_shouldCenterFilter :: proc(self: ^EffectNode) -> bool ---
 

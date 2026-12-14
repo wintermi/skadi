@@ -8,6 +8,7 @@ package skadi
 
 import "base:intrinsics"
 import NS "vendor:darwin/AppKit"
+import MTL "vendor:darwin/Metal"
 
 App_Config :: struct {
 	title:                 string,
@@ -20,6 +21,7 @@ App_Config :: struct {
 	fullscreen_behavior:   Fullscreen_Behavior,
 	hide_cursor:           bool,
 	confine_cursor:        bool,
+	render_backend:        Render_Backend,
 	shows_fps:             bool,
 	shows_node_count:      bool,
 	shows_draw_count:      bool,
@@ -33,18 +35,24 @@ App_Config :: struct {
 	on_resize:             proc(app: ^App, logical_size: Size, drawable_size: Size),
 	on_fullscreen_changed: proc(app: ^App, fullscreen: bool),
 	on_should_close:       proc(app: ^App) -> bool,
+	on_render_overlay:     proc(app: ^App, overlay: ^Overlay),
 	user_data:             rawptr,
 }
 
 App :: struct {
 	window:    ^NS.Window,
 	view:      View,
+	metal:     ^Metal_Host,
 	user_data: rawptr,
 	cursor:    Cursor_State,
 }
 
 app_present_scene :: proc(app: ^App, s: Scene) {
 	if app == nil {
+		return
+	}
+	if app.metal != nil {
+		metal_host_present_scene(app.metal, s)
 		return
 	}
 	view_present_scene(app.view, s)
@@ -54,7 +62,32 @@ app_present_scene_transition :: proc(app: ^App, s: Scene, t: Transition) {
 	if app == nil {
 		return
 	}
+	if app.metal != nil {
+		metal_host_present_scene(app.metal, s)
+		return
+	}
 	view_present_scene_transition(app.view, s, t)
+}
+
+app_post_pipeline :: proc(app: ^App) -> ^Post_Pipeline {
+	if app == nil || app.metal == nil {
+		return nil
+	}
+	return app.metal.post
+}
+
+app_overlay :: proc(app: ^App) -> ^Overlay {
+	if app == nil || app.metal == nil {
+		return nil
+	}
+	return app.metal.overlay
+}
+
+app_metal_device :: proc(app: ^App) -> ^MTL.Device {
+	if app == nil || app.metal == nil {
+		return nil
+	}
+	return app.metal.device
 }
 
 app_quit :: proc(app: ^App) {
@@ -198,31 +231,54 @@ run :: proc(config: App_Config) {
 	}
 	window_set_fullscreen_behavior(window, config.fullscreen_behavior)
 
-	view := view_create(Rect{0, 0, size.width, size.height})
+	view: View
+	metal: ^Metal_Host
 	defer view_destroy(&view)
+	defer metal_host_destroy(&metal)
 
-	view_set_shows_fps(view, config.shows_fps)
-	view_set_shows_node_count(view, config.shows_node_count)
-	view_set_shows_draw_count(view, config.shows_draw_count)
-	view_set_shows_physics(view, config.shows_physics)
-	view_set_shows_fields(view, config.shows_fields)
-	view_set_ignores_sibling_order(view, config.ignores_sibling_order)
-	if config.preferred_fps > 0 {
-		view_set_preferred_fps(view, config.preferred_fps)
+	if config.render_backend == .Metal_Pipeline {
+		ok: bool
+		metal, ok = metal_host_create(
+			Rect{0, 0, size.width, size.height},
+			config.preferred_fps,
+			config.ignores_sibling_order,
+			config.shows_physics,
+		)
+		if ok {
+			metal.on_render_overlay = config.on_render_overlay
+			window->setContentView((^NS.View)(metal.mtk_view))
+		}
 	}
 
-	window->setContentView(view.raw)
+	if metal == nil {
+		view = view_create(Rect{0, 0, size.width, size.height})
+		view_set_shows_fps(view, config.shows_fps)
+		view_set_shows_node_count(view, config.shows_node_count)
+		view_set_shows_draw_count(view, config.shows_draw_count)
+		view_set_shows_physics(view, config.shows_physics)
+		view_set_shows_fields(view, config.shows_fields)
+		view_set_ignores_sibling_order(view, config.ignores_sibling_order)
+		if config.preferred_fps > 0 {
+			view_set_preferred_fps(view, config.preferred_fps)
+		}
+		window->setContentView(view.raw)
+	}
+
 	window->setAcceptsMouseMovedEvents(true)
 	window->center()
 
 	app_state := App {
 		window = window,
 		view = view,
+		metal = metal,
 		user_data = config.user_data,
 		cursor = Cursor_State {
 			hidden_wanted = config.hide_cursor,
 			confined_wanted = config.confine_cursor,
 		},
+	}
+	if metal != nil {
+		metal.app = &app_state
 	}
 	defer cursor_state_restore(&app_state.cursor)
 
@@ -256,7 +312,13 @@ run :: proc(config: App_Config) {
 					active_config.on_ready(active_app)
 				}
 				active_app.window->makeKeyAndOrderFront(nil)
-				active_app.window->makeFirstResponder(active_app.view.raw)
+				if active_app.metal != nil {
+					active_app.window->makeFirstResponder(
+						(^NS.Responder)(active_app.metal.mtk_view),
+					)
+				} else {
+					active_app.window->makeFirstResponder(active_app.view.raw)
+				}
 				NS.Application.sharedApplication()->activateIgnoringOtherApps(true)
 				cursor_state_set_focused(&active_app.cursor, window_is_focused(active_app.window))
 				if active_config.fullscreen {

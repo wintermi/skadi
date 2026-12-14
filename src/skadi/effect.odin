@@ -6,9 +6,56 @@
 
 package skadi
 
+import "base:intrinsics"
+import cffi "core:c"
 import NS "vendor:darwin/AppKit"
 
 import SK "../spritekit"
+
+Core_Image_Filter :: struct {
+	raw: ^NS.CIFilter,
+}
+
+// Creates an owned Core Image filter by name (e.g. "CIGaussianBlur", "CIBloom").
+ci_filter_create :: proc(name: string) -> (f: Core_Image_Filter, ok: bool) {
+	if len(name) == 0 {
+		return {}, false
+	}
+	scoped_autoreleasepool()
+	cls := intrinsics.objc_find_class("CIFilter")
+	if cls == nil {
+		return {}, false
+	}
+	ns_name := ns_string_from_odin(name)
+	defer ns_name->release()
+
+	raw := intrinsics.objc_send(^NS.CIFilter, (^NS.Object)(cls), "filterWithName:", ns_name)
+	if raw == nil {
+		return {}, false
+	}
+	raw->retain()
+	return Core_Image_Filter{raw = raw}, true
+}
+
+ci_filter_destroy :: proc(f: ^Core_Image_Filter) {
+	if f == nil || f.raw == nil {
+		return
+	}
+	f.raw->release()
+	f.raw = nil
+}
+
+// Sets a numeric input parameter on a Core Image filter (e.g. "inputRadius", "inputIntensity").
+ci_filter_set_float :: proc(f: Core_Image_Filter, key: string, value: f64) {
+	if f.raw == nil || len(key) == 0 || !is_finite(value) {
+		return
+	}
+	scoped_autoreleasepool()
+	ns_key := ns_string_from_odin(key)
+	defer ns_key->release()
+	num := NS.Number.numberWithDouble(cffi.double(value))
+	intrinsics.objc_send(nil, f.raw, "setValue:forKey:", (^NS.Object)(num), ns_key)
+}
 
 Effect :: struct {
 	using node: Node,
@@ -96,4 +143,18 @@ effect_set_subdivision_levels :: proc(e: Effect, levels: int) {
 		return
 	}
 	effect_raw(e)->setSubdivisionLevels(NS.Integer(levels))
+}
+
+effect_set_filter :: proc(e: Effect, f: Core_Image_Filter) {
+	if e.raw == nil {
+		return
+	}
+	effect_raw(e)->setFilter(f.raw)
+}
+
+effect_clear_filter :: proc(e: Effect) {
+	if e.raw == nil {
+		return
+	}
+	effect_raw(e)->setFilter(nil)
 }
