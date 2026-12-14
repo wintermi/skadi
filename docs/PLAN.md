@@ -59,3 +59,28 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - Bindings (`src/spritekit/`): `SKTileDefinition`, `SKTileSet`/`SKTileGroup`/`SKTileGroupRule`, `SKTileMapNode`, `SKConstraint`/`SKRange`, `SKReachConstraints`, `SKReferenceNode`, `SKTransformNode`, `SK3DNode`, `SKRenderer` (Metal integration), `simd_quatf`, `Node.constraints`/`reachConstraints`, and IK reach `SKAction`s.
   - Idiomatic `src/skadi/` layer: `Tile_Definition`, `Tile_Rule`, `Tile_Group`, `Tile_Set`, `Tile_Map`, `Range`, `Constraint`, `Reach_Constraints`, `Reference`, `Transform_Node`, `Node_3D`, `Renderer` (Metal), and IK reach actions.
   - Behavioural tests for both `src/spritekit/` and `src/skadi/` (including headless `SKRenderer` simulation + constraint solving), plus interactive demo in `examples/tilemap/`.
+
+- [x] **Milestone 6 — Windowing, Display & App Lifecycle**
+  - Window & display management (`src/skadi/window.odin`): native macOS full-screen Space toggling, borderless mode, title/content/min/max size helpers, Retina backing scale & drawable pixel size queries, and display refresh rate (`NSScreen.maximumFramesPerSecond`).
+  - Window delegate & lifecycle callbacks (`Window_Callbacks`, `window_set_callbacks`, and `App_Config` hooks): focus (`on_focus_changed`), resize / backing-scale changes (`on_resize`), full-screen transitions (`on_fullscreen_changed`), and close interception (`on_should_close`).
+  - Focus-safe, idempotent cursor policy (`Cursor_State`, `app_set_cursor_hidden`, `app_set_cursor_confined`) that automatically restores cursor visibility/confinement on focus loss and shutdown.
+  - Aspect-preserving virtual canvas framing with full-bleed background support (`Canvas_Fit`, `canvas_fit`, `canvas_to_viewport`, `viewport_to_canvas`, `camera_fit_canvas`).
+  - Behavioural tests in `src/skadi/skadi_test.odin` and interactive demo in `examples/window/`.
+
+- [ ] **Milestone 7 — Complete Input: Gamepads, Haptics & Frame-Edge Polling**
+  - `GameController` + `CoreHaptics` gamepad subsystem: hot-plug connect/disconnect notifications, multi-controller slots, normalized extended/micro gamepad state, radial/axial deadzones, controller glyph family & last-used input tracking, and rumble.
+  - Keyboard & text upgrades: full virtual key codes, per-frame edge transitions (`pressed`/`released`/`down`), character ring buffer, and automatic key-state reset on focus loss.
+
+- [ ] **Milestone 8 — Audio Engine, Real-Time PCM Streams & Mixing**
+  - `AVAudioEngine` wrapper with submix buses (`AVAudioMixerNode`) and optional DSP inserts.
+  - Real-time PCM `Audio_Stream` (`AVAudioSourceNode` via `intrinsics.objc_block`) for zero-allocation procedural audio and custom synths/trackers.
+  - Pooled `AVAudioPlayerNode` / `AVAudioPCMBuffer` playback for low-latency polyphonic SFX with dynamic gain, pan, and pitch.
+
+- [ ] **Milestone 9 — Textures, Mutable GPU Data, Pooling & Bitmap Fonts**
+  - In-memory PNG texture decoding (`core:image/png`) with straight-to-premultiplied RGBA8 conversion, `Mutable_Texture` safe write blocks, and `view_render_to_texture`.
+  - Zero-allocation `Sprite_Pool` for transient per-frame visuals and custom `Bitmap_Text` sprite-sheet font rendering.
+
+- [ ] **Milestone 10 — Metal Post-Processing Pipeline & Advanced 2D Lighting**
+  - Optional `.Metal_Pipeline` backend in `App_Config` (`MTKView` + `SKRenderer`) rendering into an offscreen `RGBA16Float` HDR target.
+  - Composable `Post_Pipeline` with built-in dual-filter Kawase bloom, shockwave distortion, color grading/tone mapping, custom user Metal passes, plus `SKEffectNode.filter` (`CIFilter`) bindings.
+  - Scalable 2D normal-mapped lighting (`Lighting_2D` via data texture + `SKShader`) supporting 64+ point lights and directional key light, plus a batched Metal 2D primitive overlay.

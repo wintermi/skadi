@@ -65,6 +65,7 @@ mise run example physics       # run examples/physics
 mise run example input         # run examples/input
 mise run example effects       # run examples/effects
 mise run example tilemap       # run examples/tilemap
+mise run example window        # run examples/window
 ```
 
 ## License

@@ -6,11 +6,13 @@
 
 package skadi
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
+import ObjC "core:sys/darwin/ObjectiveC"
 import "core:testing"
 import "core:thread"
 import AV "vendor:darwin/AVFoundation"
@@ -1342,4 +1344,265 @@ test_handles_to_ns_array_frees_large_filtered_temp_buffer :: proc(t: ^testing.T)
 	arr := handles_to_ns_array(actions[:])
 	testing.expect(t, arr != nil)
 	testing.expect_value(t, int(arr->count()), 10)
+}
+
+@(test)
+test_window_style_masks_fullscreen_behavior_and_nil_guards :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Nil window and nil app guards + safe fallbacks.
+	testing.expect_value(t, window_title(nil), "")
+	testing.expect_value(t, window_logical_size(nil), Size{})
+	testing.expect_value(t, window_backing_scale(nil), 1.0)
+	testing.expect_value(t, window_drawable_size(nil), Size{})
+	testing.expect(t, window_refresh_rate(nil) > 0)
+	testing.expect(t, !window_is_focused(nil))
+	testing.expect(t, !window_is_fullscreen(nil))
+	testing.expect(t, !window_is_borderless(nil))
+	testing.expect_value(t, window_fullscreen_behavior(nil), Fullscreen_Behavior.None)
+	testing.expect_value(t, app_backing_scale(nil), 1.0)
+	testing.expect(t, app_refresh_rate(nil) > 0)
+
+	// SkadiWindow overrides canBecomeKeyWindow/canBecomeMainWindow to return true for borderless windows.
+	cls := host_window_class()
+	testing.expect(t, cls != nil)
+	key_sel := intrinsics.objc_find_selector("canBecomeKeyWindow")
+	main_sel := intrinsics.objc_find_selector("canBecomeMainWindow")
+	key_imp := (proc "c" (_: ObjC.id, _: ObjC.SEL) -> bool)(
+		ObjC.method_getImplementation(ObjC.class_getInstanceMethod(cls, key_sel)),
+	)
+	main_imp := (proc "c" (_: ObjC.id, _: ObjC.SEL) -> bool)(
+		ObjC.method_getImplementation(ObjC.class_getInstanceMethod(cls, main_sel)),
+	)
+	testing.expect(t, key_imp != nil && key_imp(nil, key_sel))
+	testing.expect(t, main_imp != nil && main_imp(nil, main_sel))
+
+	// Borderless toggling preserves .Resizable and refuses to strip chrome in native full-screen.
+	titled := window_style_mask_for_config(
+		resizable = true,
+		borderless = false,
+		fullscreen = false,
+	)
+	testing.expect(t, .Titled in titled && .Resizable in titled)
+
+	borderless := window_style_mask_apply_borderless(titled, true)
+	testing.expect(t, !(.Titled in borderless) && .Resizable in borderless)
+
+	restored := window_style_mask_apply_borderless(borderless, false)
+	testing.expect(t, .Titled in restored && .Closable in restored && .Resizable in restored)
+
+	in_fs := titled + {.FullScreen}
+	testing.expect_value(t, window_style_mask_apply_borderless(in_fs, true), in_fs)
+
+	// Fullscreen config forces .Resizable + .Titled even when resizable=false or borderless=true.
+	fs_cfg := window_style_mask_for_config(resizable = false, borderless = true, fullscreen = true)
+	testing.expect(t, .Resizable in fs_cfg && .Titled in fs_cfg)
+
+	// Fullscreen collection behavior flags are mutually exclusive while preserving unrelated flags.
+	base := NS.WindowCollectionBehavior{.Managed}
+	prim := window_collection_behavior_apply(base, .Primary)
+	testing.expect_value(t, window_collection_behavior_kind(prim), Fullscreen_Behavior.Primary)
+	testing.expect(t, .Managed in prim && !(.FullScreenAuxiliary in prim))
+
+	aux := window_collection_behavior_apply(prim, .Auxiliary)
+	testing.expect_value(t, window_collection_behavior_kind(aux), Fullscreen_Behavior.Auxiliary)
+	testing.expect(t, .Managed in aux && !(.FullScreenPrimary in aux))
+
+	none := window_collection_behavior_apply(aux, .None)
+	testing.expect_value(t, window_collection_behavior_kind(none), Fullscreen_Behavior.None)
+	testing.expect(t, .Managed in none && .FullScreenNone in none)
+}
+
+@(test)
+test_window_delegate_callbacks_dispatch_and_should_close :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	State :: struct {
+		focus_events:      int,
+		last_focused:      bool,
+		resize_events:     int,
+		fullscreen_events: int,
+		last_fullscreen:   bool,
+		allow_close:       bool,
+		close_checks:      int,
+		formatted:         string,
+	}
+	st: State
+
+	del := window_delegate_create(
+		nil,
+		Window_Callbacks {
+			on_focus_changed = proc(w: ^NS.Window, focused: bool, user_data: rawptr) {
+				_ = w
+				s := (^State)(user_data)
+				s.focus_events += 1
+				s.last_focused = focused
+			},
+			on_resize = proc(w: ^NS.Window, logical: Size, drawable: Size, user_data: rawptr) {
+				_ = w
+				s := (^State)(user_data)
+				s.resize_events += 1
+				// Exercises Callback_Context temp allocator resolution on ObjC callback entry.
+				s.formatted = fmt.tprintf("%.0fx%.0f", logical.width, drawable.height)
+			},
+			on_fullscreen_changed = proc(w: ^NS.Window, fullscreen: bool, user_data: rawptr) {
+				_ = w
+				s := (^State)(user_data)
+				s.fullscreen_events += 1
+				s.last_fullscreen = fullscreen
+			},
+			on_should_close = proc(w: ^NS.Window, user_data: rawptr) -> bool {
+				_ = w
+				s := (^State)(user_data)
+				s.close_checks += 1
+				return s.allow_close
+			},
+			user_data = &st,
+		},
+		context,
+	)
+	defer del->release()
+
+	del->windowDidBecomeKey(nil)
+	testing.expect_value(t, st.focus_events, 1)
+	testing.expect(t, st.last_focused)
+
+	del->windowDidResignKey(nil)
+	testing.expect_value(t, st.focus_events, 2)
+	testing.expect(t, !st.last_focused)
+
+	del->windowDidResize(nil)
+	del->windowDidChangeBackingProperties(nil)
+	testing.expect_value(t, st.resize_events, 2)
+	testing.expect_value(t, st.formatted, "0x0")
+
+	del->windowDidEnterFullScreen(nil)
+	testing.expect_value(t, st.fullscreen_events, 1)
+	testing.expect(t, st.last_fullscreen)
+
+	del->windowDidExitFullScreen(nil)
+	testing.expect_value(t, st.fullscreen_events, 2)
+	testing.expect(t, !st.last_fullscreen)
+
+	st.allow_close = false
+	testing.expect(t, !del->windowShouldClose(nil))
+	st.allow_close = true
+	testing.expect(t, del->windowShouldClose(nil))
+	testing.expect_value(t, st.close_checks, 2)
+
+	// Default on_should_close (nil) must allow closing.
+	default_del := window_delegate_create(nil, Window_Callbacks{}, context)
+	defer default_del->release()
+	testing.expect(t, default_del->windowShouldClose(nil))
+}
+
+@(test)
+test_cursor_state_balances_hide_confine_across_focus_and_restore :: proc(t: ^testing.T) {
+	Counts :: struct {
+		hides:      int,
+		unhides:    int,
+		confines:   int,
+		unconfines: int,
+	}
+	counts: Counts
+
+	st := Cursor_State {
+		hooks = Cursor_Hooks{set_hidden = proc(hidden: bool, user_data: rawptr) {
+				c := (^Counts)(user_data)
+				if hidden {
+					c.hides += 1
+				} else {
+					c.unhides += 1
+				}
+			}, set_confined = proc(confined: bool, user_data: rawptr) {
+				c := (^Counts)(user_data)
+				if confined {
+					c.confines += 1
+				} else {
+					c.unconfines += 1
+				}
+			}, user_data = &counts},
+	}
+
+	// Requesting hide/confine before focus must not touch the OS cursor yet.
+	cursor_state_set_hidden(&st, true)
+	cursor_state_set_confined(&st, true)
+	testing.expect_value(t, counts, Counts{})
+
+	// Gaining focus applies both once; repeated calls remain idempotent.
+	cursor_state_set_focused(&st, true)
+	cursor_state_set_hidden(&st, true)
+	cursor_state_set_confined(&st, true)
+	testing.expect_value(t, counts, Counts{hides = 1, confines = 1})
+
+	// Losing focus balances both while remembering the caller's desired state.
+	cursor_state_set_focused(&st, false)
+	testing.expect_value(t, counts, Counts{hides = 1, unhides = 1, confines = 1, unconfines = 1})
+	testing.expect(t, st.hidden_wanted && st.confined_wanted)
+
+	// Regaining focus re-applies both; restore releases them cleanly and idempotently.
+	cursor_state_set_focused(&st, true)
+	testing.expect_value(t, counts, Counts{hides = 2, unhides = 1, confines = 2, unconfines = 1})
+
+	cursor_state_restore(&st)
+	cursor_state_restore(&st)
+	testing.expect_value(t, counts, Counts{hides = 2, unhides = 2, confines = 2, unconfines = 2})
+	testing.expect(t, !st.hidden_applied && !st.confined_applied)
+}
+
+@(test)
+test_canvas_fit_aspect_bleed_roundtrip_and_camera :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Reject non-positive or non-finite inputs.
+	_, bad_zero := canvas_fit({0, 1080}, {1920, 1080})
+	testing.expect(t, !bad_zero)
+	_, bad_neg := canvas_fit({1920, 1080}, {1920, -10})
+	testing.expect(t, !bad_neg)
+	_, bad_nan := canvas_fit({math.nan_f64(), 1080}, {1920, 1080})
+	testing.expect(t, !bad_nan)
+	_, bad_inf := canvas_fit({1920, 1080}, {math.inf_f64(1), 1080})
+	testing.expect(t, !bad_inf)
+
+	// 16:9 canvas on a 16:10 display: fits width exactly and bleeds vertically.
+	fit_16_10, ok1 := canvas_fit({1920, 1080}, {1440, 900})
+	testing.expect(t, ok1)
+	testing.expect(t, math.abs(fit_16_10.scale - 0.75) < 1e-6)
+	testing.expect_value(t, fit_16_10.offset, Vec2{0, 45})
+	testing.expect(t, math.abs(fit_16_10.visible_rect.x) < 1e-6)
+	testing.expect(t, math.abs(fit_16_10.visible_rect.y - -60.0) < 1e-6)
+	testing.expect(t, math.abs(fit_16_10.visible_rect.width - 1920.0) < 1e-6)
+	testing.expect(t, math.abs(fit_16_10.visible_rect.height - 1200.0) < 1e-6)
+
+	// 16:9 canvas on a 21:9 ultrawide: fits height exactly and bleeds horizontally.
+	fit_wide, ok2 := canvas_fit({1920, 1080}, {2560, 1080})
+	testing.expect(t, ok2)
+	testing.expect(t, math.abs(fit_wide.scale - 1.0) < 1e-6)
+	testing.expect_value(t, fit_wide.offset, Vec2{320, 0})
+	testing.expect(t, math.abs(fit_wide.visible_rect.x - -320.0) < 1e-6)
+	testing.expect(t, math.abs(fit_wide.visible_rect.width - 2560.0) < 1e-6)
+
+	// Round-trip coordinate conversion and zero-scale guard.
+	pt := Vec2{420.5, 815.25}
+	vp := canvas_to_viewport(fit_16_10, pt)
+	back := viewport_to_canvas(fit_16_10, vp)
+	testing.expect(t, math.abs(back.x - pt.x) < 1e-6)
+	testing.expect(t, math.abs(back.y - pt.y) < 1e-6)
+	testing.expect_value(t, viewport_to_canvas(Canvas_Fit{}, vp), Vec2{})
+
+	// camera_fit_canvas syncs scene size, centers camera on canvas, and applies inverse scale.
+	scene := scene_create({800, 600})
+	defer scene_destroy(&scene)
+	cam := camera_create()
+	defer node_destroy(&cam)
+	node_add_child(scene, cam)
+	scene_set_camera(scene, cam)
+
+	cam_fit, ok3 := camera_fit_canvas(cam, scene, {1920, 1080}, {1440, 900})
+	testing.expect(t, ok3)
+	testing.expect_value(t, scene_size(scene), Size{1440, 900})
+	testing.expect_value(t, node_position(cam), Vec2{960, 540})
+	cam_scale := node_scale(cam)
+	testing.expect(t, math.abs(cam_scale.x - 1.0 / cam_fit.scale) < 1e-6)
+	testing.expect(t, math.abs(cam_scale.y - 1.0 / cam_fit.scale) < 1e-6)
 }
