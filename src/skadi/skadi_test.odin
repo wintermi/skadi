@@ -2700,3 +2700,95 @@ test_overlay_camera_bounds_and_post_composite_crispness :: proc(t: ^testing.T) {
 		pixels[outside_i + 0] == 0 && pixels[outside_i + 1] == 0 && pixels[outside_i + 2] == 0,
 	)
 }
+
+@(test)
+test_lighting_2d_headless_gpu_render_and_light_position :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	ren, ren_ok := renderer_create(device)
+	testing.expect(t, ren_ok)
+	defer renderer_destroy(&ren)
+
+	sc := scene_create({64, 64})
+	defer scene_destroy(&sc)
+	scene_set_background_color(sc, COLOR_BLACK)
+
+	// Pure dark ambient + no key light, single red point light at (16, 48) (upper-left in Y-up).
+	cfg := LIGHTING_2D_DEFAULT_CONFIG
+	cfg.ambient = {0, 0, 0}
+	cfg.key_color = {0, 0, 0}
+	cfg.light_height = 8.0
+	cfg.max_radius = 128.0
+	l, lok := lighting_2d_create(cfg)
+	testing.expect(t, lok)
+	defer lighting_2d_destroy(&l)
+
+	testing.expect(
+		t,
+		lighting_2d_add(l, Light_2D{position = {16, 48}, radius = 24, color = {2.0, 0.0, 0.0}}),
+	)
+	testing.expect(t, lighting_2d_upload(l, {64, 64}))
+
+	// Full-scene white sprite using Lighting_2D shader.
+	white_px: [4 * 4 * 4]u8
+	for &b in white_px {
+		b = 255
+	}
+	white_tex, wt_ok := texture_create_rgba8(white_px[:], 4, 4)
+	testing.expect(t, wt_ok)
+	defer texture_destroy(&white_tex)
+
+	sp := sprite_create_texture_sized(white_tex, COLOR_WHITE, {64, 64})
+	defer node_destroy(&sp)
+	node_set_position(sp, {32, 32})
+	sprite_set_shader(sp, lighting_2d_shader(l))
+	node_add_child(sc, sp)
+
+	renderer_set_scene(ren, sc)
+	renderer_update(ren, 0.0)
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.RGBA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	att->setTexture(out_tex)
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+	renderer_render(ren, Rect{0, 0, 64, 64}, cmd, out_pass)
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	pixels: [64 * 64 * 4]u8
+	out_tex->getBytes(&pixels[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+
+	// In Metal top-down pixel readback, Y-up scene point (16, 48) is row (64 - 48) = 16, col 16.
+	lit_i := (16 * 64 + 16) * 4
+	flipped_i := (48 * 64 + 16) * 4
+	dark_i := (48 * 64 + 48) * 4
+	testing.expect(t, pixels[lit_i + 0] > 180 && pixels[lit_i + 1] < 10)
+	testing.expect(t, pixels[flipped_i + 0] < 10)
+	testing.expect(t, pixels[dark_i + 0] < 10)
+}

@@ -64,56 +64,58 @@ void main() {
 	vec4 albedo = texture2D(u_texture, v_tex_coord);
 	if (albedo.a <= 0.003) {
 		gl_FragColor = vec4(0.0);
-		return;
-	}
-	// Un-premultiply SpriteKit texture color before lighting, then re-premultiply at output.
-	vec3 base_rgb = albedo.rgb / max(albedo.a, 0.001);
+	} else {
+		// Un-premultiply SpriteKit texture color before lighting, then re-premultiply at output.
+		vec3 base_rgb = albedo.rgb / max(albedo.a, 0.001);
 
-	vec3 tn = vec3(0.0, 0.0, 1.0);
-	if (abs(u_normal_offset.x) > 0.0001 || abs(u_normal_offset.y) > 0.0001) {
-		tn = texture2D(u_texture, v_tex_coord + u_normal_offset).rgb * 2.0 - 1.0;
-		if (u_invert_ny > 0.5) {
-			tn.y = -tn.y;
+		vec3 tn = vec3(0.0, 0.0, 1.0);
+		if (abs(u_normal_offset.x) > 0.0001 || abs(u_normal_offset.y) > 0.0001) {
+			tn = texture2D(u_texture, v_tex_coord + u_normal_offset).rgb * 2.0 - 1.0;
+			if (u_invert_ny > 0.5) {
+				tn.y = -tn.y;
+			}
 		}
-	}
 
-	// Optional per-sprite orientation attribute a_orientation = (xx, xy, yx, yy).
-	vec4 orient = a_orientation;
-	if (dot(orient, orient) < 0.001) {
-		orient = vec4(1.0, 0.0, 0.0, 1.0);
-	}
-	vec2 n_xy = tn.x * orient.xy + tn.y * orient.zw;
-	vec3 n = normalize(vec3(n_xy, max(tn.z, 0.05)));
-
-	vec3 key_d = normalize(u_key_dir);
-	vec3 light = u_ambient + u_key_color * max(dot(n, key_d), 0.0);
-
-	vec2 here = gl_FragCoord.xy;
-	for (int i = 0; i < 64; i++) {
-		if (float(i) >= u_light_count) {
-			break;
+		// Optional per-sprite orientation attribute a_orientation = (xx, xy, yx, yy).
+		vec4 orient = a_orientation;
+		if (dot(orient, orient) < 0.001) {
+			orient = vec4(1.0, 0.0, 0.0, 1.0);
 		}
-		float u = (float(i) + 0.5) / 64.0;
-		vec4 row0 = texture2D(u_light_data, vec2(u, 0.25));
-		vec4 row1 = texture2D(u_light_data, vec2(u, 0.75));
+		vec2 n_xy = tn.x * orient.xy + tn.y * orient.zw;
+		vec3 n = normalize(vec3(n_xy, max(tn.z, 0.05)));
 
-		float nx = (row0.r * 255.0 * 256.0 + row0.g * 255.0) / 65535.0;
-		float ny = (row0.b * 255.0 * 256.0 + row0.a * 255.0) / 65535.0;
-		vec2 lpos = (vec2(nx, ny) * 2.0 - 0.5) * u_viewport;
-		float radius = max(row1.a * u_max_radius, 0.001);
-		vec3 lcol = row1.rgb * 4.0;
+		vec3 key_d = normalize(u_key_dir);
+		vec3 light = u_ambient + u_key_color * max(dot(n, key_d), 0.0);
 
-		vec2 d = lpos - here;
-		float dist = length(d);
-		if (dist < radius) {
-			float k = 1.0 - dist / radius;
-			vec3 to_light = normalize(vec3(d.x, d.y, u_light_height));
-			light += lcol * (k * k) * max(dot(n, to_light), 0.0);
+		// SpriteKit's Metal backend maps gl_FragCoord to top-left Y-down [[position]];
+		// flip Y into bottom-left Y-up space to match SpriteKit scene coordinates.
+		vec2 here = vec2(gl_FragCoord.x, u_viewport.y - gl_FragCoord.y);
+		for (int i = 0; i < 64; i++) {
+			if (float(i) >= u_light_count) {
+				break;
+			}
+			float u = (float(i) + 0.5) / 64.0;
+			vec4 row0 = texture2D(u_light_data, vec2(u, 0.25));
+			vec4 row1 = texture2D(u_light_data, vec2(u, 0.75));
+
+			float nx = (row0.r * 255.0 * 256.0 + row0.g * 255.0) / 65535.0;
+			float ny = (row0.b * 255.0 * 256.0 + row0.a * 255.0) / 65535.0;
+			vec2 lpos = (vec2(nx, ny) * 2.0 - 0.5) * u_viewport;
+			float radius = max(row1.a * u_max_radius, 0.001);
+			vec3 lcol = row1.rgb * 4.0;
+
+			vec2 d = lpos - here;
+			float dist = length(d);
+			if (dist < radius) {
+				float k = 1.0 - dist / radius;
+				vec3 to_light = normalize(vec3(d.x, d.y, u_light_height));
+				light += lcol * (k * k) * max(dot(n, to_light), 0.0);
+			}
 		}
-	}
 
-	vec3 lit = base_rgb * light;
-	gl_FragColor = vec4(lit * albedo.a, albedo.a) * v_color_mix.a;
+		vec3 lit = base_rgb * light;
+		gl_FragColor = vec4(lit * albedo.a, albedo.a) * v_color_mix.a;
+	}
 }
 `
 
