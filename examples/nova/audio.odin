@@ -23,16 +23,15 @@ Sfx_Kind :: enum {
 }
 
 Music_Synth :: struct {
-	lock:       sync.Mutex,
-	step_time:  f64,
-	step_index: int,
-	bass_phase: f64,
-	arp_phase:  f64,
-	pad_phase:  f64,
-	noise_seed: u32,
-	intensity:  f32, // 0 on title/pause, 1 in active waves.
-	target:     f32,
-	lp_state:   [2]f32,
+	step_time:   f64,
+	step_index:  int,
+	bass_phase:  f64,
+	arp_phase:   f64,
+	pad_phase:   f64,
+	noise_seed:  u32,
+	intensity:   f32, // 0 on title/pause, 1 in active waves.
+	target_bits: u32, // atomic bit-cast f32 target intensity written from main thread.
+	lp_state:    [2]f32,
 }
 
 Game_Audio :: struct {
@@ -104,8 +103,8 @@ audio_set_intensity :: proc(a: ^Game_Audio, target: f32) {
 	if a == nil {
 		return
 	}
-	sync.guard(&a.music.lock)
-	a.music.target = clamp(target, 0, 1)
+	clamped := clamp(target, 0, 1)
+	sync.atomic_store_explicit(&a.music.target_bits, transmute(u32)clamped, .Relaxed)
 }
 
 audio_set_focused :: proc(a: ^Game_Audio, focused: bool) {
@@ -166,13 +165,13 @@ ARP_SEMITONES := [8]f64{0, 7, 12, 15, 19, 15, 12, 7}
 @(private = "file")
 render_music :: proc(out: [][2]f32, sample_rate: f64, user_data: rawptr) {
 	m := (^Music_Synth)(user_data)
-	sync.guard(&m.lock)
+	target := transmute(f32)sync.atomic_load_explicit(&m.target_bits, .Relaxed)
 
 	dt := 1.0 / sample_rate
 	step_dur :: 60.0 / 124.0 / 4.0 // 124 BPM 16th notes.
 
 	for &frame in out {
-		m.intensity += (m.target - m.intensity) * f32(dt * 3.0)
+		m.intensity += (target - m.intensity) * f32(dt * 3.0)
 		m.step_time += dt
 		if m.step_time >= step_dur {
 			m.step_time -= step_dur
