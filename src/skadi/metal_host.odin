@@ -165,6 +165,9 @@ metal_host_destroy :: proc(host_ptr: ^^Metal_Host) {
 		h.mtk_view = nil
 	}
 	if h.delegate != nil {
+		// Clear the back-pointer before releasing so any late display-link draw safely no-ops.
+		ivars := (^Metal_Delegate_Ivars)(ObjC.object_getIndexedIvars(h.delegate))
+		ivars.host = nil
 		h.delegate->release()
 		h.delegate = nil
 	}

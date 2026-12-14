@@ -3234,3 +3234,23 @@ test_post_shockwave_validation_and_gpu_displacement :: proc(t: ^testing.T) {
 	displaced := (32 * 64 + 14) * 4
 	testing.expect(t, pixels[displaced + 0] > 180 && pixels[displaced + 1] < 20)
 }
+
+@(test)
+test_metal_host_delegate_safely_noops_after_destroy :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	host, ok := metal_host_create(Rect{0, 0, 128, 128}, 60, true, false)
+	if !ok {
+		return
+	}
+	del := (^NS.Object)(host.delegate)
+	testing.expect(t, del != nil)
+	del->retain()
+	defer del->release()
+
+	metal_host_destroy(&host)
+	testing.expect(t, host == nil)
+
+	// Calling drawInMTKView: on a retained delegate after destroy must cleanly no-op.
+	intrinsics.objc_send(nil, del, "drawInMTKView:", (^NS.Object)(nil))
+}
