@@ -28,6 +28,7 @@ Post_Demo :: struct {
 	waves:         [4]Active_Wave,
 	next_wave:     int,
 	bloom_enabled: bool,
+	show_debug:    bool,
 	grade_idx:     int,
 	time:          f64,
 	last_time:     f64,
@@ -133,6 +134,8 @@ on_key_down :: proc(scene: skadi.Scene, ev: skadi.Key_Event, user_data: rawptr) 
 		spawn_wave({0.5, 0.5})
 	case .B:
 		demo.bloom_enabled = !demo.bloom_enabled
+	case .D:
+		demo.show_debug = !demo.show_debug
 	case .G:
 		demo.grade_idx = (demo.grade_idx + 1) % len(GRADES)
 	}
@@ -211,10 +214,10 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	skadi.label_set_text(
 		demo.hud,
 		fmt.tprintf(
-			"Bloom: %s (B)  |  Grade: %s (G)  |  Lights: %d  |  Click/Space: Shockwave  |  Esc: Quit",
+			"Bloom: %s (B)  |  Grade: %s (G)  |  Debug: %s (D)  |  Click/Space: Shockwave  |  Esc: Quit",
 			"ON" if demo.bloom_enabled else "OFF",
 			GRADE_NAMES[demo.grade_idx],
-			LIGHT_COUNT,
+			"ON" if demo.show_debug else "OFF",
 		),
 	)
 }
@@ -246,6 +249,24 @@ on_render_overlay :: proc(app: ^skadi.App, ov: ^skadi.Overlay) {
 			trail[:],
 			3.0,
 			skadi.color_rgba(f64(col[0]), f64(col[1]), f64(col[2]), 0.3),
+		)
+	}
+}
+
+on_render_post_overlay :: proc(app: ^skadi.App, ov: ^skadi.Overlay) {
+	_ = app
+	if !demo.show_debug {
+		return
+	}
+	// Drawn after bloom and shockwaves so debug bounds stay sharp and un-distorted.
+	skadi.overlay_set_blend_mode(ov, .Alpha)
+	for sp in demo.spheres {
+		p := skadi.node_position(sp)
+		skadi.overlay_rect_outline(
+			ov,
+			{p.x - 56, p.y - 56, 112, 112},
+			1.5,
+			skadi.color_hex(0x22C55E, 0.85),
 		)
 	}
 }
@@ -329,6 +350,7 @@ main :: proc() {
 			preferred_fps = 120,
 			on_ready = on_ready,
 			on_render_overlay = on_render_overlay,
+			on_render_post_overlay = on_render_post_overlay,
 			on_will_terminate = on_will_terminate,
 		},
 	)

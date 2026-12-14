@@ -2595,3 +2595,108 @@ fragment float4 scale_fs(
 	halo_idx := (32 * 64 + 18) * 4
 	testing.expect(t, pixels[halo_idx] > 0)
 }
+
+@(test)
+test_overlay_camera_bounds_and_post_composite_crispness :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Camera bounds match camera_fit_canvas (16:9 canvas on 16:10 viewport) + camera shake offset.
+	sc := scene_create({800, 600})
+	defer scene_destroy(&sc)
+	cam := camera_create()
+	defer node_destroy(&cam)
+	node_add_child(sc, cam)
+	scene_set_camera(sc, cam)
+
+	fit, ok := camera_fit_canvas(cam, sc, {1920, 1080}, {1440, 900})
+	testing.expect(t, ok)
+
+	// Shift camera by shake {+10, -20}. (SKNode stores scale internally as f32.)
+	node_set_position(cam, node_position(cam) + Vec2{10, -20})
+	cam_bounds, cb_ok := overlay_bounds_from_camera(cam, sc)
+	testing.expect(t, cb_ok)
+	testing.expect(t, math.abs(cam_bounds.x - (fit.visible_rect.x + 10)) < 1e-3)
+	testing.expect(t, math.abs(cam_bounds.y - (fit.visible_rect.y - 20)) < 1e-3)
+	testing.expect(t, math.abs(cam_bounds.width - fit.visible_rect.width) < 1e-3)
+	testing.expect(t, math.abs(cam_bounds.height - fit.visible_rect.height) < 1e-3)
+
+	// Without a camera, bounds respect scene anchorPoint.
+	scene_set_anchor_point(sc, {0.5, 0.5})
+	no_cam_bounds, nc_ok := overlay_bounds_from_camera(Camera{}, sc)
+	testing.expect(t, nc_ok)
+	testing.expect_value(t, no_cam_bounds, Rect{-720, -450, 1440, 900})
+
+	// Headless Metal test: render a post-composite Overlay with shifted bounds onto an RGBA8Unorm
+	// target AFTER Post_Pipeline — verifying exact rect placement and zero bloom halo outside it.
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	pp, pp_ok := post_pipeline_create(device, .RGBA8Unorm)
+	testing.expect(t, pp_ok)
+	defer post_pipeline_destroy(&pp)
+	testing.expect(t, post_pipeline_resize(pp, 64, 64))
+
+	post_ov, pov_ok := overlay_create(device, .RGBA8Unorm, 512)
+	testing.expect(t, pov_ok)
+	defer overlay_destroy(&post_ov)
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.RGBA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	out_att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	out_att->setTexture(out_tex)
+	out_att->setLoadAction(.Clear)
+	out_att->setStoreAction(.Store)
+
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+
+	// Clear HDR scene to black, execute Post_Pipeline (bloom enabled), then draw post-composite rect.
+	clear_enc := cmd->renderCommandEncoderWithDescriptor(
+		post_pipeline_scene_render_pass(pp, COLOR_BLACK),
+	)
+	clear_enc->endEncoding()
+	testing.expect(t, post_pipeline_execute(pp, cmd, out_pass))
+
+	// Use shifted bounds [-32, -32, 64, 64]; a rect at [-4, -4, 8, 8] lands at screen center (32, 32).
+	overlay_begin_rect(post_ov, Rect{-32, -32, 64, 64})
+	overlay_rect(post_ov, Rect{-4, -4, 8, 8}, COLOR_GREEN)
+	testing.expect(t, overlay_encode(post_ov, cmd, out_tex))
+
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	pixels: [64 * 64 * 4]u8
+	out_tex->getBytes(&pixels[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+
+	// Center pixel (32, 32) is crisp pure green.
+	center_i := (32 * 64 + 32) * 4
+	testing.expect(
+		t,
+		pixels[center_i + 0] == 0 && pixels[center_i + 1] > 240 && pixels[center_i + 2] == 0,
+	)
+
+	// Pixel 6px outside the rect (22, 32) stays strictly black (proving no bloom bled from post_overlay).
+	outside_i := (32 * 64 + 22) * 4
+	testing.expect(
+		t,
+		pixels[outside_i + 0] == 0 && pixels[outside_i + 1] == 0 && pixels[outside_i + 2] == 0,
+	)
+}

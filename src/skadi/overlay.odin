@@ -33,11 +33,11 @@ Overlay_Run :: struct {
 
 @(private = "file")
 Overlay_Uniforms :: struct {
-	viewport: [4]f32, // xy = viewport size (origin bottom-left, Y up)
+	bounds: [4]f32, // xy = origin, zw = size (origin bottom-left, Y up)
 }
 
 // Batched immediate-mode Metal 2D primitive renderer (triangles, lines, rects, circles, rings,
-// ribbons) supporting both Alpha and Additive blending in SpriteKit-compatible coordinates.
+// ribbons) supporting Alpha and Additive blending over any 2D coordinate rectangle.
 Overlay :: struct {
 	device:        ^MTL.Device,
 	pso_alpha:     ^MTL.RenderPipelineState,
@@ -48,7 +48,7 @@ Overlay :: struct {
 	runs:          [OVERLAY_MAX_RUNS]Overlay_Run,
 	run_count:     int,
 	current_blend: Overlay_Blend,
-	viewport_size: Size,
+	bounds:        Rect,
 	allocator:     runtime.Allocator,
 }
 
@@ -64,7 +64,7 @@ struct OverlayVertex {
 };
 
 struct OverlayUniforms {
-	float4 viewport;
+	float4 bounds; // xy = origin, zw = size
 };
 
 struct OverlayOut {
@@ -78,8 +78,8 @@ vertex OverlayOut overlay_vs(
 	constant OverlayUniforms& u [[buffer(1)]]
 ) {
 	OverlayVertex v = verts[vid];
-	float2 vp = max(u.viewport.xy, float2(1.0));
-	float2 ndc = (v.pos / vp) * 2.0 - 1.0;
+	float2 size = max(u.bounds.zw, float2(1.0));
+	float2 ndc = ((v.pos - u.bounds.xy) / size) * 2.0 - 1.0;
 	OverlayOut out;
 	out.position = float4(ndc, 0.0, 1.0);
 	out.color = v.color;
@@ -172,13 +172,63 @@ overlay_destroy :: proc(ov_ptr: ^^Overlay) {
 }
 
 overlay_begin :: proc(ov: ^Overlay, viewport_size: Size) {
+	overlay_begin_rect(ov, Rect{0, 0, viewport_size.width, viewport_size.height})
+}
+
+// Starts a frame using an arbitrary bottom-left Y-up projection rectangle (e.g. Canvas_Fit
+// visible_rect or overlay_bounds_from_camera).
+overlay_begin_rect :: proc(ov: ^Overlay, bounds: Rect) {
 	if ov == nil {
 		return
 	}
 	ov.vertex_count = 0
 	ov.run_count = 0
 	ov.current_blend = .Alpha
-	ov.viewport_size = viewport_size
+	ov.bounds = bounds
+}
+
+overlay_set_bounds :: proc(ov: ^Overlay, bounds: Rect) {
+	if ov == nil {
+		return
+	}
+	ov.bounds = bounds
+}
+
+overlay_bounds :: proc(ov: ^Overlay) -> Rect {
+	if ov == nil {
+		return {}
+	}
+	return ov.bounds
+}
+
+// Computes the exact visible scene-space rectangle seen by `scene` (accounting for its active
+// Camera position/scale, or anchorPoint when no camera is attached).
+overlay_bounds_from_camera :: proc(cam: Camera, scene: Scene) -> (bounds: Rect, ok: bool) {
+	if scene.raw == nil {
+		return {}, false
+	}
+	sc_size := scene_size(scene)
+	if !is_positive_finite(sc_size.width) || !is_positive_finite(sc_size.height) {
+		return {}, false
+	}
+	if cam.raw != nil {
+		pos := node_position(cam)
+		scale := node_scale(cam)
+		w := sc_size.width * math.abs(scale.x)
+		h := sc_size.height * math.abs(scale.y)
+		if !is_positive_finite(w) || !is_positive_finite(h) {
+			return {}, false
+		}
+		return Rect{x = pos.x - w * 0.5, y = pos.y - h * 0.5, width = w, height = h}, true
+	}
+	anchor := scene_anchor_point(scene)
+	return Rect {
+			x = -anchor.x * sc_size.width,
+			y = -anchor.y * sc_size.height,
+			width = sc_size.width,
+			height = sc_size.height,
+		},
+		true
 }
 
 overlay_set_blend_mode :: proc(ov: ^Overlay, mode: Overlay_Blend) {
@@ -352,8 +402,10 @@ overlay_encode :: proc(
 	if ov.vertex_count == 0 || ov.run_count == 0 {
 		return true
 	}
-	if !is_positive_finite(ov.viewport_size.width) ||
-	   !is_positive_finite(ov.viewport_size.height) {
+	if !is_finite(ov.bounds.x) ||
+	   !is_finite(ov.bounds.y) ||
+	   !is_positive_finite(ov.bounds.width) ||
+	   !is_positive_finite(ov.bounds.height) {
 		return false
 	}
 	scoped_autoreleasepool()
@@ -371,7 +423,7 @@ overlay_encode :: proc(
 	defer enc->endEncoding()
 
 	u := Overlay_Uniforms {
-		viewport = {f32(ov.viewport_size.width), f32(ov.viewport_size.height), 0, 0},
+		bounds = {f32(ov.bounds.x), f32(ov.bounds.y), f32(ov.bounds.width), f32(ov.bounds.height)},
 	}
 	enc->setVertexBuffer(ov.vertex_buf, 0, 0)
 	enc->setVertexBytes(&u, size_of(u), 1)

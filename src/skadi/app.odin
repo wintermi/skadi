@@ -11,32 +11,33 @@ import NS "vendor:darwin/AppKit"
 import MTL "vendor:darwin/Metal"
 
 App_Config :: struct {
-	title:                 string,
-	size:                  Size,
-	min_size:              Size,
-	max_size:              Size,
-	resizable:             bool,
-	borderless:            bool,
-	fullscreen:            bool,
-	fullscreen_behavior:   Fullscreen_Behavior,
-	hide_cursor:           bool,
-	confine_cursor:        bool,
-	render_backend:        Render_Backend,
-	shows_fps:             bool,
-	shows_node_count:      bool,
-	shows_draw_count:      bool,
-	shows_physics:         bool,
-	shows_fields:          bool,
-	ignores_sibling_order: bool,
-	preferred_fps:         int,
-	on_ready:              proc(app: ^App),
-	on_will_terminate:     proc(app: ^App),
-	on_focus_changed:      proc(app: ^App, focused: bool),
-	on_resize:             proc(app: ^App, logical_size: Size, drawable_size: Size),
-	on_fullscreen_changed: proc(app: ^App, fullscreen: bool),
-	on_should_close:       proc(app: ^App) -> bool,
-	on_render_overlay:     proc(app: ^App, overlay: ^Overlay),
-	user_data:             rawptr,
+	title:                  string,
+	size:                   Size,
+	min_size:               Size,
+	max_size:               Size,
+	resizable:              bool,
+	borderless:             bool,
+	fullscreen:             bool,
+	fullscreen_behavior:    Fullscreen_Behavior,
+	hide_cursor:            bool,
+	confine_cursor:         bool,
+	render_backend:         Render_Backend,
+	shows_fps:              bool,
+	shows_node_count:       bool,
+	shows_draw_count:       bool,
+	shows_physics:          bool,
+	shows_fields:           bool,
+	ignores_sibling_order:  bool,
+	preferred_fps:          int,
+	on_ready:               proc(app: ^App),
+	on_will_terminate:      proc(app: ^App),
+	on_focus_changed:       proc(app: ^App, focused: bool),
+	on_resize:              proc(app: ^App, logical_size: Size, drawable_size: Size),
+	on_fullscreen_changed:  proc(app: ^App, fullscreen: bool),
+	on_should_close:        proc(app: ^App) -> bool,
+	on_render_overlay:      proc(app: ^App, overlay: ^Overlay),
+	on_render_post_overlay: proc(app: ^App, overlay: ^Overlay),
+	user_data:              rawptr,
 }
 
 App :: struct {
@@ -81,6 +82,13 @@ app_overlay :: proc(app: ^App) -> ^Overlay {
 		return nil
 	}
 	return app.metal.overlay
+}
+
+app_post_overlay :: proc(app: ^App) -> ^Overlay {
+	if app == nil || app.metal == nil {
+		return nil
+	}
+	return app.metal.post_overlay
 }
 
 app_metal_device :: proc(app: ^App) -> ^MTL.Device {
@@ -246,6 +254,7 @@ run :: proc(config: App_Config) {
 		)
 		if ok {
 			metal.on_render_overlay = config.on_render_overlay
+			metal.on_render_post_overlay = config.on_render_post_overlay
 			window->setContentView((^NS.View)(metal.mtk_view))
 		}
 	}

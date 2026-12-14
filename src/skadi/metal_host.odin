@@ -25,18 +25,20 @@ Render_Backend :: enum {
 
 // Hosts an MTKView + SKRenderer + HDR Post_Pipeline + batched Overlay inside an App window.
 Metal_Host :: struct {
-	device:            ^MTL.Device,
-	queue:             ^MTL.CommandQueue,
-	mtk_view:          ^MTK.View,
-	delegate:          ^MTK.ViewDelegate,
-	renderer:          Renderer,
-	post:              ^Post_Pipeline,
-	overlay:           ^Overlay,
-	scene:             Scene,
-	app:               ^App,
-	on_render_overlay: proc(app: ^App, overlay: ^Overlay),
-	start_tick:        time.Tick,
-	allocator:         runtime.Allocator,
+	device:                 ^MTL.Device,
+	queue:                  ^MTL.CommandQueue,
+	mtk_view:               ^MTK.View,
+	delegate:               ^MTK.ViewDelegate,
+	renderer:               Renderer,
+	post:                   ^Post_Pipeline,
+	overlay:                ^Overlay,
+	post_overlay:           ^Overlay,
+	scene:                  Scene,
+	app:                    ^App,
+	on_render_overlay:      proc(app: ^App, overlay: ^Overlay),
+	on_render_post_overlay: proc(app: ^App, overlay: ^Overlay),
+	start_tick:             time.Tick,
+	allocator:              runtime.Allocator,
 }
 
 metal_host_create :: proc(
@@ -88,10 +90,21 @@ metal_host_create :: proc(
 		return nil, false
 	}
 
+	post_overlay, pov_ok := overlay_create(device, .BGRA8Unorm, 8192, allocator)
+	if !pov_ok {
+		overlay_destroy(&overlay)
+		post_pipeline_destroy(&post)
+		renderer_destroy(&renderer)
+		queue->release()
+		device->release()
+		return nil, false
+	}
+
 	view_cls := metal_input_view_class()
 	raw_view := intrinsics.objc_send(^MTK.View, (^NS.Object)(view_cls), "alloc")
 	mtk_view := raw_view->initWithFrame(rect_to_cg(frame), device)
 	if mtk_view == nil {
+		overlay_destroy(&post_overlay)
 		overlay_destroy(&overlay)
 		post_pipeline_destroy(&post)
 		renderer_destroy(&renderer)
@@ -115,6 +128,7 @@ metal_host_create :: proc(
 	h.renderer = renderer
 	h.post = post
 	h.overlay = overlay
+	h.post_overlay = post_overlay
 	h.start_tick = time.tick_now()
 	h.allocator = allocator
 
@@ -155,6 +169,7 @@ metal_host_destroy :: proc(host_ptr: ^^Metal_Host) {
 		h.delegate = nil
 	}
 	scene_destroy(&h.scene)
+	overlay_destroy(&h.post_overlay)
 	overlay_destroy(&h.overlay)
 	post_pipeline_destroy(&h.post)
 	renderer_destroy(&h.renderer)
@@ -220,17 +235,29 @@ metal_host_render_frame :: proc(h: ^Metal_Host, view: ^MTK.View) {
 
 	renderer_render(h.renderer, Rect{0, 0, f64(dw), f64(dh)}, cmd_buf, scene_pass)
 
+	cam, _ := scene_camera(h.scene)
+	ov_bounds, has_bounds := overlay_bounds_from_camera(cam, h.scene)
+	if !has_bounds {
+		ov_bounds = Rect{0, 0, f64(dw), f64(dh)}
+	}
+
 	if h.on_render_overlay != nil && h.app != nil {
-		sc_size := scene_size(h.scene)
-		if !is_positive_finite(sc_size.width) || !is_positive_finite(sc_size.height) {
-			sc_size = Size{f64(dw), f64(dh)}
-		}
-		overlay_begin(h.overlay, sc_size)
+		overlay_begin_rect(h.overlay, ov_bounds)
 		h.on_render_overlay(h.app, h.overlay)
 		overlay_encode(h.overlay, cmd_buf, post_pipeline_scene_texture(h.post))
 	}
 
 	post_pipeline_execute(h.post, cmd_buf, out_pass)
+
+	if h.on_render_post_overlay != nil && h.app != nil {
+		if out_tex := out_pass->colorAttachments()->objectAtIndexedSubscript(0)->texture();
+		   out_tex != nil {
+			overlay_begin_rect(h.post_overlay, ov_bounds)
+			h.on_render_post_overlay(h.app, h.post_overlay)
+			overlay_encode(h.post_overlay, cmd_buf, out_tex)
+		}
+	}
+
 	cmd_buf->presentDrawable((^MTL.Drawable)(drawable))
 	cmd_buf->commit()
 }
