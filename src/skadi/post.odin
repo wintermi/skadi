@@ -7,7 +7,6 @@
 package skadi
 
 import "base:runtime"
-import "core:math"
 import "core:strings"
 import NS "vendor:darwin/AppKit"
 import MTL "vendor:darwin/Metal"
@@ -216,8 +215,10 @@ fragment float4 post_composite_fs(
 		}
 		float2 d = px - w.xy * res;
 		float r = length(d);
-		float band = exp(-pow((r - w.z) / (w.z * 0.12 + 6.0), 2.0));
-		px += normalize(d + float2(1e-4)) * band * w.w;
+		float t = (r - w.z) / (w.z * 0.12 + 6.0);
+		float band = exp(-(t * t));
+		float2 dir = r > 1e-4 ? (d / r) : float2(0.0);
+		px += dir * band * w.w;
 	}
 	float2 uv = clamp(px / res, float2(0.0), float2(1.0));
 
@@ -423,7 +424,12 @@ post_pipeline_add_shockwave :: proc(pp: ^Post_Pipeline, wave: Post_Shockwave) ->
 	if pp == nil || pp.wave_count >= POST_MAX_SHOCKWAVES {
 		return false
 	}
-	if math.is_nan(wave.radius_px) || math.is_nan(wave.strength_px) || wave.strength_px <= 0 {
+	if !is_finite(f64(wave.uv.x)) ||
+	   !is_finite(f64(wave.uv.y)) ||
+	   !is_finite(f64(wave.radius_px)) ||
+	   !is_finite(f64(wave.strength_px)) ||
+	   wave.radius_px < 0 ||
+	   wave.strength_px <= 0 {
 		return false
 	}
 	pp.waves[pp.wave_count] = wave

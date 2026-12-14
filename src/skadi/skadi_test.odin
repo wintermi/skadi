@@ -3128,3 +3128,109 @@ fragment float4 warn_fs(
 	_, bad_ok := post_pass_create(pp, "fragment float4 broken( { }", "broken")
 	testing.expect(t, !bad_ok)
 }
+
+@(test)
+test_post_shockwave_validation_and_gpu_displacement :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	pp, pp_ok := post_pipeline_create(device, .RGBA8Unorm)
+	testing.expect(t, pp_ok)
+	defer post_pipeline_destroy(&pp)
+	testing.expect(t, post_pipeline_resize(pp, 64, 64))
+
+	// Reject negative radius, Inf strength, and NaN uv.
+	testing.expect(
+		t,
+		!post_pipeline_add_shockwave(
+			pp,
+			Post_Shockwave{uv = {0.5, 0.5}, radius_px = -50, strength_px = 4},
+		),
+	)
+	testing.expect(
+		t,
+		!post_pipeline_add_shockwave(
+			pp,
+			Post_Shockwave{uv = {0.5, 0.5}, radius_px = 10, strength_px = math.inf_f32(1)},
+		),
+	)
+	testing.expect(
+		t,
+		!post_pipeline_add_shockwave(
+			pp,
+			Post_Shockwave{uv = {math.nan_f32(), 0.5}, radius_px = 10, strength_px = 4},
+		),
+	)
+
+	// Draw a solid red left half and black right half, disable bloom, and place a shockwave ring
+	// straddling the center seam so pixels right of center sample displaced red pixels.
+	ov, ov_ok := overlay_create(device, .RGBA16Float, 64)
+	testing.expect(t, ov_ok)
+	defer overlay_destroy(&ov)
+
+	bloom := POST_BLOOM_DEFAULT
+	bloom.enabled = false
+	post_pipeline_set_bloom(pp, bloom)
+	post_pipeline_set_grade(pp, POST_GRADE_NEUTRAL)
+	testing.expect(
+		t,
+		post_pipeline_add_shockwave(
+			pp,
+			Post_Shockwave{uv = {0.5, 0.5}, radius_px = 18, strength_px = 10},
+		),
+	)
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.RGBA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+	if enc := cmd->renderCommandEncoderWithDescriptor(post_pipeline_scene_render_pass(pp));
+	   enc != nil {
+		enc->endEncoding()
+	}
+	overlay_begin(ov, {64, 64})
+	// Paint red on x in [0, 10) and green on x in [28, 34) so we can verify both:
+	// (1) r < radius_px does not NaN (green center intact), and
+	// (2) the shockwave ring at x=14 displaces its sample coordinate left into [0, 10) (red).
+	overlay_rect(ov, Rect{0, 0, 10, 64}, COLOR_RED)
+	overlay_rect(ov, Rect{28, 0, 6, 64}, COLOR_GREEN)
+	testing.expect(t, overlay_encode(ov, cmd, post_pipeline_scene_texture(pp)))
+
+	out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	att->setTexture(out_tex)
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+	testing.expect(t, post_pipeline_execute(pp, cmd, out_pass))
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	pixels: [64 * 64 * 4]u8
+	out_tex->getBytes(&pixels[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+
+	// Inside shockwave (r = 2 < radius_px=18): green strip at x=30 stays green (not NaN/black).
+	inside_green := (32 * 64 + 30) * 4
+	testing.expect(t, pixels[inside_green + 1] > 180)
+	// On shockwave ring (x=14, outside the [0,10) red bar): displacement shifts sample to x=4 -> red!
+	displaced := (32 * 64 + 14) * 4
+	testing.expect(t, pixels[displaced + 0] > 180 && pixels[displaced + 1] < 20)
+}
