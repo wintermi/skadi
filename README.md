@@ -68,6 +68,7 @@ mise run example tilemap       # run examples/tilemap
 mise run example window        # run examples/window
 mise run example audio         # run examples/audio
 mise run example postprocess   # run examples/postprocess
+mise run example nova          # run examples/nova (arcade mini-game)
 ```
 
 ## License
