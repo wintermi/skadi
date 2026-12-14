@@ -21,6 +21,11 @@ AUDIO_STREAM_CHUNK_FRAMES :: 512
 AUDIO_BUS_MAX_EFFECTS :: 8
 AUDIO_VOICE_POOL_MAX :: 64
 
+@(private)
+AUDIO_STREAM_STOPPED_BIT :: u32(1)
+@(private = "file")
+AUDIO_STREAM_ACTIVE_INC :: u32(2)
+
 Audio_Reverb_Preset :: AV.AudioUnitReverbPreset
 
 // ===================================================================
@@ -417,8 +422,7 @@ Audio_Stream :: struct {
 	sample_rate: f64,
 	volume:      f32,
 	muted:       bool,
-	stopped:     bool,
-	render_lock: sync.Mutex,
+	rt_state:    u32, // bit 0 = stopped, upper bits = active RT render count
 	scratch:     [AUDIO_STREAM_CHUNK_FRAMES][2]f32,
 	allocator:   runtime.Allocator,
 }
@@ -481,19 +485,25 @@ audio_stream_destroy :: proc(stream_ptr: ^^Audio_Stream, eng: Audio_Engine) {
 	st := stream_ptr^
 	stream_ptr^ = nil
 
-	sync.atomic_store_explicit(&st.stopped, true, .Release)
+	// Mark stopped before detaching so any RT callback that enters sees STOPPED_BIT immediately.
+	sync.atomic_or_explicit(&st.rt_state, AUDIO_STREAM_STOPPED_BIT, .Acq_Rel)
 	if st.raw != nil {
-		if eng.raw != nil {
-			eng.raw->disconnectNodeOutput(st.raw)
-			eng.raw->detachNode(st.raw)
+		node_eng := eng.raw
+		if node_eng == nil {
+			node_eng = st.raw->engine()
+		}
+		if node_eng != nil {
+			node_eng->disconnectNodeOutput(st.raw)
+			node_eng->detachNode(st.raw)
 		}
 		st.raw->release()
 		st.raw = nil
 	}
 
-	// Wait for any in-flight CoreAudio render callback before freeing the stream struct.
-	sync.mutex_lock(&st.render_lock)
-	sync.mutex_unlock(&st.render_lock)
+	// Drain any in-flight CoreAudio RT render callback before freeing the stream struct.
+	for (sync.atomic_load_explicit(&st.rt_state, .Acquire) & ~AUDIO_STREAM_STOPPED_BIT) != 0 {
+		sync.cpu_relax()
+	}
 
 	free(st, st.allocator)
 }
@@ -583,7 +593,7 @@ audio_zero_buffer_list :: proc "contextless" (list: ^AT.BufferList, frames: int)
 	}
 }
 
-@(private = "file")
+@(private)
 audio_stream_render_block :: proc "c" (
 	is_silence: ^bool,
 	timestamp: ^AT.TimeStamp,
@@ -596,7 +606,12 @@ audio_stream_render_block :: proc "c" (
 	if st == nil || frames <= 0 || output_data == nil {
 		return 0
 	}
-	if sync.atomic_load_explicit(&st.stopped, .Acquire) {
+	// Atomically claim an active render slot before checking STOPPED_BIT so teardown cannot
+	// race between the stopped check and render execution, with zero blocking on the RT thread.
+	prev := sync.atomic_add_explicit(&st.rt_state, AUDIO_STREAM_ACTIVE_INC, .Acquire)
+	defer sync.atomic_sub_explicit(&st.rt_state, AUDIO_STREAM_ACTIVE_INC, .Release)
+
+	if (prev & AUDIO_STREAM_STOPPED_BIT) != 0 || st.render_proc == nil {
 		if is_silence != nil {
 			is_silence^ = true
 		}
@@ -605,16 +620,6 @@ audio_stream_render_block :: proc "c" (
 	}
 
 	context = runtime.default_context()
-	sync.mutex_lock(&st.render_lock)
-	defer sync.mutex_unlock(&st.render_lock)
-
-	if sync.atomic_load_explicit(&st.stopped, .Acquire) || st.render_proc == nil {
-		if is_silence != nil {
-			is_silence^ = true
-		}
-		audio_zero_buffer_list(output_data, frames)
-		return 0
-	}
 
 	for offset := 0; offset < frames; offset += AUDIO_STREAM_CHUNK_FRAMES {
 		n := min(AUDIO_STREAM_CHUNK_FRAMES, frames - offset)

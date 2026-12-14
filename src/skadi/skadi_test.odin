@@ -2852,3 +2852,39 @@ test_overlay_ring_buffers_isolated_across_passes :: proc(t: ^testing.T) {
 	testing.expect(t, pixels[left_i + 0] > 220 && pixels[left_i + 2] < 10)
 	testing.expect(t, pixels[right_i + 2] > 220 && pixels[right_i + 0] < 10)
 }
+
+@(test)
+test_audio_stream_stopped_render_outputs_silence_without_invoking_callback :: proc(t: ^testing.T) {
+	called := false
+	cb :: proc(out: [][2]f32, sample_rate: f64, user_data: rawptr) {
+		_ = out
+		_ = sample_rate
+		(^bool)(user_data)^ = true
+	}
+
+	st: Audio_Stream
+	st.render_proc = cb
+	st.user_data = &called
+	st.sample_rate = 48000
+	st.rt_state = AUDIO_STREAM_STOPPED_BIT
+
+	samples := [8]f32{1, 1, 1, 1, 1, 1, 1, 1}
+	list: AT.BufferList
+	list.mNumberBuffers = 1
+	list.mBuffers[0] = AT.Buffer {
+		mNumberChannels = 2,
+		mDataByteSize   = size_of(samples),
+		mData           = &samples[0],
+	}
+
+	is_silence := false
+	status := audio_stream_render_block(&is_silence, nil, 4, &list, &st)
+	testing.expect(t, status == 0)
+	testing.expect(t, is_silence)
+	testing.expect(t, !called)
+	for s in samples {
+		testing.expect_value(t, s, f32(0))
+	}
+	// Active count must be back to 0 (only STOPPED_BIT remains).
+	testing.expect_value(t, st.rt_state, AUDIO_STREAM_STOPPED_BIT)
+}
