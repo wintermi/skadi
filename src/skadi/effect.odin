@@ -46,15 +46,24 @@ ci_filter_destroy :: proc(f: ^Core_Image_Filter) {
 }
 
 // Sets a numeric input parameter on a Core Image filter (e.g. "inputRadius", "inputIntensity").
-ci_filter_set_float :: proc(f: Core_Image_Filter, key: string, value: f64) {
+// Returns false if the filter does not declare `key` in its inputKeys (avoiding NSUnknownKeyException).
+ci_filter_set_float :: proc(f: Core_Image_Filter, key: string, value: f64) -> bool {
 	if f.raw == nil || len(key) == 0 || !is_finite(value) {
-		return
+		return false
 	}
 	scoped_autoreleasepool()
 	ns_key := ns_string_from_odin(key)
 	defer ns_key->release()
+
+	input_keys := intrinsics.objc_send(^NS.Array, f.raw, "inputKeys")
+	if input_keys == nil ||
+	   !intrinsics.objc_send(bool, input_keys, "containsObject:", (^NS.Object)(ns_key)) {
+		return false
+	}
+
 	num := NS.Number.numberWithDouble(cffi.double(value))
 	intrinsics.objc_send(nil, f.raw, "setValue:forKey:", (^NS.Object)(num), ns_key)
+	return true
 }
 
 Effect :: struct {

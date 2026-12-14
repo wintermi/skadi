@@ -2399,7 +2399,16 @@ test_effect_ci_filter_attach_and_clear :: proc(t: ^testing.T) {
 	blur, ok := ci_filter_create("CIGaussianBlur")
 	testing.expect(t, ok)
 	defer ci_filter_destroy(&blur)
-	ci_filter_set_float(blur, "inputRadius", 8.0)
+
+	// Unknown keys and non-finite values must return false without throwing NSUnknownKeyException.
+	testing.expect(t, !ci_filter_set_float(blur, "inputNotARealKey", 4.0))
+	testing.expect(t, !ci_filter_set_float(blur, "inputRadius", math.nan_f64()))
+	testing.expect(t, ci_filter_set_float(blur, "inputRadius", 8.0))
+
+	ns_radius := ns_string_from_odin("inputRadius")
+	defer ns_radius->release()
+	val := intrinsics.objc_send(^NS.Number, blur.raw, "valueForKey:", ns_radius)
+	testing.expect(t, val != nil && math.abs(f64(val->doubleValue()) - 8.0) < 1e-6)
 
 	eff := effect_create()
 	defer node_destroy(&eff)
