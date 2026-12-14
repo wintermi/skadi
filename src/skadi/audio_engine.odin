@@ -139,54 +139,61 @@ audio_engine_enable_offline :: proc(
 	return ok && err == nil
 }
 
-// Pulls `frames` of offline audio from an engine in manual rendering mode into `out_stereo`.
+// Pulls offline audio from an engine in manual rendering mode into `out_stereo`, honoring the
+// engine's configured manual rendering format and chunking by manualRenderingMaximumFrameCount.
 audio_engine_render_offline :: proc(
 	eng: Audio_Engine,
 	out_stereo: [][2]f32,
 	sample_rate := AUDIO_DEFAULT_SAMPLE_RATE,
 ) -> bool {
-	if eng.raw == nil || len(out_stereo) == 0 || !is_positive_finite(sample_rate) {
+	_ = sample_rate
+	if eng.raw == nil || len(out_stereo) == 0 {
 		return false
 	}
 	scoped_autoreleasepool()
-	format := AV.AudioFormat.alloc()->initStandardFormatWithSampleRate(cffi.double(sample_rate), 2)
-	if format == nil {
+
+	format := eng.raw->manualRenderingFormat()
+	max_frames := int(eng.raw->manualRenderingMaximumFrameCount())
+	if format == nil || max_frames <= 0 {
 		return false
 	}
-	defer format->release()
+	ch_count := int(format->channelCount())
+	if ch_count <= 0 {
+		return false
+	}
 
-	pcm := AV.AudioPCMBuffer.alloc()->initWithPCMFormat(
-		format,
-		AV.AudioFrameCount(len(out_stereo)),
-	)
+	chunk_cap := min(len(out_stereo), max_frames)
+	pcm := AV.AudioPCMBuffer.alloc()->initWithPCMFormat(format, AV.AudioFrameCount(chunk_cap))
 	if pcm == nil {
 		return false
 	}
 	defer pcm->release()
 
-	status, err := eng.raw->renderOffline(AV.AudioFrameCount(len(out_stereo)), pcm)
-	if status != .Success || err != nil {
-		return false
-	}
-
-	rendered := int(pcm->frameLength())
-	ch_data := pcm->floatChannelData()
-	if ch_data == nil || rendered <= 0 {
-		for &f in out_stereo {
-			f = {}
+	for offset := 0; offset < len(out_stereo); offset += chunk_cap {
+		want := min(chunk_cap, len(out_stereo) - offset)
+		status, err := eng.raw->renderOffline(AV.AudioFrameCount(want), pcm)
+		if status != .Success || err != nil {
+			return false
 		}
-		return true
-	}
 
-	channels := ([^][^]f32)(ch_data)
-	left := channels[0]
-	right := channels[1]
-	n := min(rendered, len(out_stereo))
-	for i in 0 ..< n {
-		out_stereo[i] = {left[i], right[i]}
-	}
-	for i in n ..< len(out_stereo) {
-		out_stereo[i] = {}
+		rendered := min(int(pcm->frameLength()), want)
+		ch_data := pcm->floatChannelData()
+		if ch_data == nil || rendered <= 0 {
+			for i in 0 ..< want {
+				out_stereo[offset + i] = {}
+			}
+			continue
+		}
+
+		channels := ([^][^]f32)(ch_data)
+		left := channels[0]
+		right := channels[1] if ch_count >= 2 else channels[0]
+		for i in 0 ..< rendered {
+			out_stereo[offset + i] = {left[i], right[i]}
+		}
+		for i in rendered ..< want {
+			out_stereo[offset + i] = {}
+		}
 	}
 	return true
 }

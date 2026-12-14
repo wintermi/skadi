@@ -3026,3 +3026,34 @@ test_audio_voice_pool_oneshot_returns_to_idle_and_reuses_voice :: proc(t: ^testi
 	v1, ok1 := audio_voice_pool_play(pool, buf)
 	testing.expect(t, ok1 && v1 == 0)
 }
+
+@(test)
+test_audio_render_offline_chunks_over_max_frames_and_handles_mono :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	tone :: proc(out: [][2]f32, sample_rate: f64, user_data: rawptr) {
+		_ = sample_rate
+		_ = user_data
+		for &f in out {
+			f = {0.4, 0.4}
+		}
+	}
+	stream, st_ok := audio_stream_create(eng, tone, nil, 44100)
+	testing.expect(t, st_ok)
+	defer audio_stream_destroy(&stream, eng)
+
+	// Enable mono 44.1 kHz offline mode with a small max_frames=256 and pull 600 frames in one call.
+	testing.expect(t, audio_engine_enable_offline(eng, 44100, 1, 256))
+	testing.expect(t, audio_engine_start(eng))
+
+	out: [600][2]f32
+	testing.expect(t, audio_engine_render_offline(eng, out[:]))
+
+	// Tail samples past frame 512 (3rd chunk) must be non-zero and duplicated to both stereo slots.
+	testing.expect(t, math.abs(out[599][0]) > 0.1)
+	testing.expect_value(t, out[599][0], out[599][1])
+}
