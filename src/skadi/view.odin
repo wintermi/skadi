@@ -157,6 +157,39 @@ view_convert_from_scene :: proc(v: View, point: Vec2, s: Scene) -> Vec2 {
 	return cg_point_to_vec2(v.raw->convertPoint_fromScene(vec2_to_cg_point(point), scene_raw(s)))
 }
 
+// Renders a node subtree into an owned SpriteKit texture. Release with texture_destroy.
+view_render_to_texture :: proc(v: View, n: Node) -> (tex: Texture, ok: bool) {
+	if v.raw == nil || n.raw == nil {
+		return {}, false
+	}
+	scoped_autoreleasepool()
+	raw := v.raw->textureFromNode(n.raw)
+	if raw == nil {
+		return {}, false
+	}
+	raw->retain()
+	return Texture{raw = raw}, true
+}
+
+// Renders a cropped region of a node subtree into an owned SpriteKit texture.
+view_render_to_texture_crop :: proc(v: View, n: Node, crop: Rect) -> (tex: Texture, ok: bool) {
+	if v.raw == nil ||
+	   n.raw == nil ||
+	   !is_finite(crop.x) ||
+	   !is_finite(crop.y) ||
+	   !is_positive_finite(crop.width) ||
+	   !is_positive_finite(crop.height) {
+		return {}, false
+	}
+	scoped_autoreleasepool()
+	raw := v.raw->textureFromNode(n.raw, rect_to_cg(crop))
+	if raw == nil {
+		return {}, false
+	}
+	raw->retain()
+	return Texture{raw = raw}, true
+}
+
 view_set_callbacks :: proc(v: View, callbacks: View_Callbacks, cb_context := context) {
 	if v.raw == nil {
 		return

@@ -6,6 +6,11 @@
 
 package skadi
 
+import "base:intrinsics"
+import "base:runtime"
+import cffi "core:c"
+import "core:image"
+import "core:image/png"
 import CG "core:sys/darwin/CoreGraphics"
 import NS "vendor:darwin/AppKit"
 
@@ -16,6 +21,123 @@ Texture :: struct {
 }
 
 #assert(size_of(Texture) == size_of(NS.id))
+
+Texture_Options :: struct {
+	filter:      Texture_Filter,
+	mipmaps:     bool,
+	flipped:     bool,
+	premultiply: bool,
+	// Optional hook invoked on straight RGBA8 pixels (before premultiplication) when loading PNGs.
+	adjust:      proc(pixels: [][4]u8, width, height: int),
+}
+
+TEXTURE_OPTIONS_PNG_DEFAULT :: Texture_Options {
+	filter      = .Linear,
+	mipmaps     = true,
+	flipped     = true, // Top-down PNG rows match SpriteKit's Y-up coordinates when flipped=true.
+	premultiply = true,
+}
+
+// Premultiplies straight RGBA8 pixel bytes in place with rounded integer scaling.
+rgba8_premultiply :: proc(pixels: []u8) {
+	n := len(pixels) / 4
+	for i in 0 ..< n {
+		base := i * 4
+		a := u32(pixels[base + 3])
+		if a == 255 {
+			continue
+		}
+		if a == 0 {
+			pixels[base] = 0
+			pixels[base + 1] = 0
+			pixels[base + 2] = 0
+			continue
+		}
+		pixels[base] = u8((u32(pixels[base]) * a + 127) / 255)
+		pixels[base + 1] = u8((u32(pixels[base + 1]) * a + 127) / 255)
+		pixels[base + 2] = u8((u32(pixels[base + 2]) * a + 127) / 255)
+	}
+}
+
+// Creates a texture from straight (un-premultiplied) RGBA8 pixel bytes, premultiplying into a
+// temporary buffer before uploading to SpriteKit.
+texture_create_rgba8_straight :: proc(
+	pixels: []u8,
+	width, height: int,
+	opts := Texture_Options {
+		filter = .Linear,
+		mipmaps = false,
+		flipped = false,
+		premultiply = true,
+	},
+) -> (
+	tex: Texture,
+	ok: bool,
+) {
+	if width <= 0 || height <= 0 || width > len(pixels) / 4 / height {
+		return {}, false
+	}
+	expected := width * height * 4
+	buf := make([]u8, expected, context.temp_allocator)
+	defer delete(buf, context.temp_allocator)
+	copy(buf, pixels[:expected])
+
+	if opts.adjust != nil {
+		opts.adjust(([^][4]u8)(raw_data(buf))[:width * height], width, height)
+	}
+	if opts.premultiply {
+		rgba8_premultiply(buf)
+	}
+
+	tex, ok = texture_create_rgba8(buf, width, height, opts.flipped)
+	if !ok {
+		return {}, false
+	}
+	texture_set_filtering(tex, opts.filter)
+	texture_set_uses_mipmaps(tex, opts.mipmaps)
+	return tex, true
+}
+
+// Decodes an in-memory PNG byte slice (via core:image/png) into an owned SpriteKit texture.
+texture_create_png :: proc(
+	png_bytes: []u8,
+	opts := TEXTURE_OPTIONS_PNG_DEFAULT,
+) -> (
+	tex: Texture,
+	ok: bool,
+) {
+	if len(png_bytes) == 0 {
+		return {}, false
+	}
+	img, err := png.load_from_bytes(png_bytes, {.alpha_add_if_missing}, context.temp_allocator)
+	if err != nil || img == nil {
+		return {}, false
+	}
+	defer image.destroy(img, context.temp_allocator)
+
+	if img.width <= 0 || img.height <= 0 || img.channels != 4 || img.depth != 8 {
+		return {}, false
+	}
+	expected := img.width * img.height * 4
+	if len(img.pixels) < expected {
+		return {}, false
+	}
+	pixels := img.pixels[:expected]
+	if opts.adjust != nil {
+		opts.adjust(([^][4]u8)(raw_data(pixels))[:img.width * img.height], img.width, img.height)
+	}
+	if opts.premultiply {
+		rgba8_premultiply(pixels)
+	}
+
+	tex, ok = texture_create_rgba8(pixels, img.width, img.height, opts.flipped)
+	if !ok {
+		return {}, false
+	}
+	texture_set_filtering(tex, opts.filter)
+	texture_set_uses_mipmaps(tex, opts.mipmaps)
+	return tex, true
+}
 
 texture_create_image :: proc(name: string) -> (tex: Texture, ok: bool) {
 	if len(name) == 0 {
@@ -193,4 +315,64 @@ mutable_texture_create :: proc(size: Size) -> (tex: Mutable_Texture, ok: bool) {
 		return {}, false
 	}
 	return Mutable_Texture{texture = Texture{raw = raw}}, true
+}
+
+Mutable_Texture_Write_Proc :: proc(pixels: []u8, user_data: rawptr)
+
+@(private = "file")
+Mutable_Texture_Write_Ctx :: struct {
+	fn:        Mutable_Texture_Write_Proc,
+	user_data: rawptr,
+	ctx:       runtime.Context,
+}
+
+@(private = "file")
+mutable_texture_modify_block :: proc "c" (
+	pixel_data: rawptr,
+	length_in_bytes: cffi.size_t,
+	write_ctx: ^Mutable_Texture_Write_Ctx,
+) {
+	if write_ctx == nil || write_ctx.fn == nil || pixel_data == nil || length_in_bytes == 0 {
+		return
+	}
+	context = write_ctx.ctx
+	pixels := ([^]u8)(pixel_data)[:int(length_in_bytes)]
+	write_ctx.fn(pixels, write_ctx.user_data)
+}
+
+// Invokes `writer` with mutable access to the texture's raw RGBA8 backing bytes.
+mutable_texture_write :: proc(
+	t: Mutable_Texture,
+	writer: Mutable_Texture_Write_Proc,
+	user_data: rawptr = nil,
+) -> bool {
+	if t.raw == nil || writer == nil {
+		return false
+	}
+	write_ctx := Mutable_Texture_Write_Ctx {
+		fn        = writer,
+		user_data = user_data,
+		ctx       = context,
+	}
+	block := intrinsics.objc_block(&write_ctx, mutable_texture_modify_block)
+	mutable_texture_raw(t)->modifyPixelDataWithBlock(block)
+	return true
+}
+
+// Copies tightly packed RGBA8 bytes into a Mutable_Texture, clipping to the smaller length.
+mutable_texture_upload_rgba8 :: proc(t: Mutable_Texture, pixels: []u8) -> bool {
+	if t.raw == nil || len(pixels) == 0 {
+		return false
+	}
+	Src :: struct {
+		bytes: []u8,
+	}
+	src := Src {
+		bytes = pixels,
+	}
+	return mutable_texture_write(t, proc(dst: []u8, ud: rawptr) {
+			s := (^Src)(ud)
+			n := min(len(dst), len(s.bytes))
+			copy(dst[:n], s.bytes[:n])
+		}, &src)
 }

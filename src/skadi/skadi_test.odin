@@ -2098,3 +2098,289 @@ test_audio_bus_dsp_inserts_and_scene_engine_interop :: proc(t: ^testing.T) {
 	_, bad_eq := audio_bus_attach_eq(&bus, eng, 0)
 	testing.expect(t, !bad_eq)
 }
+
+@(test)
+test_texture_premultiply_png_decode_mutable_write_and_view_snapshot :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Premultiply edge cases: alpha=128 rounds cleanly, alpha=0 zeroes RGB, alpha=255 untouched.
+	px := [12]u8{200, 100, 50, 128, 255, 128, 64, 0, 10, 20, 30, 255}
+	rgba8_premultiply(px[:])
+	testing.expect_value(t, px, [12]u8{100, 50, 25, 128, 0, 0, 0, 0, 10, 20, 30, 255})
+
+	// Valid 2x2 RGBA8 PNG bytes.
+	png_2x2 := [?]u8 {
+		0x89,
+		0x50,
+		0x4E,
+		0x47,
+		0x0D,
+		0x0A,
+		0x1A,
+		0x0A,
+		0x00,
+		0x00,
+		0x00,
+		0x0D,
+		0x49,
+		0x48,
+		0x44,
+		0x52,
+		0x00,
+		0x00,
+		0x00,
+		0x02,
+		0x00,
+		0x00,
+		0x00,
+		0x02,
+		0x08,
+		0x06,
+		0x00,
+		0x00,
+		0x00,
+		0x72,
+		0xB6,
+		0x0D,
+		0x24,
+		0x00,
+		0x00,
+		0x00,
+		0x14,
+		0x49,
+		0x44,
+		0x41,
+		0x54,
+		0x78,
+		0x9C,
+		0x63,
+		0x38,
+		0x91,
+		0x62,
+		0xD4,
+		0xF0,
+		0x9F,
+		0x81,
+		0x01,
+		0x82,
+		0x80,
+		0xC4,
+		0x7F,
+		0x00,
+		0x3E,
+		0x67,
+		0x06,
+		0xDA,
+		0xE0,
+		0x3D,
+		0xFD,
+		0x04,
+		0x00,
+		0x00,
+		0x00,
+		0x00,
+		0x49,
+		0x45,
+		0x4E,
+		0x44,
+		0xAE,
+		0x42,
+		0x60,
+		0x82,
+	}
+
+	// Reject empty and corrupted PNG payloads.
+	_, bad_empty := texture_create_png(nil)
+	testing.expect(t, !bad_empty)
+	_, bad_corrupt := texture_create_png([]u8{1, 2, 3, 4, 5})
+	testing.expect(t, !bad_corrupt)
+
+	// Decode PNG with custom adjust hook, nearest filtering, and mipmaps enabled.
+	@(static) adjust_seen_pixels: int
+	adjust_seen_pixels = 0
+	opts := TEXTURE_OPTIONS_PNG_DEFAULT
+	opts.filter = .Nearest
+	opts.adjust = proc(pixels: [][4]u8, w, h: int) {
+		adjust_seen_pixels = len(pixels) + w * 100 + h * 10
+		pixels[0][0] = 255
+	}
+	png_tex, png_ok := texture_create_png(png_2x2[:], opts)
+	testing.expect(t, png_ok)
+	defer texture_destroy(&png_tex)
+	testing.expect_value(t, texture_size(png_tex), Size{2, 2})
+	testing.expect_value(t, texture_filtering(png_tex), Texture_Filter.Nearest)
+	testing.expect(t, texture_uses_mipmaps(png_tex))
+	testing.expect_value(t, adjust_seen_pixels, 4 + 200 + 20)
+
+	// Straight-alpha upload helper.
+	straight := [16]u8{200, 100, 50, 128, 255, 255, 255, 255, 0, 0, 0, 0, 10, 20, 30, 255}
+	st_tex, st_ok := texture_create_rgba8_straight(straight[:], 2, 2)
+	testing.expect(t, st_ok)
+	defer texture_destroy(&st_tex)
+	testing.expect_value(t, texture_size(st_tex), Size{2, 2})
+
+	// Mutable_Texture write block must run with exact backing byte length.
+	mut, mut_ok := mutable_texture_create({8, 4})
+	testing.expect(t, mut_ok)
+	defer texture_destroy(&mut)
+
+	wrote_len := 0
+	testing.expect(t, mutable_texture_write(mut, proc(pixels: []u8, ud: rawptr) {
+				(^int)(ud)^ = len(pixels)
+				for &b in pixels {
+					b = 255
+				}
+			}, &wrote_len))
+	testing.expect_value(t, wrote_len, 8 * 4 * 4)
+	testing.expect(t, mutable_texture_upload_rgba8(mut, straight[:]))
+
+	// SKView textureFromNode snapshot + crop validation.
+	view := view_create(Rect{0, 0, 128, 128})
+	defer view_destroy(&view)
+	box := sprite_create_color(COLOR_RED, {32, 24})
+	defer node_destroy(&box)
+
+	snap, snap_ok := view_render_to_texture(view, box)
+	testing.expect(t, snap_ok)
+	defer texture_destroy(&snap)
+	testing.expect(t, texture_size(snap).width > 0 && texture_size(snap).height > 0)
+
+	_, bad_crop := view_render_to_texture_crop(view, box, Rect{0, 0, 0, 16})
+	testing.expect(t, !bad_crop)
+	_, nan_crop := view_render_to_texture_crop(view, box, Rect{math.nan_f64(), 0, 16, 16})
+	testing.expect(t, !nan_crop)
+
+	cropped, crop_ok := view_render_to_texture_crop(view, box, Rect{-8, -8, 16, 16})
+	testing.expect(t, crop_ok)
+	defer texture_destroy(&cropped)
+	testing.expect(t, texture_size(cropped).width > 0)
+}
+
+@(test)
+test_sprite_pool_recycling_hiding_and_capacity :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	_, bad_cap := sprite_pool_create(0)
+	testing.expect(t, !bad_cap)
+
+	pool, ok := sprite_pool_create(3)
+	testing.expect(t, ok)
+	defer sprite_pool_destroy(&pool)
+	testing.expect_value(t, sprite_pool_capacity(pool), 3)
+
+	// Frame 1: emit up to capacity; 4th emit fails cleanly.
+	sprite_pool_begin_frame(pool)
+	p := SPRITE_EMIT_DEFAULT
+	p.size = {16, 16}
+	s0, ok0 := sprite_pool_emit(pool, p)
+	s1, ok1 := sprite_pool_emit(pool, p)
+	s2, ok2 := sprite_pool_emit(pool, p)
+	_, ok3 := sprite_pool_emit(pool, p)
+	sprite_pool_end_frame(pool)
+
+	testing.expect(t, ok0 && ok1 && ok2 && !ok3)
+	testing.expect_value(t, sprite_pool_active_count(pool), 3)
+	testing.expect(t, !node_hidden(s0) && !node_hidden(s1) && !node_hidden(s2))
+
+	// Frame 2: emit 1 sprite — reuses exact s0 handle and hides s1, s2.
+	sprite_pool_begin_frame(pool)
+	p.position = {42, 99}
+	s0_again, again_ok := sprite_pool_emit(pool, p)
+	sprite_pool_end_frame(pool)
+
+	testing.expect(t, again_ok && s0_again.raw == s0.raw)
+	testing.expect_value(t, sprite_pool_active_count(pool), 1)
+	testing.expect_value(t, node_position(s0_again), Vec2{42, 99})
+	testing.expect(t, !node_hidden(s0) && node_hidden(s1) && node_hidden(s2))
+
+	// Clear hides remaining active sprites.
+	sprite_pool_clear(pool)
+	testing.expect_value(t, sprite_pool_active_count(pool), 0)
+	testing.expect(t, node_hidden(s0))
+
+	sprite_pool_destroy(&pool)
+	testing.expect(t, pool == nil)
+}
+
+@(test)
+test_bitmap_font_measure_fit_sheet_switching_and_diffing :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	pixels: [16 * 8 * 4]u8
+	for &b in pixels {
+		b = 255
+	}
+	small_tex, ok1 := texture_create_rgba8(pixels[:], 16, 8)
+	testing.expect(t, ok1)
+	defer texture_destroy(&small_tex)
+
+	large_tex, ok2 := texture_create_rgba8(pixels[:], 16, 8)
+	testing.expect(t, ok2)
+	defer texture_destroy(&large_tex)
+
+	// 4x2 grid of 8 glyphs 'A'..'H', base_size=20, advance=16, line_height=24, space=9.6.
+	font, fok := bitmap_font_create_grid(small_tex, 4, 2, 'A', 8, 20.0, 0.8)
+	testing.expect(t, fok)
+	defer bitmap_font_destroy(&font)
+
+	// Fallback glyph and non-ASCII glyph in extra map.
+	testing.expect(
+		t,
+		bitmap_font_set_fallback_glyph(
+			font,
+			Bitmap_Glyph{uv_rect = {0, 0, 0.25, 0.5}, size = {20, 20}, advance = 16},
+		),
+	)
+	testing.expect(
+		t,
+		bitmap_font_set_glyph(
+			font,
+			'é',
+			Bitmap_Glyph{uv_rect = {0.25, 0, 0.25, 0.5}, size = {20, 20}, advance = 12},
+		),
+	)
+	testing.expect(t, bitmap_font_set_large_sheet(font, large_tex, 40.0))
+
+	// Single-line, non-ASCII, tracking, and multi-line measurement.
+	m1 := bitmap_font_measure(font, "AB", 20.0)
+	testing.expect(t, math.abs(m1.width - 32.0) < 1e-5 && math.abs(m1.height - 20.0) < 1e-5)
+
+	m_track := bitmap_font_measure(font, "Aé?", 20.0, 2.0)
+	testing.expect(t, math.abs(m_track.width - (16.0 + 2.0 + 12.0 + 2.0 + 16.0)) < 1e-5)
+
+	m_multi := bitmap_font_measure(font, "AB\nABCD", 20.0)
+	testing.expect(
+		t,
+		math.abs(m_multi.width - 64.0) < 1e-5 && math.abs(m_multi.height - 44.0) < 1e-5,
+	)
+
+	// Fit size leaves short text unchanged and shrinks wide text proportionally.
+	testing.expect(t, math.abs(bitmap_font_fit_size(font, "AB", 20.0, 100.0) - 20.0) < 1e-5)
+	testing.expect(t, math.abs(bitmap_font_fit_size(font, "ABCD", 20.0, 32.0) - 10.0) < 1e-5)
+
+	// Bitmap_Text layout, centering, diffing no-op, and DPI-aware large sheet switch.
+	bt, bok := bitmap_text_create(font, 16)
+	testing.expect(t, bok)
+	defer bitmap_text_destroy(&bt)
+
+	bitmap_text_set(bt, "AB", 20.0, COLOR_YELLOW, .Center, 0.0, 1.0)
+	testing.expect_value(t, bitmap_text_glyph_count(bt), 2)
+	testing.expect_value(t, bt.layout_count, 1)
+	testing.expect(t, !bt.cached_use_large)
+	testing.expect_value(t, node_position(bt.pool.slots[0].sprite), Vec2{-16, 0})
+	testing.expect_value(t, node_position(bt.pool.slots[1].sprite), Vec2{0, 0})
+
+	// Calling with identical inputs must be a zero-work no-op.
+	bitmap_text_set(bt, "AB", 20.0, COLOR_YELLOW, .Center, 0.0, 1.0)
+	testing.expect_value(t, bt.layout_count, 1)
+
+	// Raising pixel_scale so size * pixel_scale >= 40 triggers rebuild using large sheet.
+	bitmap_text_set(bt, "AB", 20.0, COLOR_YELLOW, .Center, 0.0, 2.0)
+	testing.expect_value(t, bt.layout_count, 2)
+	testing.expect(t, bt.cached_use_large)
+
+	// Right alignment shifts both glyphs left of origin.
+	bitmap_text_set(bt, "AB", 20.0, COLOR_YELLOW, .Right, 0.0, 2.0)
+	testing.expect_value(t, node_position(bt.pool.slots[0].sprite), Vec2{-32, 0})
+	testing.expect_value(t, node_position(bt.pool.slots[1].sprite), Vec2{-16, 0})
+}

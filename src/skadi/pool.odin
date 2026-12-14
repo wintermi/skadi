@@ -1,0 +1,245 @@
+#+build darwin:default
+//*******************************************************************
+//  Copyright (c) 2026 Matthew Winter
+//  SPDX-License-Identifier: MIT
+//*******************************************************************
+
+package skadi
+
+import "base:runtime"
+
+import SK "../spritekit"
+
+Sprite_Emit_Params :: struct {
+	texture:     Texture,
+	position:    Vec2,
+	size:        Size, // When <= 0 and texture is set, uses texture_size(texture).
+	anchor:      Vec2,
+	rotation:    f64,
+	scale:       Vec2, // When {0, 0}, defaults to {1, 1}.
+	color:       Color,
+	color_blend: f64,
+	alpha:       f64,
+	blend_mode:  Blend_Mode,
+	z_position:  f64,
+	shader:      Shader,
+}
+
+SPRITE_EMIT_DEFAULT :: Sprite_Emit_Params {
+	anchor      = {0.5, 0.5},
+	scale       = {1, 1},
+	color       = COLOR_WHITE,
+	color_blend = 0.0,
+	alpha       = 1.0,
+	blend_mode  = .Alpha,
+}
+
+@(private = "file")
+Pool_Slot :: struct {
+	sprite:      Sprite,
+	texture:     ^SK.Texture,
+	shader:      ^SK.Shader,
+	blend_mode:  Blend_Mode,
+	anchor:      Vec2,
+	color:       Color,
+	color_blend: f64,
+	color_valid: bool,
+}
+
+// Pre-allocates a fixed pool of Sprite nodes under `root` for zero-allocation transient visuals
+// (particles, sparks, rain, trails, projectiles, glints). Add `sprite_pool_root(pool)` to your
+// scene/layer, then call begin_frame -> emit... -> end_frame each update.
+Sprite_Pool :: struct {
+	root:        Node,
+	slots:       []Pool_Slot,
+	active:      int,
+	prev_active: int,
+	default_tex: Texture,
+	allocator:   runtime.Allocator,
+}
+
+sprite_pool_create :: proc(
+	capacity: int,
+	default_texture := Texture{},
+	allocator := context.allocator,
+) -> (
+	pool: ^Sprite_Pool,
+	ok: bool,
+) {
+	if capacity <= 0 {
+		return nil, false
+	}
+	scoped_autoreleasepool()
+
+	root := node_create()
+	if root.raw == nil {
+		return nil, false
+	}
+
+	p := new(Sprite_Pool, allocator)
+	p.root = root
+	p.slots = make([]Pool_Slot, capacity, allocator)
+	p.allocator = allocator
+	if default_texture.raw != nil {
+		p.default_tex = texture_retain(default_texture)
+	}
+
+	for &slot in p.slots {
+		sp: Sprite
+		if default_texture.raw != nil {
+			sp = sprite_create_texture(default_texture)
+		} else {
+			sp = sprite_create_color(COLOR_WHITE, {1, 1})
+		}
+		node_set_hidden(sp, true)
+		node_add_child(root, sp)
+		slot = Pool_Slot {
+			sprite      = sp,
+			texture     = default_texture.raw,
+			blend_mode  = .Alpha,
+			anchor      = {0.5, 0.5},
+			color       = COLOR_WHITE,
+			color_blend = 0.0,
+			color_valid = true,
+		}
+	}
+
+	return p, true
+}
+
+sprite_pool_destroy :: proc(pool_ptr: ^^Sprite_Pool) {
+	if pool_ptr == nil || pool_ptr^ == nil {
+		return
+	}
+	p := pool_ptr^
+	pool_ptr^ = nil
+
+	node_remove_from_parent(p.root)
+	for &slot in p.slots {
+		node_destroy(&slot.sprite)
+	}
+	delete(p.slots, p.allocator)
+	texture_destroy(&p.default_tex)
+	node_destroy(&p.root)
+	free(p, p.allocator)
+}
+
+sprite_pool_root :: proc(pool: ^Sprite_Pool) -> Node {
+	if pool == nil {
+		return {}
+	}
+	return pool.root
+}
+
+sprite_pool_capacity :: proc(pool: ^Sprite_Pool) -> int {
+	if pool == nil {
+		return 0
+	}
+	return len(pool.slots)
+}
+
+sprite_pool_active_count :: proc(pool: ^Sprite_Pool) -> int {
+	if pool == nil {
+		return 0
+	}
+	return pool.active
+}
+
+sprite_pool_begin_frame :: proc(pool: ^Sprite_Pool) {
+	if pool == nil {
+		return
+	}
+	pool.active = 0
+}
+
+// Acquires the next pooled Sprite, applies `params`, and unhides it. Returns ok=false if full.
+sprite_pool_emit :: proc(
+	pool: ^Sprite_Pool,
+	params: Sprite_Emit_Params,
+) -> (
+	sp: Sprite,
+	ok: bool,
+) {
+	if pool == nil || pool.active >= len(pool.slots) {
+		return {}, false
+	}
+
+	slot := &pool.slots[pool.active]
+	pool.active += 1
+	sp = slot.sprite
+
+	tex := params.texture if params.texture.raw != nil else pool.default_tex
+	if tex.raw != slot.texture {
+		sprite_set_texture(sp, tex)
+		slot.texture = tex.raw
+	}
+
+	size := params.size
+	if (!is_positive_finite(size.width) || !is_positive_finite(size.height)) && tex.raw != nil {
+		size = texture_size(tex)
+	}
+	if is_positive_finite(size.width) && is_positive_finite(size.height) {
+		sprite_set_size(sp, size)
+	}
+
+	if params.anchor != slot.anchor {
+		sprite_set_anchor_point(sp, params.anchor)
+		slot.anchor = params.anchor
+	}
+
+	scale := params.scale
+	if scale.x == 0 && scale.y == 0 {
+		scale = {1, 1}
+	}
+
+	node_set_position(sp, params.position)
+	node_set_rotation(sp, params.rotation)
+	node_set_scale_xy(sp, scale)
+	node_set_alpha(sp, params.alpha)
+	node_set_z_position(sp, params.z_position)
+
+	if !slot.color_valid || params.color != slot.color {
+		sprite_set_color(sp, params.color)
+		slot.color = params.color
+		slot.color_valid = true
+	}
+	if params.color_blend != slot.color_blend {
+		sprite_set_color_blend_factor(sp, params.color_blend)
+		slot.color_blend = params.color_blend
+	}
+	if params.blend_mode != slot.blend_mode {
+		sprite_set_blend_mode(sp, params.blend_mode)
+		slot.blend_mode = params.blend_mode
+	}
+	if params.shader.raw != slot.shader {
+		sprite_set_shader(sp, params.shader)
+		slot.shader = params.shader.raw
+	}
+
+	node_set_hidden(sp, false)
+	return sp, true
+}
+
+// Hides any sprites that were visible on the previous frame but not emitted this frame.
+sprite_pool_end_frame :: proc(pool: ^Sprite_Pool) {
+	if pool == nil {
+		return
+	}
+	for i in pool.active ..< pool.prev_active {
+		node_set_hidden(pool.slots[i].sprite, true)
+	}
+	pool.prev_active = pool.active
+}
+
+// Hides every active sprite immediately and resets counters.
+sprite_pool_clear :: proc(pool: ^Sprite_Pool) {
+	if pool == nil {
+		return
+	}
+	limit := max(pool.active, pool.prev_active)
+	for i in 0 ..< limit {
+		node_set_hidden(pool.slots[i].sprite, true)
+	}
+	pool.active = 0
+	pool.prev_active = 0
+}

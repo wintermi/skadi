@@ -78,9 +78,11 @@ Skadi is structured in two cleanly separated layers so consumers can import a si
   - `Audio_Buffer` (in-memory stereo/mono float32 and file decoding via `AVAudioFile`) and polyphonic `Audio_Voice_Pool` (`AVAudioPlayerNode` + `AVAudioUnitVarispeed`) with dynamic volume, pan, pitch/rate, and round-robin voice stealing.
   - Offline-rendered `AVAudioEngine` behavioural tests in `src/skadi/skadi_test.odin` and interactive demo in `examples/audio/`.
 
-- [ ] **Milestone 9 — Textures, Mutable GPU Data, Pooling & Bitmap Fonts**
-  - In-memory PNG texture decoding (`core:image/png`) with straight-to-premultiplied RGBA8 conversion, `Mutable_Texture` safe write blocks, and `view_render_to_texture`.
-  - Zero-allocation `Sprite_Pool` for transient per-frame visuals and custom `Bitmap_Text` sprite-sheet font rendering.
+- [x] **Milestone 9 — Textures, Mutable GPU Data, Pooling & Bitmap Fonts**
+  - Texture pipeline upgrades (`src/skadi/texture.odin`, `src/skadi/view.odin`): `rgba8_premultiply`, `texture_create_rgba8_straight`, in-memory `texture_create_png` (`core:image/png` with optional straight-RGBA pixel `adjust` hook, mipmaps, and filtering), `mutable_texture_write` / `mutable_texture_upload_rgba8` (`SKMutableTexture` block bridge via `intrinsics.objc_block`), and `view_render_to_texture` / `view_render_to_texture_crop`.
+  - Zero-allocation `Sprite_Pool` (`src/skadi/pool.odin`) for transient per-frame visuals with cached per-slot state and delta hiding.
+  - Custom `Bitmap_Font` and diffing `Bitmap_Text` (`src/skadi/bitmap_font.odin`) with top-down grid construction, cached sub-textures, ASCII fast path + UTF-8 map + fallback glyph, multi-line measurement/fitting, alignment, and DPI-aware large-sheet switching.
+  - Behavioural tests in `src/skadi/skadi_test.odin`.
 
 - [ ] **Milestone 10 — Metal Post-Processing Pipeline & Advanced 2D Lighting**
   - Optional `.Metal_Pipeline` backend in `App_Config` (`MTKView` + `SKRenderer`) rendering into an offscreen `RGBA16Float` HDR target.
