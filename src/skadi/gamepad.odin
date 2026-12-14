@@ -81,6 +81,7 @@ Gamepad_Snapshot :: struct {
 Gamepad_Slot :: struct {
 	raw:                  ^GC.Controller,
 	haptic_engine:        ^CH.HapticEngine,
+	haptic_player:        ^CH.HapticPatternPlayer,
 	connected:            bool,
 	just_connected:       bool,
 	just_disconnected:    bool,
@@ -623,8 +624,21 @@ gamepad_rumble :: proc(
 		return false
 	}
 
+	// Stop and release any previous active player before starting the replacement.
+	if s.haptic_player != nil {
+		_, _ = s.haptic_player->stopAtTime(0)
+		s.haptic_player->release()
+		s.haptic_player = nil
+	}
+
 	ok, start_err := player->startAtTime(0)
-	return ok && start_err == nil
+	if !ok || start_err != nil {
+		return false
+	}
+	// Retain player so continuous rumble outlives the scoped autorelease pool.
+	player->retain()
+	s.haptic_player = player
+	return true
 }
 
 gamepad_rumble_stop :: proc(mgr: ^Gamepad_Manager, slot := 0) {
@@ -635,8 +649,11 @@ gamepad_rumble_stop :: proc(mgr: ^Gamepad_Manager, slot := 0) {
 	sync.mutex_lock(&mgr.lock)
 	defer sync.mutex_unlock(&mgr.lock)
 
-	if engine := mgr.slots[slot].haptic_engine; engine != nil {
-		engine->stopWithCompletionHandler(nil)
+	s := &mgr.slots[slot]
+	if s.haptic_player != nil {
+		_, _ = s.haptic_player->stopAtTime(0)
+		s.haptic_player->release()
+		s.haptic_player = nil
 	}
 }
 
@@ -692,6 +709,11 @@ slot_has_activity :: proc(slot: ^Gamepad_Slot) -> bool {
 
 @(private = "file")
 gamepad_slot_clear :: proc(slot: ^Gamepad_Slot, allocator: runtime.Allocator) {
+	if slot.haptic_player != nil {
+		_, _ = slot.haptic_player->stopAtTime(0)
+		slot.haptic_player->release()
+		slot.haptic_player = nil
+	}
 	if slot.haptic_engine != nil {
 		slot.haptic_engine->stopWithCompletionHandler(nil)
 		slot.haptic_engine->release()
