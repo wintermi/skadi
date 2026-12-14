@@ -612,11 +612,11 @@ post_pipeline_execute :: proc(
 			}
 		}
 
-		// Additive upsample chain.
+		// Additive upsample chain (dual-filter Kawase uses half-texel offsets of the lower mip).
 		for i := bloom_levels - 2; i >= 0; i -= 1 {
 			lower := pp.bloom_tex[i + 1]
 			tu := Bloom_Texel_Uniforms {
-				texel = {1.0 / f32(lower->width()), 1.0 / f32(lower->height()), 0, 0},
+				texel = {0.5 / f32(lower->width()), 0.5 / f32(lower->height()), 0, 0},
 			}
 			if !encode_post_pass(
 				cmd_buf,
