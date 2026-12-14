@@ -259,6 +259,11 @@ gamepad_manager_destroy :: proc(mgr_ptr: ^^Gamepad_Manager) {
 
 	if mgr.observer != nil {
 		NS.NotificationCenter.defaultCenter()->removeObserver(mgr.observer)
+		// Synchronize with any notification callback already in flight before freeing mgr.
+		ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(mgr.observer))
+		sync.mutex_lock(&ivars.lock)
+		ivars.mgr = nil
+		sync.mutex_unlock(&ivars.lock)
 		mgr.observer->release()
 		mgr.observer = nil
 	}
@@ -986,7 +991,8 @@ gamepad_manager_detach :: proc(
 
 @(private = "file")
 Gamepad_Observer_Ivars :: struct {
-	mgr: ^Gamepad_Manager,
+	lock: sync.Mutex,
+	mgr:  ^Gamepad_Manager,
 }
 
 @(private = "file")
@@ -996,6 +1002,8 @@ gamepad_observer_mutex: sync.Mutex
 gamepad_observer_class :: proc "c" () -> ObjC.Class {
 	on_connect :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, notification: ^NS.Notification) {
 		ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(self))
+		sync.mutex_lock(&ivars.lock)
+		defer sync.mutex_unlock(&ivars.lock)
 		if ivars.mgr == nil || notification == nil {
 			return
 		}
@@ -1006,6 +1014,8 @@ gamepad_observer_class :: proc "c" () -> ObjC.Class {
 	}
 	on_disconnect :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, notification: ^NS.Notification) {
 		ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(self))
+		sync.mutex_lock(&ivars.lock)
+		defer sync.mutex_unlock(&ivars.lock)
 		if ivars.mgr == nil || notification == nil {
 			return
 		}

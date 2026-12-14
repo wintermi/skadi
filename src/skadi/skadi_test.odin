@@ -2888,3 +2888,24 @@ test_audio_stream_stopped_render_outputs_silence_without_invoking_callback :: pr
 	// Active count must be back to 0 (only STOPPED_BIT remains).
 	testing.expect_value(t, st.rt_state, AUDIO_STREAM_STOPPED_BIT)
 }
+
+@(test)
+test_gamepad_observer_safely_noops_after_manager_destroy :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	mgr := gamepad_manager_create()
+	testing.expect(t, mgr != nil && mgr.observer != nil)
+
+	// Retain observer to simulate an in-flight NSNotificationCenter dispatch outliving destroy.
+	obs := mgr.observer
+	obs->retain()
+	defer obs->release()
+
+	gamepad_manager_destroy(&mgr)
+	testing.expect(t, mgr == nil)
+
+	// Late connect/disconnect notifications on the retained observer must cleanly no-op.
+	notif := NS.Notification.notificationWithName(GC.ControllerDidConnectNotification, nil)
+	intrinsics.objc_send(nil, obs, "controllerDidConnect:", notif)
+	intrinsics.objc_send(nil, obs, "controllerDidDisconnect:", notif)
+}
