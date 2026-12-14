@@ -436,11 +436,16 @@ trigger_nova :: proc(g: ^Game_State) {
 
 @(private = "file")
 kill_enemy :: proc(g: ^Game_State, e: ^Enemy, split: bool) {
+	// Snapshot enemy fields before clearing/spawning so splitting cannot alias e^.
+	pos := e.pos
+	kind := e.kind
+	radius := e.radius
 	e.active = false
+
 	pts := 100
 	col := skadi.color_rgba(1.0, 0.35, 0.55, 1.0)
 	crystals := 1
-	switch e.kind {
+	switch kind {
 	case .Chaser:
 		pts = 100
 		col = skadi.color_rgba(1.0, 0.35, 0.55, 1.0)
@@ -452,32 +457,32 @@ kill_enemy :: proc(g: ^Game_State, e: ^Enemy, split: bool) {
 		pts = 350
 		col = skadi.color_rgba(1.0, 0.72, 0.25, 1.0)
 		crystals = 3
-		if split {
-			spawn_enemy(g, .Chaser, e.pos + {-20, 0}, 0.2)
-			spawn_enemy(g, .Chaser, e.pos + {20, 0}, 0.2)
-		}
 	}
 
 	g.score += pts * g.multiplier
 	g.best_score = max(g.best_score, g.score)
 	g.combo_timer = 3.2
 	for _ in 0 ..< crystals {
-		spawn_crystal(g, e.pos, 50)
+		spawn_crystal(g, pos, 50)
 	}
 
-	spawn_particles(g, e.pos, 20, 120, 440, 8, 22, 0.22, 0.55, col)
-	spawn_ring(g, e.pos, e.radius * 3.0, 0.28, col)
-	if e.kind == .Brute {
-		spawn_shockwave(g, e.pos, 260.0, 18.0, 0.45)
+	spawn_particles(g, pos, 20, 120, 440, 8, 22, 0.22, 0.55, col)
+	spawn_ring(g, pos, radius * 3.0, 0.28, col)
+	if kind == .Brute {
+		spawn_shockwave(g, pos, 260.0, 18.0, 0.45)
 		g.shake = max(g.shake, 11.0)
-		g.hit_stop = 0.03
+		g.hit_stop = max(g.hit_stop, 0.03)
 		emit_rumble(g, 0.75, 0.5, 0.2)
+		if split {
+			spawn_enemy(g, .Chaser, pos + {-20, 0}, 0.2)
+			spawn_enemy(g, .Chaser, pos + {20, 0}, 0.2)
+		}
 	} else {
 		g.shake = max(g.shake, 5.0)
 		emit_rumble(g, 0.35, 0.7, 0.08)
 	}
 	pitch := clamp(f32(g.multiplier - 1) * 0.6, -2, 8)
-	emit_sfx(g, .Kill, e.pos.x, 0.75, pitch)
+	emit_sfx(g, .Kill, pos.x, 0.75, pitch)
 }
 
 game_step :: proc(g: ^Game_State, dt: f64, ctrl: Control_Input) {
@@ -683,6 +688,7 @@ game_step :: proc(g: ^Game_State, dt: f64, ctrl: Control_Input) {
 		e.pos.y = clamp(e.pos.y, ARENA_MARGIN + e.radius, ARENA_H - ARENA_MARGIN - e.radius)
 
 		// Bullet vs Enemy.
+		killed := false
 		for &b in g.bullets {
 			if !b.active {
 				continue
@@ -696,6 +702,7 @@ game_step :: proc(g: ^Game_State, dt: f64, ctrl: Control_Input) {
 				e.vel += b.vel * 0.12
 				if e.hp <= 0 {
 					kill_enemy(g, &e, split = true)
+					killed = true
 					break
 				} else {
 					spawn_particles(
@@ -714,7 +721,7 @@ game_step :: proc(g: ^Game_State, dt: f64, ctrl: Control_Input) {
 				}
 			}
 		}
-		if !e.active {
+		if killed || !e.active {
 			continue
 		}
 
