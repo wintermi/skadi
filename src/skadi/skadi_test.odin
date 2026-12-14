@@ -15,6 +15,7 @@ import CG "core:sys/darwin/CoreGraphics"
 import ObjC "core:sys/darwin/ObjectiveC"
 import "core:testing"
 import "core:thread"
+import "core:time"
 import AV "vendor:darwin/AVFoundation"
 import NS "vendor:darwin/AppKit"
 import AT "vendor:darwin/AudioToolbox"
@@ -2978,4 +2979,50 @@ test_input_state_accumulates_and_clears_relative_mouse_delta :: proc(t: ^testing
 	input_state_record_mouse_move(&st, Mouse_Event{position = {10, 20}, delta = {5.0, 6.0}})
 	input_reset(&st)
 	testing.expect_value(t, input_mouse_delta(&st), Vec2{0, 0})
+}
+
+@(test)
+test_audio_voice_pool_oneshot_returns_to_idle_and_reuses_voice :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	pool, pool_ok := audio_voice_pool_create(eng, 2, 48000)
+	testing.expect(t, pool_ok)
+	defer audio_voice_pool_destroy(&pool, eng)
+
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 1024))
+	testing.expect(t, audio_engine_start(eng))
+
+	mono: [128]f32
+	for &s in mono {
+		s = 0.5
+	}
+	buf, buf_ok := audio_buffer_create_mono_f32(mono[:], 48000)
+	testing.expect(t, buf_ok)
+	defer audio_buffer_destroy(&buf)
+
+	v0, ok0 := audio_voice_pool_play(pool, buf)
+	testing.expect(t, ok0 && v0 == 0)
+	testing.expect_value(t, audio_voice_pool_active_count(pool), 1)
+
+	// Render past the 128-frame one-shot so AVFoundation finishes it and fires .DataRendered.
+	out: [512][2]f32
+	for _ in 0 ..< 4 {
+		testing.expect(t, audio_engine_render_offline(eng, out[:], 48000))
+	}
+	// Completion handler runs on AVFoundation's callback queue; wait briefly for idle transition.
+	for _ in 0 ..< 200 {
+		if audio_voice_pool_active_count(pool) == 0 {
+			break
+		}
+		time.sleep(1 * time.Millisecond)
+	}
+	testing.expect_value(t, audio_voice_pool_active_count(pool), 0)
+
+	// Playing another one-shot must reuse now-idle voice 0 rather than taking voice 1.
+	v1, ok1 := audio_voice_pool_play(pool, buf)
+	testing.expect(t, ok1 && v1 == 0)
 }

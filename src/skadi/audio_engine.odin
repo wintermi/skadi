@@ -828,15 +828,19 @@ AUDIO_PLAY_DEFAULT :: Audio_Play_Options {
 Audio_Voice :: struct {
 	player:    ^AV.AudioPlayerNode,
 	varispeed: ^AV.AudioUnitVarispeed,
+	pool:      ^Audio_Voice_Pool,
+	pending:   i32, // atomic count of scheduled one-shot buffers not yet finished
+	looping:   bool,
 }
 
 Audio_Voice_Pool :: struct {
-	voices:      [AUDIO_VOICE_POOL_MAX]Audio_Voice,
-	voice_count: int,
-	next_steal:  int,
-	sample_rate: f64,
-	channels:    int,
-	allocator:   runtime.Allocator,
+	voices:            [AUDIO_VOICE_POOL_MAX]Audio_Voice,
+	voice_count:       int,
+	next_steal:        int,
+	sample_rate:       f64,
+	channels:          int,
+	pending_callbacks: i32, // atomic count of scheduled one-shot completion blocks in flight
+	allocator:         runtime.Allocator,
 }
 
 // Creates a pool of `voice_count` polyphonic voices connected to `target` (or mainMixerNode).
@@ -898,6 +902,7 @@ audio_voice_pool_create :: proc(
 		p.voices[i] = Audio_Voice {
 			player    = player,
 			varispeed = varispeed,
+			pool      = p,
 		}
 	}
 
@@ -913,6 +918,7 @@ audio_voice_pool_destroy :: proc(pool_ptr: ^^Audio_Voice_Pool, eng: Audio_Engine
 
 	for i in 0 ..< p.voice_count {
 		v := &p.voices[i]
+		v.looping = false
 		if v.player != nil {
 			v.player->stop()
 			if eng.raw != nil {
@@ -931,6 +937,11 @@ audio_voice_pool_destroy :: proc(pool_ptr: ^^Audio_Voice_Pool, eng: Audio_Engine
 			v.varispeed->release()
 			v.varispeed = nil
 		}
+	}
+
+	// Drain any completion blocks dispatched on AVFoundation's callback queue before freeing p.
+	for sync.atomic_load_explicit(&p.pending_callbacks, .Acquire) > 0 {
+		sync.cpu_relax()
 	}
 
 	free(p, p.allocator)
@@ -961,7 +972,7 @@ audio_voice_pool_play :: proc(
 	// Prefer the first idle voice; otherwise steal round-robin.
 	chosen := -1
 	for i in 0 ..< pool.voice_count {
-		if !pool.voices[i].player->isPlaying() {
+		if !audio_voice_is_active(&pool.voices[i]) {
 			chosen = i
 			break
 		}
@@ -986,9 +997,18 @@ audio_voice_pool_play :: proc(
 
 	flags := AV.AudioPlayerNodeBufferOptions{.Interrupts}
 	if opts.loop {
+		v.looping = true
 		flags += {.Loops}
+		v.player->scheduleBuffer(buf.raw, nil, flags, nil)
+	} else {
+		// AVAudioPlayerNode.isPlaying stays YES after a one-shot ends; track completion via
+		// .DataRendered so finished voices become idle in both live and offline rendering.
+		v.looping = false
+		sync.atomic_add_explicit(&v.pending, 1, .Acq_Rel)
+		sync.atomic_add_explicit(&pool.pending_callbacks, 1, .Acq_Rel)
+		block := intrinsics.objc_block(v, audio_voice_complete_block)
+		v.player->scheduleBuffer(buf.raw, nil, flags, .DataRendered, block)
 	}
-	v.player->scheduleBuffer(buf.raw, nil, flags, nil)
 	v.player->play()
 	return chosen, true
 }
@@ -997,6 +1017,7 @@ audio_voice_pool_stop_voice :: proc(pool: ^Audio_Voice_Pool, voice_id: int) {
 	if pool == nil || voice_id < 0 || voice_id >= pool.voice_count {
 		return
 	}
+	pool.voices[voice_id].looping = false
 	pool.voices[voice_id].player->stop()
 }
 
@@ -1005,6 +1026,7 @@ audio_voice_pool_stop_all :: proc(pool: ^Audio_Voice_Pool) {
 		return
 	}
 	for i in 0 ..< pool.voice_count {
+		pool.voices[i].looping = false
 		pool.voices[i].player->stop()
 	}
 }
@@ -1015,11 +1037,34 @@ audio_voice_pool_active_count :: proc(pool: ^Audio_Voice_Pool) -> int {
 	}
 	n := 0
 	for i in 0 ..< pool.voice_count {
-		if pool.voices[i].player->isPlaying() {
+		if audio_voice_is_active(&pool.voices[i]) {
 			n += 1
 		}
 	}
 	return n
+}
+
+@(private = "file")
+audio_voice_is_active :: proc(v: ^Audio_Voice) -> bool {
+	if v == nil || v.player == nil || !v.player->isPlaying() {
+		return false
+	}
+	return v.looping || sync.atomic_load_explicit(&v.pending, .Acquire) > 0
+}
+
+@(private = "file")
+audio_voice_complete_block :: proc "c" (
+	callback_type: AV.AudioPlayerNodeCompletionCallbackType,
+	v: ^Audio_Voice,
+) {
+	_ = callback_type
+	if v == nil {
+		return
+	}
+	sync.atomic_sub_explicit(&v.pending, 1, .Release)
+	if v.pool != nil {
+		sync.atomic_sub_explicit(&v.pool.pending_callbacks, 1, .Release)
+	}
 }
 
 // Helper converting semitone detune (e.g. -12..+12) to a playback rate multiplier.
