@@ -257,11 +257,8 @@ post_pipeline_create :: proc(
 	src := ns_string_from_odin(POST_BUILTIN_MSL)
 	defer src->release()
 
-	lib, lib_err := device->newLibraryWithSource(src, nil)
-	if lib == nil || lib_err != nil {
-		if lib != nil {
-			lib->release()
-		}
+	lib, _ := device->newLibraryWithSource(src, nil)
+	if lib == nil {
 		return nil, false
 	}
 	defer lib->release()
@@ -381,11 +378,8 @@ post_pass_create :: proc(
 	src := ns_string_from_odin(combined)
 	defer src->release()
 
-	lib, err := pp.device->newLibraryWithSource(src, nil)
-	if lib == nil || err != nil {
-		if lib != nil {
-			lib->release()
-		}
+	lib, _ := pp.device->newLibraryWithSource(src, nil)
+	if lib == nil {
 		return {}, false
 	}
 	defer lib->release()
@@ -717,11 +711,8 @@ build_fullscreen_pso :: proc(
 		att->setDestinationAlphaBlendFactor(.One)
 	}
 
-	raw, err := device->newRenderPipelineStateWithDescriptor(desc)
-	if raw == nil || err != nil {
-		if raw != nil {
-			raw->release()
-		}
+	raw, _ := device->newRenderPipelineStateWithDescriptor(desc)
+	if raw == nil {
 		return nil, false
 	}
 	return raw, true

@@ -111,11 +111,8 @@ overlay_create :: proc(
 	src := ns_string_from_odin(OVERLAY_MSL)
 	defer src->release()
 
-	lib, lib_err := device->newLibraryWithSource(src, nil)
-	if lib == nil || lib_err != nil {
-		if lib != nil {
-			lib->release()
-		}
+	lib, _ := device->newLibraryWithSource(src, nil)
+	if lib == nil {
 		return nil, false
 	}
 	defer lib->release()
@@ -524,11 +521,8 @@ build_overlay_pso :: proc(
 		att->setDestinationAlphaBlendFactor(.One)
 	}
 
-	raw, err := device->newRenderPipelineStateWithDescriptor(desc)
-	if raw == nil || err != nil {
-		if raw != nil {
-			raw->release()
-		}
+	raw, _ := device->newRenderPipelineStateWithDescriptor(desc)
+	if raw == nil {
 		return nil, false
 	}
 	return raw, true

@@ -3094,3 +3094,37 @@ test_sprite_pool_textured_white_blend_sets_opaque_color :: proc(t: ^testing.T) {
 	c := sprite_color(sp)
 	testing.expect(t, math.abs(c.a - 1.0) < 1e-3)
 }
+
+@(test)
+test_post_pass_create_accepts_warnings_and_rejects_errors :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	pp, pp_ok := post_pipeline_create(device, .RGBA8Unorm)
+	testing.expect(t, pp_ok)
+	defer post_pipeline_destroy(&pp)
+
+	// Valid MSL that emits an unused-variable compiler warning must still succeed.
+	warn_msl :: `
+fragment float4 warn_fs(
+	PostVertexOut in [[stage_in]],
+	texture2d<float> src [[texture(0)]],
+	sampler samp [[sampler(0)]]
+) {
+	float unused_var = 1.0;
+	return src.sample(samp, in.uv);
+}
+`
+	pass, ok := post_pass_create(pp, warn_msl, "warn_fs")
+	testing.expect(t, ok)
+	post_pass_destroy(&pass)
+
+	// Invalid MSL syntax must fail cleanly.
+	_, bad_ok := post_pass_create(pp, "fragment float4 broken( { }", "broken")
+	testing.expect(t, !bad_ok)
+}
