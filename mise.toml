@@ -1,6 +1,6 @@
 [tools]
 odin = "dev-2026-12"
-ols = { version = "dev-2026-11", rename_exe = { "ols-*" = "ols", "odinfmt-*" = "odinfmt" } }
+ols = { version = "dev-2026-12", rename_exe = { "ols-*" = "ols", "odinfmt-*" = "odinfmt" } }
 
 [env]
 SKADI_SRC = "src"
