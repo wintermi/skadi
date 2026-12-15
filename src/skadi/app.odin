@@ -369,6 +369,13 @@ app_window_focus_changed :: proc(window: ^NS.Window, focused: bool, user_data: r
 		return
 	}
 	cursor_state_set_focused(&app.cursor, focused)
+	if !focused {
+		if app.metal != nil {
+			scene_reset_input_modifiers(app.metal.scene)
+		} else if sc, ok := view_scene(app.view); ok {
+			scene_reset_input_modifiers(sc)
+		}
+	}
 	if active_config.on_focus_changed != nil {
 		active_config.on_focus_changed(app, focused)
 	}

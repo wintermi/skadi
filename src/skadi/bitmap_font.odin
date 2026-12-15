@@ -35,6 +35,7 @@ Bitmap_Font :: struct {
 	ascii:           [128]Bitmap_Glyph_Entry,
 	extra:           map[rune]Bitmap_Glyph_Entry,
 	fallback:        Bitmap_Glyph_Entry,
+	revision:        u64,
 	allocator:       runtime.Allocator,
 }
 
@@ -169,6 +170,7 @@ bitmap_font_set_glyph :: proc(font: ^Bitmap_Font, r: rune, glyph: Bitmap_Glyph) 
 		}
 		font.extra[r] = entry
 	}
+	font.revision += 1
 	return true
 }
 
@@ -192,6 +194,7 @@ bitmap_font_set_fallback_glyph :: proc(font: ^Bitmap_Font, glyph: Bitmap_Glyph) 
 		large_tex = large_tex,
 		present   = true,
 	}
+	font.revision += 1
 	return true
 }
 
@@ -228,6 +231,7 @@ bitmap_font_set_large_sheet :: proc(
 			font.fallback.glyph.uv_rect,
 		)
 	}
+	font.revision += 1
 	return true
 }
 
@@ -250,28 +254,38 @@ bitmap_font_lookup :: proc(font: ^Bitmap_Font, r: rune) -> (entry: ^Bitmap_Glyph
 }
 
 @(private = "file")
+bitmap_font_measure_line_parts :: proc(
+	font: ^Bitmap_Font,
+	line: string,
+) -> (
+	base_advance: f64,
+	rune_count: int,
+) {
+	for r in line {
+		if r == ' ' {
+			base_advance += font.space_advance
+		} else if e, ok := bitmap_font_lookup(font, r); ok {
+			base_advance += e.glyph.advance
+		} else {
+			base_advance += font.space_advance
+		}
+		rune_count += 1
+	}
+	return base_advance, rune_count
+}
+
+@(private = "file")
 bitmap_font_measure_line :: proc(
 	font: ^Bitmap_Font,
 	line: string,
 	scale: f64,
 	tracking: f64,
 ) -> f64 {
-	width := 0.0
-	count := 0
-	for r in line {
-		if count > 0 {
-			width += tracking
-		}
-		if r == ' ' {
-			width += font.space_advance * scale
-		} else if e, ok := bitmap_font_lookup(font, r); ok {
-			width += e.glyph.advance * scale
-		} else {
-			width += font.space_advance * scale
-		}
-		count += 1
+	base_adv, count := bitmap_font_measure_line_parts(font, line)
+	if count == 0 {
+		return 0
 	}
-	return width
+	return base_adv * scale + f64(count - 1) * tracking
 }
 
 // Measures multi-line text rendered at `size` with optional `tracking` between runes.
@@ -298,7 +312,9 @@ bitmap_font_measure :: proc(font: ^Bitmap_Font, text: string, size: f64, trackin
 	return Size{width = max_w, height = height}
 }
 
-// Returns the largest font size <= `max_size` at which `text` fits inside `max_width`.
+// Returns the largest font size <= `max_size` at which `text` fits inside `max_width`,
+// keeping `tracking` fixed per gap while scaling glyph advances. Returns 0 if fixed tracking
+// alone prevents any positive font size from fitting.
 bitmap_font_fit_size :: proc(
 	font: ^Bitmap_Font,
 	text: string,
@@ -306,14 +322,38 @@ bitmap_font_fit_size :: proc(
 	max_width: f64,
 	tracking := 0.0,
 ) -> f64 {
-	if font == nil || !is_positive_finite(max_size) || !is_positive_finite(max_width) {
+	if font == nil ||
+	   !is_positive_finite(max_size) ||
+	   !is_positive_finite(max_width) ||
+	   !is_finite(tracking) {
 		return 0
 	}
-	measured := bitmap_font_measure(font, text, max_size, tracking)
-	if measured.width <= max_width || measured.width <= 0 {
+	if len(text) == 0 {
 		return max_size
 	}
-	return max_size * (max_width / measured.width)
+	best := max_size
+	max_scale := max_size / font.base_size
+	rest := text
+	for {
+		line, ok := strings.split_lines_iterator(&rest)
+		if !ok {
+			break
+		}
+		base_adv, count := bitmap_font_measure_line_parts(font, line)
+		if count == 0 {
+			continue
+		}
+		fixed_track := f64(count - 1) * tracking
+		if base_adv * max_scale + fixed_track <= max_width {
+			continue
+		}
+		avail := max_width - fixed_track
+		if base_adv <= 0 || avail <= 0 {
+			return 0
+		}
+		best = min(best, font.base_size * (avail / base_adv))
+	}
+	return best
 }
 
 // ===================================================================
@@ -335,6 +375,7 @@ Bitmap_Text :: struct {
 	cached_align:     Bitmap_Text_Align,
 	cached_tracking:  f64,
 	cached_use_large: bool,
+	cached_revision:  u64,
 	has_layout:       bool,
 	layout_count:     int,
 	allocator:        runtime.Allocator,
@@ -410,6 +451,7 @@ bitmap_text_set :: proc(
 		size * max(pixel_scale, 0) >= f.large_threshold
 
 	if bt.has_layout &&
+	   bt.cached_revision == f.revision &&
 	   string(bt.cached_text[:]) == text &&
 	   bt.cached_size == size &&
 	   bt.cached_color == color &&
@@ -426,6 +468,7 @@ bitmap_text_set :: proc(
 	bt.cached_align = align
 	bt.cached_tracking = tracking
 	bt.cached_use_large = use_large
+	bt.cached_revision = f.revision
 	bt.has_layout = true
 	bt.layout_count += 1
 

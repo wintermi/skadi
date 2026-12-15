@@ -227,6 +227,7 @@ input_state_record_flags_changed :: proc(
 	}
 	is_down := modifier_key_next_state(key_code, flag, modifiers, st.keys_down[key_code])
 	ev := Key_Event {
+		key       = Key_Code(key_code),
 		key_code  = key_code,
 		modifiers = modifiers,
 	}
@@ -454,6 +455,20 @@ scene_clear_input_callbacks :: proc(s: Scene) {
 	ObjC.objc_setAssociatedObject(raw_scene, &input_bridge_key, nil, .Assign)
 }
 
+// Clears cached modifier key state on the scene's input bridge. Called automatically by App on
+// window focus loss; call alongside input_reset when managing windows directly.
+scene_reset_input_modifiers :: proc(s: Scene) {
+	if s.raw == nil {
+		return
+	}
+	box := ObjC.objc_getAssociatedObject(scene_raw(s), &input_bridge_key)
+	if box == nil || ObjC.object_getClass(box) != input_bridge_class() {
+		return
+	}
+	ivars := (^Input_Bridge_Ivars)(ObjC.object_getIndexedIvars(box))
+	ivars.mod_down = {}
+}
+
 @(private = "file")
 Input_Bridge_Ivars :: struct {
 	self_obj:  ^NS.Object,
@@ -480,6 +495,28 @@ modifier_flag_for_key_code :: proc(key_code: u16) -> (flag: NS.EventModifierFlag
 		return .Function, true
 	}
 	return {}, false
+}
+
+@(private = "file")
+modifier_clear_flag_keys :: proc(mod_down: ^[256]bool, flag: NS.EventModifierFlag) {
+	#partial switch flag {
+	case .Shift:
+		mod_down[u16(Key_Code.Shift)] = false
+		mod_down[u16(Key_Code.Right_Shift)] = false
+	case .Control:
+		mod_down[u16(Key_Code.Control)] = false
+		mod_down[u16(Key_Code.Right_Control)] = false
+	case .Option:
+		mod_down[u16(Key_Code.Option)] = false
+		mod_down[u16(Key_Code.Right_Option)] = false
+	case .Command:
+		mod_down[u16(Key_Code.Command)] = false
+		mod_down[u16(Key_Code.Right_Command)] = false
+	case .CapsLock:
+		mod_down[u16(Key_Code.Caps_Lock)] = false
+	case .Function:
+		mod_down[u16(Key_Code.Function)] = false
+	}
 }
 
 @(private = "file")
@@ -719,10 +756,15 @@ bridge_flags_changed :: proc "c" (
 		code := u16(event->keyCode())
 		if int(code) < len(ivars.mod_down) {
 			if flag, ok := modifier_flag_for_key_code(code); ok {
-				is_down := modifier_key_next_state(code, flag, mods, ivars.mod_down[code])
-				if is_down != ivars.mod_down[code] {
+				was_down := ivars.mod_down[code]
+				is_down := modifier_key_next_state(code, flag, mods, was_down)
+				if !(flag in mods) {
+					modifier_clear_flag_keys(&ivars.mod_down, flag)
+				}
+				if is_down != was_down {
 					ivars.mod_down[code] = is_down
 					ev := Key_Event {
+						key       = Key_Code(code),
 						key_code  = code,
 						modifiers = mods,
 					}

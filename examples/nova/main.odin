@@ -61,6 +61,7 @@ Nova_App :: struct {
 	prompt_label: skadi.Label,
 	mouse_canvas: skadi.Vec2,
 	has_mouse:    bool,
+	focused:      bool,
 	show_debug:   bool,
 	pending_dash: bool,
 	pending_nova: bool,
@@ -138,6 +139,7 @@ on_mouse_move :: proc(scene: skadi.Scene, ev: skadi.Mouse_Event, user_data: rawp
 
 on_focus_changed :: proc(app: ^skadi.App, focused: bool) {
 	_ = app
+	nova.focused = focused
 	audio_set_focused(&nova.audio, focused)
 	if !focused {
 		skadi.input_reset(&nova.input)
@@ -550,6 +552,30 @@ sync_visuals :: proc(n: ^Nova_App) {
 	skadi.label_set_text(n.prompt_label, prompt_string(n))
 }
 
+// Applies mode transitions while treating controller disconnects as one-way pause requests
+// and preventing unfocused sessions from resuming gameplay.
+apply_mode_transitions :: proc(
+	n: ^Nova_App,
+	pause_toggle: bool,
+	disconnect_pause: bool,
+	confirm_pressed: bool,
+) {
+	switch n.game.mode {
+	case .Title, .Game_Over:
+		if n.focused && confirm_pressed {
+			game_reset_run(&n.game, start_playing = true)
+		}
+	case .Playing:
+		if pause_toggle || disconnect_pause {
+			n.game.mode = .Paused
+		}
+	case .Paused:
+		if n.focused && !disconnect_pause && (pause_toggle || confirm_pressed) {
+			n.game.mode = .Playing
+		}
+	}
+}
+
 on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	_ = scene
 	defer free_all(context.temp_allocator)
@@ -563,9 +589,9 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	if skadi.input_is_key_pressed(&n.input, .Escape) {
 		if n.game.mode == .Playing {
 			n.game.mode = .Paused
-		} else if n.game.mode == .Paused {
+		} else if n.game.mode == .Paused && n.focused {
 			n.game.mode = .Playing
-		} else {
+		} else if n.game.mode != .Paused {
 			skadi.app_quit(n.app)
 			return
 		}
@@ -581,30 +607,17 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	}
 
 	// Pause / Start / Restart transitions.
-	pause_pressed :=
+	pause_toggle :=
 		skadi.input_is_key_pressed(&n.input, .P) ||
-		skadi.gamepad_is_button_pressed(n.gamepads, .Menu, 0) ||
-		skadi.gamepad_was_disconnected(n.gamepads, 0)
+		skadi.gamepad_is_button_pressed(n.gamepads, .Menu, 0)
+	disconnect_pause := skadi.gamepad_was_disconnected(n.gamepads, 0)
 	confirm_pressed :=
 		skadi.input_is_key_pressed(&n.input, .Space) ||
 		skadi.input_is_key_pressed(&n.input, .Return) ||
 		skadi.input_is_key_pressed(&n.input, .Keypad_Enter) ||
 		skadi.gamepad_is_button_pressed(n.gamepads, .South, 0)
 
-	switch n.game.mode {
-	case .Title, .Game_Over:
-		if confirm_pressed {
-			game_reset_run(&n.game, start_playing = true)
-		}
-	case .Playing:
-		if pause_pressed {
-			n.game.mode = .Paused
-		}
-	case .Paused:
-		if pause_pressed || confirm_pressed {
-			n.game.mode = .Playing
-		}
-	}
+	apply_mode_transitions(n, pause_toggle, disconnect_pause, confirm_pressed)
 
 	audio_set_intensity(&n.audio, 1.0 if n.game.mode == .Playing else 0.15)
 
@@ -846,6 +859,7 @@ on_ready :: proc(app: ^skadi.App) {
 		banner_text  = banner_text,
 		sub_text     = sub_text,
 		prompt_label = prompt_label,
+		focused      = true,
 	}
 
 	audio_init(&nova.audio)

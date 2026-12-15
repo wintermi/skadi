@@ -341,13 +341,26 @@ gamepad_manager_poll :: proc(mgr: ^Gamepad_Manager) {
 	}
 }
 
+// Minimum per-frame mouse delta (in points) required to switch input source back to Keyboard_Mouse,
+// avoiding accidental switching from sub-pixel sensor micro-jitter.
+GAMEPAD_MOUSE_MOVE_THRESHOLD :: f64(1.0)
+
 // Updates last_input_source to Keyboard_Mouse whenever keyboard or mouse activity occurred.
 gamepad_manager_sync_input_source :: proc(mgr: ^Gamepad_Manager, input: ^Input_State) {
 	if mgr == nil || input == nil {
 		return
 	}
+	dx := input.mouse_delta.x
+	dy := input.mouse_delta.y
+	mouse_moved :=
+		is_finite(dx) &&
+		is_finite(dy) &&
+		dx * dx + dy * dy >= GAMEPAD_MOUSE_MOVE_THRESHOLD * GAMEPAD_MOUSE_MOVE_THRESHOLD
 	active :=
-		input.any_key_pressed || input.mouse_buttons_pressed != {} || input.scroll_delta != {}
+		input.any_key_pressed ||
+		input.mouse_buttons_pressed != {} ||
+		input.scroll_delta != {} ||
+		mouse_moved
 	if active {
 		gamepad_manager_notify_keyboard_or_mouse(mgr)
 	}

@@ -3974,3 +3974,296 @@ fragment float4 add_blue_fs(
 	out_tex->getBytes(&pixels[0], 32 * 4, MTL.Region{{0, 0, 0}, {32, 32, 1}}, 0)
 	testing.expect(t, pixels[mid + 2] < 10)
 }
+
+@(test)
+test_modifier_key_identity_and_focus_reset_via_responder_bridge :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	make_flags_event :: proc(key: Key_Code, mods: Key_Modifiers) -> ^NS.Event {
+		return NS.Event.keyEventWithType(
+			.FlagsChanged,
+			CG.Point{0, 0},
+			mods,
+			NS.TimeInterval(0),
+			0,
+			nil,
+			NS.AT(""),
+			NS.AT(""),
+			false,
+			u16(key),
+		)
+	}
+
+	Capture :: struct {
+		input:     Input_State,
+		last_down: Key_Event,
+		last_up:   Key_Event,
+		downs:     int,
+		ups:       int,
+	}
+	cap: Capture
+
+	sc := scene_create({320, 240})
+	defer scene_destroy(&sc)
+	scene_set_input_callbacks(sc, Input_Callbacks {
+		on_key_down = proc(_: Scene, ev: Key_Event, ud: rawptr) {
+			c := (^Capture)(ud)
+			c.last_down = ev
+			c.downs += 1
+			input_state_record_key_down(&c.input, ev)
+		},
+		on_key_up = proc(_: Scene, ev: Key_Event, ud: rawptr) {
+			c := (^Capture)(ud)
+			c.last_up = ev
+			c.ups += 1
+			input_state_record_key_up(&c.input, ev)
+		},
+		user_data = &cap,
+	})
+
+	// Verify synthesized modifier events populate ev.key accurately (not Key_Code.A = 0).
+	pairs := [?]struct {
+		key:  Key_Code,
+		flag: NS.EventModifierFlag,
+	} {
+		{.Shift, .Shift},
+		{.Right_Shift, .Shift},
+		{.Control, .Control},
+		{.Option, .Option},
+		{.Command, .Command},
+	}
+	for p in pairs {
+		intrinsics.objc_send(
+			nil,
+			scene_raw(sc),
+			"flagsChanged:",
+			make_flags_event(p.key, {p.flag}),
+		)
+		testing.expect_value(t, cap.last_down.key, p.key)
+		testing.expect_value(t, cap.last_down.key_code, u16(p.key))
+		testing.expect(t, input_is_key_down(&cap.input, p.key))
+
+		intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(p.key, {}))
+		testing.expect_value(t, cap.last_up.key, p.key)
+		testing.expect_value(t, cap.last_up.key_code, u16(p.key))
+		testing.expect(t, !input_is_key_down(&cap.input, p.key))
+	}
+
+	// Simultaneous Left + Right Shift: releasing Left while Right stays held must emit Left up.
+	intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(.Shift, {.Shift}))
+	intrinsics.objc_send(
+		nil,
+		scene_raw(sc),
+		"flagsChanged:",
+		make_flags_event(.Right_Shift, {.Shift}),
+	)
+	testing.expect(t, input_is_key_down(&cap.input, .Shift))
+	testing.expect(t, input_is_key_down(&cap.input, .Right_Shift))
+
+	intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(.Shift, {.Shift}))
+	testing.expect_value(t, cap.last_up.key, Key_Code.Shift)
+	testing.expect(t, !input_is_key_down(&cap.input, .Shift))
+	testing.expect(t, input_is_key_down(&cap.input, .Right_Shift))
+
+	intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(.Right_Shift, {}))
+	testing.expect(t, !input_is_key_down(&cap.input, .Right_Shift))
+
+	// Focus loss while Shift is held followed by a missed release must not invert the next press.
+	intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(.Shift, {.Shift}))
+	testing.expect(t, input_is_key_down(&cap.input, .Shift))
+
+	input_reset(&cap.input)
+	scene_reset_input_modifiers(sc)
+	downs_before := cap.downs
+	ups_before := cap.ups
+
+	// User released Shift while unfocused (no event delivered), then presses Shift after refocus.
+	intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(.Shift, {.Shift}))
+	testing.expect_value(t, cap.downs, downs_before + 1)
+	testing.expect_value(t, cap.ups, ups_before)
+	testing.expect_value(t, cap.last_down.key, Key_Code.Shift)
+	testing.expect(t, input_is_key_down(&cap.input, .Shift))
+	testing.expect(t, input_is_key_pressed(&cap.input, .Shift))
+}
+
+@(test)
+test_bitmap_font_fit_size_preserves_fixed_tracking :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	px := [16]u8{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}
+	sheet, ok := texture_create_rgba8(px[:], 2, 2)
+	testing.expect(t, ok)
+	defer texture_destroy(&sheet)
+
+	font, f_ok := bitmap_font_create(sheet, 10.0, 12.0, 6.0)
+	testing.expect(t, f_ok)
+	defer bitmap_font_destroy(&font)
+
+	g_a := Bitmap_Glyph {
+		uv_rect = {0, 0, 1, 1},
+		size    = {10, 10},
+		advance = 10.0,
+	}
+	testing.expect(t, bitmap_font_set_glyph(font, 'A', g_a))
+	g_i := Bitmap_Glyph {
+		uv_rect = {0, 0, 1, 1},
+		size    = {4, 10},
+		advance = 4.0,
+	}
+	testing.expect(t, bitmap_font_set_glyph(font, 'I', g_i))
+
+	// Exact regression case: "AA" (adv=10 each, base=10), max_size=10, max_width=15, tracking=4.
+	// Width(s) = 2*s + 4 <= 15 => s = 5.5.
+	fit := bitmap_font_fit_size(font, "AA", 10.0, 15.0, 4.0)
+	testing.expect(t, math.abs(fit - 5.5) < 1e-6)
+	remeasured := bitmap_font_measure(font, "AA", fit, 4.0)
+	testing.expect(t, math.abs(remeasured.width - 15.0) < 1e-6)
+
+	// Zero tracking scales proportionally.
+	fit_zero := bitmap_font_fit_size(font, "AA", 10.0, 15.0, 0.0)
+	testing.expect(t, math.abs(fit_zero - 7.5) < 1e-6)
+
+	// Negative tracking leaves extra room for scalable advances.
+	// Width(s) = 2*s - 2 <= 15 => s = 8.5.
+	fit_neg := bitmap_font_fit_size(font, "AA", 10.0, 15.0, -2.0)
+	testing.expect(t, math.abs(fit_neg - 8.5) < 1e-6)
+	testing.expect(t, math.abs(bitmap_font_measure(font, "AA", fit_neg, -2.0).width - 15.0) < 1e-6)
+
+	// Single character has zero tracking gaps.
+	fit_single := bitmap_font_fit_size(font, "A", 10.0, 8.0, 50.0)
+	testing.expect(t, math.abs(fit_single - 8.0) < 1e-6)
+
+	// Multi-line: "AA" is wider at max_size (22 vs 20), but "III" has 2*4=8 fixed tracking so
+	// at max_width=12, "AA" allows s=4.0 while "III" (1.2*s + 8 <= 12) allows only s=3.333...
+	fit_multi := bitmap_font_fit_size(font, "AA\nIII", 10.0, 12.0, 4.0)
+	testing.expect(t, math.abs(fit_multi - (4.0 / 1.2)) < 1e-5)
+	testing.expect(t, bitmap_font_measure(font, "AA\nIII", fit_multi, 4.0).width <= 12.0 + 1e-6)
+
+	// Spaces and missing glyphs (falling back to space_advance=6) fit accurately.
+	fit_space := bitmap_font_fit_size(font, "A ?", 10.0, 18.0, 2.0)
+	testing.expect(t, bitmap_font_measure(font, "A ?", fit_space, 2.0).width <= 18.0 + 1e-6)
+
+	// Fixed tracking alone >= max_width cannot fit at any positive size -> returns 0.
+	testing.expect_value(t, bitmap_font_fit_size(font, "AAA", 10.0, 8.0, 5.0), 0.0)
+	// Empty text keeps max_size.
+	testing.expect_value(t, bitmap_font_fit_size(font, "", 10.0, 8.0, 5.0), 10.0)
+}
+
+@(test)
+test_bitmap_text_cache_invalidates_on_font_mutations :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	px := [16]u8{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}
+	sheet, ok := texture_create_rgba8(px[:], 2, 2)
+	testing.expect(t, ok)
+	defer texture_destroy(&sheet)
+
+	large1, l1_ok := texture_create_rgba8(px[:], 2, 2)
+	testing.expect(t, l1_ok)
+	defer texture_destroy(&large1)
+
+	large2, l2_ok := texture_create_rgba8(px[:], 2, 2)
+	testing.expect(t, l2_ok)
+	defer texture_destroy(&large2)
+
+	font, f_ok := bitmap_font_create(sheet, 16.0)
+	testing.expect(t, f_ok)
+	defer bitmap_font_destroy(&font)
+
+	g := Bitmap_Glyph {
+		uv_rect = {0, 0, 1, 1},
+		size    = {16, 16},
+		advance = 16,
+	}
+	testing.expect(t, bitmap_font_set_glyph(font, 'A', g))
+
+	bt, bt_ok := bitmap_text_create(font, 16)
+	testing.expect(t, bt_ok)
+	defer bitmap_text_destroy(&bt)
+
+	// Initial layout of missing glyph 'B' renders 0 glyphs.
+	bitmap_text_set(bt, "B", 16.0)
+	testing.expect_value(t, bitmap_text_glyph_count(bt), 0)
+	testing.expect_value(t, bt.layout_count, 1)
+
+	// Repeating unchanged text with unchanged font hits the cache.
+	bitmap_text_set(bt, "B", 16.0)
+	testing.expect_value(t, bt.layout_count, 1)
+
+	// Failed font mutation must not invalidate the cache.
+	testing.expect(t, !bitmap_font_set_glyph(font, 'B', Bitmap_Glyph{uv_rect = {0, 0, 0, 0}}))
+	bitmap_text_set(bt, "B", 16.0)
+	testing.expect_value(t, bt.layout_count, 1)
+
+	// Adding missing glyph 'B' invalidates the cache on the next identical bitmap_text_set call.
+	testing.expect(t, bitmap_font_set_glyph(font, 'B', g))
+	bitmap_text_set(bt, "B", 16.0)
+	testing.expect_value(t, bitmap_text_glyph_count(bt), 1)
+	testing.expect_value(t, bt.layout_count, 2)
+
+	// Replacing glyph 'B' with a wider advance triggers relayout.
+	g_wide := g
+	g_wide.advance = 24
+	testing.expect(t, bitmap_font_set_glyph(font, 'B', g_wide))
+	bitmap_text_set(bt, "B", 16.0)
+	testing.expect_value(t, bt.layout_count, 3)
+
+	// Setting a fallback glyph refreshes text containing unmapped runes.
+	bitmap_text_set(bt, "?", 16.0)
+	testing.expect_value(t, bitmap_text_glyph_count(bt), 0)
+	prev_layouts := bt.layout_count
+	testing.expect(t, bitmap_font_set_fallback_glyph(font, g))
+	bitmap_text_set(bt, "?", 16.0)
+	testing.expect_value(t, bitmap_text_glyph_count(bt), 1)
+	testing.expect_value(t, bt.layout_count, prev_layouts + 1)
+
+	// Replacing an active large sheet invalidates the cache even though use_large stays true.
+	testing.expect(t, bitmap_font_set_large_sheet(font, large1, 16.0))
+	bitmap_text_set(bt, "B", 32.0)
+	layouts_before_swap := bt.layout_count
+	testing.expect(t, bitmap_font_set_large_sheet(font, large2, 16.0))
+	bitmap_text_set(bt, "B", 32.0)
+	testing.expect_value(t, bt.layout_count, layouts_before_swap + 1)
+}
+
+@(test)
+test_gamepad_sync_input_source_mouse_movement_and_micro_jitter :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	mgr := gamepad_manager_create()
+	defer gamepad_manager_destroy(&mgr)
+
+	ctrl := GC.Controller.controllerWithExtendedGamepad()
+	testing.expect(t, ctrl != nil)
+	slot, ok := gamepad_manager_attach(mgr, ctrl)
+	testing.expect(t, ok && slot == 0)
+	gamepad_manager_poll(mgr)
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Gamepad)
+
+	// Zero movement and sub-threshold micro-jitter must preserve .Gamepad.
+	input: Input_State
+	input_state_record_mouse_move(&input, Mouse_Event{position = {10, 10}, delta = {0, 0}})
+	gamepad_manager_sync_input_source(mgr, &input)
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Gamepad)
+
+	input_state_record_mouse_move(&input, Mouse_Event{position = {10.4, 10.4}, delta = {0.4, 0.4}})
+	gamepad_manager_sync_input_source(mgr, &input)
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Gamepad)
+	input_end_frame(&input)
+
+	// Meaningful mouse motion switches active input source back to .Keyboard_Mouse.
+	input_state_record_mouse_move(&input, Mouse_Event{position = {25, 25}, delta = {15, 15}})
+	gamepad_manager_sync_input_source(mgr, &input)
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Keyboard_Mouse)
+	input_end_frame(&input)
+	testing.expect_value(t, input.mouse_delta, Vec2{0, 0})
+
+	// Subsequent gamepad input switches back to .Gamepad, and clicks/scroll still switch to KB/M.
+	ctrl->extendedGamepad()->buttonA()->setValue(1.0)
+	gamepad_manager_poll(mgr)
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Gamepad)
+
+	input_state_record_scroll(&input, Scroll_Event{delta = {0, 2}})
+	gamepad_manager_sync_input_source(mgr, &input)
+	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Keyboard_Mouse)
+}

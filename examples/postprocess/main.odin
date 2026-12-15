@@ -156,6 +156,28 @@ on_mouse_down :: proc(scene: skadi.Scene, ev: skadi.Mouse_Event, user_data: rawp
 	spawn_wave({u, v})
 }
 
+update_lighting :: proc(d: ^Post_Demo, drawable: skadi.Size, fit: skadi.Canvas_Fit) {
+	if d == nil || d.lighting == nil {
+		return
+	}
+	// Upload orbiting HDR point lights into Lighting_2D's 64x2 data texture, preserving
+	// AspectFit letterboxing and scaling light_height with drawable scale for Retina parity.
+	d.lighting.config.light_height = f32(90.0 * fit.scale)
+	skadi.lighting_2d_clear(d.lighting)
+	for i in 0 ..< LIGHT_COUNT {
+		pos, col := light_pos_and_color(i, d.time)
+		skadi.lighting_2d_add(
+			d.lighting,
+			skadi.Light_2D {
+				position = skadi.canvas_to_viewport(fit, pos),
+				radius = f32(280.0 * fit.scale),
+				color = col,
+			},
+		)
+	}
+	skadi.lighting_2d_upload(d.lighting, drawable)
+}
+
 on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	_ = scene
 	_ = user_data
@@ -172,22 +194,7 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	drawable := skadi.app_drawable_size(demo.app)
 	fit, fit_ok := skadi.canvas_fit({SCENE_W, SCENE_H}, drawable)
 	if fit_ok {
-		// Upload orbiting HDR point lights into Lighting_2D's 64x2 data texture, preserving
-		// AspectFit letterboxing and scaling light_height with drawable scale for Retina parity.
-		demo.lighting.config.light_height = f32(90.0 * fit.scale)
-		skadi.lighting_2d_clear(demo.lighting)
-		for i in 0 ..< LIGHT_COUNT {
-			pos, col := light_pos_and_color(i, demo.time)
-			skadi.lighting_2d_add(
-				demo.lighting,
-				skadi.Light_2D {
-					position = skadi.canvas_to_viewport(fit, pos),
-					radius = f32(280.0 * fit.scale),
-					color = col,
-				},
-			)
-		}
-		skadi.lighting_2d_upload(demo.lighting, drawable)
+		update_lighting(&demo, drawable, fit)
 	}
 
 	// Update Metal Post_Pipeline bloom, grading, and shockwaves.
@@ -298,11 +305,17 @@ on_ready :: proc(app: ^skadi.App) {
 	lcfg.key_color = {0.35, 0.40, 0.50}
 	lcfg.normal_uv_offset = {0.5, 0.0}
 	lcfg.light_height = 90.0
-	lighting, _ := skadi.lighting_2d_create(lcfg)
+	lighting, lighting_ok := skadi.lighting_2d_create(lcfg)
+	if !lighting_ok {
+		fmt.eprintln("postprocess: lighting_2d_create failed; continuing without 2D lighting")
+	}
 
-	sheet, _ := make_lit_sphere_texture(128)
+	sheet, sheet_ok := make_lit_sphere_texture(128)
 	defer skadi.texture_destroy(&sheet)
-	albedo_sub, _ := skadi.texture_create_subrect(sheet, {0.0, 0.0, 0.5, 1.0})
+	albedo_sub: skadi.Texture
+	if sheet_ok {
+		albedo_sub, _ = skadi.texture_create_subrect(sheet, {0.0, 0.0, 0.5, 1.0})
+	}
 	defer skadi.texture_destroy(&albedo_sub)
 
 	positions := [6]skadi.Vec2 {
@@ -324,7 +337,9 @@ on_ready :: proc(app: ^skadi.App) {
 		sp := skadi.sprite_create_texture_sized(albedo_sub, skadi.COLOR_WHITE, {112, 112})
 		defer skadi.node_destroy(&sp)
 		skadi.node_set_position(sp, pos)
-		skadi.sprite_set_shader(sp, skadi.lighting_2d_shader(lighting))
+		if lighting_ok {
+			skadi.sprite_set_shader(sp, skadi.lighting_2d_shader(lighting))
+		}
 		skadi.node_add_child(scene, sp)
 		demo.spheres[i] = sp
 	}
