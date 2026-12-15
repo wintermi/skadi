@@ -3380,15 +3380,19 @@ test_mutable_texture_deferred_upload_snapshot_and_thread_temp_allocator :: proc(
 	ctx1, ctx2 := prepare_pair(context.allocator)
 	dst1: [8]u8
 	dst2: [8]u8
-	mutable_texture_modify_block(&dst1[0], len(dst1), ctx1)
-	mutable_texture_modify_block(&dst2[0], len(dst2), ctx2)
+	bl1 := mutable_texture_make_block(ctx1)
+	bl2 := mutable_texture_make_block(ctx2)
+	bl1.invoke(&bl1, &dst1[0], len(dst1))
+	bl2.invoke(&bl2, &dst2[0], len(dst2))
+	mutable_texture_write_ctx_release(ctx1)
+	mutable_texture_write_ctx_release(ctx2)
 	testing.expect_value(t, dst1, [8]u8{10, 20, 30, 40, 50, 60, 70, 80})
 	testing.expect_value(t, dst2, [8]u8{99, 88, 77, 66, 55, 44, 33, 22})
 
 	// Executing a mutable texture callback on another thread must rebind the thread-local
 	// default temp allocator instead of using the submitting thread's temp arena.
 	Worker_State :: struct {
-		write_ctx:       ^Mutable_Texture_Write_Ctx,
+		copied_block:    ^Mutable_Texture_Block,
 		main_temp_data:  rawptr,
 		seen_temp_data:  rawptr,
 		worker_expected: rawptr,
@@ -3398,23 +3402,24 @@ test_mutable_texture_deferred_upload_snapshot_and_thread_temp_allocator :: proc(
 	ws := Worker_State {
 		main_temp_data = &runtime.global_default_temp_allocator_data,
 	}
-	wctx := new(Mutable_Texture_Write_Ctx, context.allocator)
-	wctx.fn = proc(pixels: []u8, ud: rawptr) {
-		s := (^Worker_State)(ud)
-		s.seen_temp_data = context.temp_allocator.data
-		s.worker_expected = &runtime.global_default_temp_allocator_data
-		s.wrote_len = len(pixels)
-		pixels[0] = 0xAB
-	}
-	wctx.user_data = &ws
-	wctx.cb_ctx = callback_context_capture(context)
-	wctx.allocator = context.allocator
-	ws.write_ctx = wctx
+	wctx := mutable_texture_alloc_write_ctx(proc(pixels: []u8, ud: rawptr) {
+			s := (^Worker_State)(ud)
+			s.seen_temp_data = context.temp_allocator.data
+			s.worker_expected = &runtime.global_default_temp_allocator_data
+			s.wrote_len = len(pixels)
+			pixels[0] = 0xAB
+		}, &ws, context.allocator)
+	testing.expect(t, wctx != nil)
+	stack_bl := mutable_texture_make_block(wctx)
+	ws.copied_block = (^Mutable_Texture_Block)(_Block_copy(&stack_bl))
+	testing.expect(t, ws.copied_block != nil)
+	mutable_texture_write_ctx_release(wctx)
 
 	th := thread.create_and_start_with_data(&ws, proc(data: rawptr) {
 		s := (^Worker_State)(data)
 		dst: [16]u8
-		mutable_texture_modify_block(&dst[0], len(dst), s.write_ctx)
+		s.copied_block.invoke(s.copied_block, &dst[0], len(dst))
+		_Block_release(s.copied_block)
 	})
 	thread.join(th)
 	thread.destroy(th)
@@ -5171,45 +5176,112 @@ test_mutable_texture_allocation_failures_and_snapshot_isolation :: proc(t: ^test
 	testing.expect(t, ok)
 	defer texture_destroy(&mut)
 
-	// 1. Failing context allocation in mutable_texture_write returns false without running writer.
+	// 1. Failing internal context allocation returns nil cleanly.
 	ca := Controlled_Allocator {
 		backing    = context.allocator,
 		fail_alloc = true,
 		allow_left = 0,
 	}
 	writer_ran := false
-	testing.expect(t, !mutable_texture_write(mut, proc(_: []u8, ud: rawptr) {
+	testing.expect(t, mutable_texture_alloc_write_ctx(proc(_: []u8, ud: rawptr) {
 				(^bool)(ud)^ = true
-			}, &writer_ran, controlled_allocator(&ca)))
+			}, &writer_ran, controlled_allocator(&ca)) == nil)
 	testing.expect(t, !writer_ran)
 
-	// 2. Failing context allocation in mutable_texture_upload_rgba8 returns false cleanly.
+	// 2. Failing upload context or partial snapshot clone releases partial allocations cleanly.
 	src := [4 * 4 * 4]u8{}
 	for i in 0 ..< len(src) {
 		src[i] = u8((i * 17 + 3) & 0xFF)
 	}
 	ca.fail_alloc = true
 	ca.allow_left = 0
-	testing.expect(t, !mutable_texture_upload_rgba8(mut, src[:], controlled_allocator(&ca)))
+	testing.expect(t, mutable_texture_alloc_upload_ctx(src[:], controlled_allocator(&ca)) == nil)
 
-	// 3. Context allocation succeeds (allow_left = 1) but snapshot clone fails: returns false
-	// and releases the partially allocated write_ctx (verified by the test memory tracker).
 	ca.fail_alloc = true
 	ca.allow_left = 1
-	testing.expect(t, !mutable_texture_upload_rgba8(mut, src[:], controlled_allocator(&ca)))
+	testing.expect(t, mutable_texture_alloc_upload_ctx(src[:], controlled_allocator(&ca)) == nil)
 
-	// 4. Successful upload retains an independent snapshot even if caller mutates source bytes
-	// before deferred execution of mutable_texture_modify_block.
+	// 3. Public mutable_texture_write / mutable_texture_upload_rgba8 use the thread-safe heap
+	// allocator rather than context.allocator, so they remain safe even with a failing/short-lived
+	// caller allocator.
+	{
+		prev_alloc := context.allocator
+		context.allocator = controlled_allocator(&ca)
+		defer context.allocator = prev_alloc
+
+		ca.fail_alloc = true
+		ca.allow_left = 0
+		ran_heap := false
+		testing.expect(t, mutable_texture_write(mut, proc(_: []u8, ud: rawptr) {
+					(^bool)(ud)^ = true
+				}, &ran_heap))
+		testing.expect(t, ran_heap)
+		testing.expect(t, mutable_texture_upload_rgba8(mut, src[:]))
+	}
+
+	// 4. Objective-C block copy/dispose frees context + snapshot even if SpriteKit drops the
+	// copied block without ever invoking it (verified by Odin's test memory tracker).
 	ca.fail_alloc = false
+	drop_ctx := mutable_texture_alloc_upload_ctx(src[:], controlled_allocator(&ca))
+	testing.expect(t, drop_ctx != nil)
+	drop_block := mutable_texture_make_block(drop_ctx)
+	copied_drop := _Block_copy(&drop_block)
+	testing.expect(t, copied_drop != nil)
+	mutable_texture_write_ctx_release(drop_ctx) // Caller drops its ref; block still owns it.
+	testing.expect_value(t, sync.atomic_load_explicit(&drop_ctx.ref_count, .Acquire), i32(1))
+	_Block_release(copied_drop) // Block disposed without invocation -> frees ctx + owned_buf.
+
+	// 5. Deferred copied block retains an independent snapshot across caller mutation and frees
+	// once disposed after execution.
 	scratch := src
 	ctx := mutable_texture_alloc_upload_ctx(scratch[:], controlled_allocator(&ca))
 	testing.expect(t, ctx != nil)
 	for i in 0 ..< len(scratch) {
 		scratch[i] = 0xAA
 	}
+	run_block := mutable_texture_make_block(ctx)
+	copied_run := (^Mutable_Texture_Block)(_Block_copy(&run_block))
+	testing.expect(t, copied_run != nil)
+	mutable_texture_write_ctx_release(ctx)
 	dst := [4 * 4 * 4]u8{}
-	mutable_texture_modify_block(&dst[0], len(dst), ctx)
+	copied_run.invoke(copied_run, &dst[0], len(dst))
 	testing.expect(t, dst == src)
+	_Block_release(copied_run)
+
+	// 6. Lighting_2D upload ring reuses slots with zero per-frame allocations and safely outlives
+	// lighting_2d_destroy when a copied block is still pending.
+	ring := lighting_2d_upload_ring_create(controlled_allocator(&ca))
+	testing.expect(t, ring != nil)
+	slot, claimed := lighting_2d_upload_ring_acquire(ring)
+	testing.expect(t, claimed && slot == 0)
+	copy(ring.bufs[slot][:len(src)], src[:])
+	ring_block := mutable_texture_make_block(&ring.ctxs[slot])
+	copied_ring := (^Mutable_Texture_Block)(_Block_copy(&ring_block))
+	testing.expect(t, copied_ring != nil)
+	mutable_texture_write_ctx_release(&ring.ctxs[slot])
+	// Simulate lighting_2d_destroy while the async block is still in flight.
+	lighting_2d_upload_ring_release(ring)
+	testing.expect_value(t, sync.atomic_load_explicit(&ring.ref_count, .Acquire), i32(1))
+	ring_dst := [4 * 4 * 4]u8{}
+	copied_ring.invoke(copied_ring, &ring_dst[0], len(ring_dst))
+	testing.expect(t, ring_dst == src)
+	_Block_release(copied_ring) // Disposes slot and frees ring cleanly.
+
+	// Steady-state lighting_2d_upload succeeds repeatedly even with context.allocator failing.
+	lighting, l_ok := lighting_2d_create(LIGHTING_2D_DEFAULT_CONFIG)
+	testing.expect(t, l_ok)
+	defer lighting_2d_destroy(&lighting)
+	lighting_2d_add(lighting, Light_2D{position = {64, 64}, radius = 120, color = {1, 0.8, 0.5}})
+	{
+		prev_alloc := context.allocator
+		context.allocator = controlled_allocator(&ca)
+		defer context.allocator = prev_alloc
+		ca.fail_alloc = true
+		ca.allow_left = 0
+		for _ in 0 ..< 8 {
+			testing.expect(t, lighting_2d_upload(lighting, {128, 128}))
+		}
+	}
 }
 
 @(test)
@@ -5306,4 +5378,212 @@ test_gamepad_virtual_controller_with_occupied_slot_zero_and_full_slots :: proc(t
 		gamepad_manager_detach(mgr, occupier)
 	}
 	testing.expect_value(t, gamepad_connected_count(mgr), initial_count)
+}
+
+@(test)
+test_metal_host_post_overlay_survives_mid_frame_scene_swap :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	host, ok := metal_host_create(Rect{0, 0, 64, 64}, 60, true, false)
+	testing.expect(t, ok)
+	if !ok {
+		return
+	}
+	defer metal_host_destroy(&host)
+	testing.expect(t, post_pipeline_resize(host.post, 64, 64))
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.BGRA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	att->setTexture(out_tex)
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+
+	Swap_Frame_State :: struct {
+		host:        ^Metal_Host,
+		next_scene:  Scene,
+		pre_called:  bool,
+		post_called: bool,
+		pre_bounds:  Rect,
+		post_bounds: Rect,
+	}
+
+	sc1 := scene_create({64, 64})
+	cam1 := camera_create()
+	node_set_position(cam1, {100, 200})
+	node_add_child(sc1, cam1)
+	scene_set_camera(sc1, cam1)
+
+	sc2 := scene_create({64, 64})
+	defer scene_destroy(&sc2)
+	cam2 := camera_create()
+	defer node_destroy(&cam2)
+	node_set_position(cam2, {-500, -500})
+	node_add_child(sc2, cam2)
+	scene_set_camera(sc2, cam2)
+
+	metal_host_present_scene(host, sc1)
+	// Drop caller handles so host/scene hold the only references to sc1 and cam1.
+	node_destroy(&cam1)
+	scene_destroy(&sc1)
+
+	state := Swap_Frame_State {
+		host       = host,
+		next_scene = sc2,
+	}
+	app := App {
+		metal     = host,
+		user_data = &state,
+	}
+	host.app = &app
+	host.on_render_overlay = proc(a: ^App, ov: ^Overlay) {
+		st := (^Swap_Frame_State)(a.user_data)
+		st.pre_called = true
+		st.pre_bounds = overlay_bounds(ov)
+		overlay_rect(ov, {68, 168, 64, 64}, COLOR_RED)
+		// Swap to sc2 mid-frame, releasing the host's references to sc1 and cam1.
+		metal_host_present_scene(st.host, st.next_scene)
+	}
+	host.on_render_post_overlay = proc(a: ^App, ov: ^Overlay) {
+		st := (^Swap_Frame_State)(a.user_data)
+		st.post_called = true
+		st.post_bounds = overlay_bounds(ov)
+		overlay_rect(ov, {68, 168, 64, 64}, COLOR_GREEN)
+	}
+
+	cmd := host.queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+	testing.expect(t, metal_host_encode_frame(host, cmd, out_pass, 64, 64))
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	testing.expect(t, state.pre_called)
+	testing.expect(t, state.post_called)
+	// Post-overlay must match the rendered frame's camera (100, 200), not sc2's (-500, -500).
+	testing.expect_value(t, state.post_bounds, state.pre_bounds)
+	testing.expect(t, math.abs((state.post_bounds.x + state.post_bounds.width * 0.5) - 100) < 1e-3)
+	testing.expect(
+		t,
+		math.abs((state.post_bounds.y + state.post_bounds.height * 0.5) - 200) < 1e-3,
+	)
+	// Next frame now uses sc2.
+	testing.expect(t, host.scene.raw == sc2.raw)
+}
+
+@(test)
+test_input_modifier_sibling_key_released_when_flag_drops :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	make_flags_event :: proc(key: Key_Code, mods: Key_Modifiers) -> ^NS.Event {
+		return NS.Event.keyEventWithType(
+			.FlagsChanged,
+			NS.Point{0, 0},
+			mods,
+			NS.TimeInterval(0),
+			0,
+			nil,
+			NS.AT(""),
+			NS.AT(""),
+			false,
+			u16(key),
+		)
+	}
+
+	// Part 1: Focus-loss repro (hold Left Shift across focus loss, press Right Shift, release
+	// Left Shift, then release Right Shift) must not leave Shift stuck down in Input_State.
+	Capture :: struct {
+		input: Input_State,
+		ups:   int,
+	}
+	cap: Capture
+	sc := scene_create({128, 128})
+	defer scene_destroy(&sc)
+	scene_set_input_callbacks(sc, Input_Callbacks {
+		on_key_down = proc(_: Scene, ev: Key_Event, ud: rawptr) {
+			input_state_record_key_down(&(^Capture)(ud).input, ev)
+		},
+		on_key_up = proc(_: Scene, ev: Key_Event, ud: rawptr) {
+			c := (^Capture)(ud)
+			c.ups += 1
+			input_state_record_key_up(&c.input, ev)
+		},
+		user_data = &cap,
+	})
+
+	// Left Shift held while window loses focus -> both Input_State and mod_down are reset.
+	intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(.Shift, {.Shift}))
+	input_reset(&cap.input)
+	scene_reset_input_modifiers(sc)
+
+	// Refocus and press Right Shift while Left Shift is still physically held.
+	intrinsics.objc_send(
+		nil,
+		scene_raw(sc),
+		"flagsChanged:",
+		make_flags_event(.Right_Shift, {.Shift}),
+	)
+	testing.expect(t, input_is_key_down(&cap.input, .Right_Shift))
+
+	// Release Left Shift while Right Shift still keeps .Shift active -> synthesizes Shift down.
+	intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(.Shift, {.Shift}))
+	testing.expect(t, input_is_key_down(&cap.input, .Shift))
+
+	// Release Right Shift (.Shift flag drops) -> BOTH Right_Shift and Shift must release.
+	ups_before := cap.ups
+	intrinsics.objc_send(nil, scene_raw(sc), "flagsChanged:", make_flags_event(.Right_Shift, {}))
+	testing.expect(t, !input_is_key_down(&cap.input, .Right_Shift))
+	testing.expect(t, !input_is_key_down(&cap.input, .Shift))
+	testing.expect_value(t, cap.ups, ups_before + 2)
+
+	// Part 2: If the first on_key_up clears callbacks, the sibling on_key_up must not fire on
+	// the retired handler.
+	Retire_Capture :: struct {
+		ups: int,
+	}
+	rcap: Retire_Capture
+	sc2 := scene_create({128, 128})
+	defer scene_destroy(&sc2)
+	scene_set_input_callbacks(sc2, Input_Callbacks {
+		on_key_up = proc(s: Scene, _: Key_Event, ud: rawptr) {
+			(^Retire_Capture)(ud).ups += 1
+			scene_clear_input_callbacks(s)
+		},
+		user_data = &rcap,
+	})
+	intrinsics.objc_send(nil, scene_raw(sc2), "flagsChanged:", make_flags_event(.Shift, {.Shift}))
+	intrinsics.objc_send(
+		nil,
+		scene_raw(sc2),
+		"flagsChanged:",
+		make_flags_event(.Right_Shift, {.Shift}),
+	)
+	intrinsics.objc_send(nil, scene_raw(sc2), "flagsChanged:", make_flags_event(.Right_Shift, {}))
+	testing.expect_value(t, rcap.ups, 1)
+
+	// Part 3: Direct input_state_record_flags_changed helper also clears sibling modifier keys.
+	st: Input_State
+	input_state_record_flags_changed(&st, u16(Key_Code.Right_Shift), {.Shift})
+	input_state_record_flags_changed(&st, u16(Key_Code.Shift), {.Shift})
+	testing.expect(t, input_is_key_down(&st, .Shift))
+	testing.expect(t, input_is_key_down(&st, .Right_Shift))
+	input_state_record_flags_changed(&st, u16(Key_Code.Right_Shift), {})
+	testing.expect(t, !input_is_key_down(&st, .Right_Shift))
+	testing.expect(t, !input_is_key_down(&st, .Shift))
 }

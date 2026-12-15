@@ -218,7 +218,14 @@ metal_host_encode_frame :: proc(
 		return false
 	}
 
-	bg := scene_background_color(h.scene)
+	// Retain the scene and camera rendered this frame so mid-frame scene/camera swaps inside
+	// on_render_overlay cannot free the camera or misalign the post-composite overlay.
+	frame_scene := Scene {
+		node = node_retain(h.scene),
+	}
+	defer scene_destroy(&frame_scene)
+
+	bg := scene_background_color(frame_scene)
 	scene_pass := post_pipeline_scene_render_pass(h.post, bg)
 	if scene_pass == nil {
 		log.warn("skadi: Metal_Host scene render pass unavailable; skipping present")
@@ -227,11 +234,17 @@ metal_host_encode_frame :: proc(
 
 	renderer_render(h.renderer, Rect{0, 0, f64(dw), f64(dh)}, cmd_buf, scene_pass)
 
-	cam, _ := scene_camera(h.scene)
+	frame_cam, has_cam := scene_camera(frame_scene)
+	if has_cam {
+		node_retain(frame_cam)
+	}
+	defer if has_cam {
+		node_destroy(&frame_cam)
+	}
 	vp_size := Size{f64(dw), f64(dh)}
 
 	if h.on_render_overlay != nil && h.app != nil {
-		if !overlay_begin_camera(h.overlay, cam, h.scene, vp_size) {
+		if !overlay_begin_camera(h.overlay, frame_cam, frame_scene, vp_size) {
 			overlay_begin(h.overlay, vp_size)
 		}
 		h.on_render_overlay(h.app, h.overlay)
@@ -248,7 +261,7 @@ metal_host_encode_frame :: proc(
 	if h.on_render_post_overlay != nil && h.app != nil {
 		if out_tex := out_pass->colorAttachments()->objectAtIndexedSubscript(0)->texture();
 		   out_tex != nil {
-			if !overlay_begin_camera(h.post_overlay, cam, h.scene, vp_size) {
+			if !overlay_begin_camera(h.post_overlay, frame_cam, frame_scene, vp_size) {
 				overlay_begin(h.post_overlay, vp_size)
 			}
 			h.on_render_post_overlay(h.app, h.post_overlay)

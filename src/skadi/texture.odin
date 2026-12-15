@@ -12,6 +12,7 @@ import cffi "core:c"
 import "core:image"
 import "core:image/png"
 import "core:slice"
+import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
 import NS "vendor:darwin/AppKit"
 
@@ -320,36 +321,133 @@ mutable_texture_create :: proc(size: Size) -> (tex: Mutable_Texture, ok: bool) {
 
 Mutable_Texture_Write_Proc :: proc(pixels: []u8, user_data: rawptr)
 
+foreign import libSystem "system:System"
+
 @(private)
-Mutable_Texture_Write_Ctx :: struct {
-	fn:        Mutable_Texture_Write_Proc,
-	user_data: rawptr,
-	owned_buf: []u8,
-	cb_ctx:    Callback_Context,
-	allocator: runtime.Allocator,
+foreign libSystem {
+	_Block_copy :: proc "c" (aBlock: rawptr) -> rawptr ---
+	_Block_release :: proc "c" (aBlock: rawptr) ---
+	dlsym :: proc "c" (handle: rawptr, symbol: cstring) -> rawptr ---
+}
+
+@(private = "file")
+DARWIN_RTLD_DEFAULT :: rawptr(~uintptr(1)) // (void *)-2 in macOS <dlfcn.h>
+
+// Resolves _NSConcreteStackBlock dynamically to avoid LLVM global-name collisions with
+// Odin's intrinsics.objc_block under single-module -o:speed release builds.
+@(private = "file")
+objc_stack_block_isa :: proc "c" () -> ^intrinsics.objc_class {
+	@(static) cached: ^intrinsics.objc_class
+	if isa := sync.atomic_load_explicit(&cached, .Acquire); isa != nil {
+		return isa
+	}
+	isa := (^intrinsics.objc_class)(dlsym(DARWIN_RTLD_DEFAULT, "_NSConcreteStackBlock"))
+	sync.atomic_store_explicit(&cached, isa, .Release)
+	return isa
+}
+
+@(private = "file")
+OBJC_BLOCK_HAS_COPY_DISPOSE :: u32(1 << 25)
+
+@(private = "file")
+Mutable_Texture_Block_Descriptor :: struct {
+	reserved:       uint,
+	size:           uint,
+	copy_helper:    proc "c" (dst, src: rawptr),
+	dispose_helper: proc "c" (src: rawptr),
 }
 
 @(private)
-mutable_texture_modify_block :: proc "c" (
-	pixel_data: rawptr,
-	length_in_bytes: cffi.size_t,
-	write_ctx: ^Mutable_Texture_Write_Ctx,
-) {
+Mutable_Texture_Block :: struct {
+	isa:        ^intrinsics.objc_class,
+	flags:      u32,
+	reserved:   u32,
+	invoke:     proc "c" (
+		bl: ^Mutable_Texture_Block,
+		pixel_data: rawptr,
+		length_in_bytes: cffi.size_t,
+	),
+	descriptor: ^Mutable_Texture_Block_Descriptor,
+	write_ctx:  ^Mutable_Texture_Write_Ctx,
+}
+
+@(private)
+Mutable_Texture_Write_Ctx :: struct {
+	ref_count:    i32,
+	fn:           Mutable_Texture_Write_Proc,
+	user_data:    rawptr,
+	owned_buf:    []u8,
+	cb_ctx:       Callback_Context,
+	release_fn:   proc "c" (data: rawptr, slot: int),
+	release_data: rawptr,
+	release_slot: int,
+	allocator:    runtime.Allocator,
+}
+
+@(private)
+mutable_texture_write_ctx_retain :: proc "c" (write_ctx: ^Mutable_Texture_Write_Ctx) {
+	if write_ctx != nil {
+		sync.atomic_add_explicit(&write_ctx.ref_count, 1, .Relaxed)
+	}
+}
+
+@(private)
+mutable_texture_write_ctx_release :: proc "c" (write_ctx: ^Mutable_Texture_Write_Ctx) {
 	if write_ctx == nil {
 		return
 	}
-	context = callback_context_resolve(write_ctx.cb_ctx)
-	defer {
-		if write_ctx.owned_buf != nil {
-			delete(write_ctx.owned_buf, write_ctx.allocator)
-		}
-		free(write_ctx, write_ctx.allocator)
-	}
-	if pixel_data == nil || length_in_bytes == 0 {
+	if sync.atomic_sub_explicit(&write_ctx.ref_count, 1, .Acq_Rel) != 1 {
 		return
 	}
+	if write_ctx.release_fn != nil {
+		write_ctx.release_fn(write_ctx.release_data, write_ctx.release_slot)
+		return
+	}
+	context = runtime.default_context()
+	if write_ctx.owned_buf != nil {
+		delete(write_ctx.owned_buf, write_ctx.allocator)
+	}
+	free(write_ctx, write_ctx.allocator)
+}
+
+@(private = "file")
+mutable_texture_block_copy :: proc "c" (dst, src: rawptr) {
+	_ = src
+	b := (^Mutable_Texture_Block)(dst)
+	if b != nil && b.write_ctx != nil {
+		mutable_texture_write_ctx_retain(b.write_ctx)
+	}
+}
+
+@(private = "file")
+mutable_texture_block_dispose :: proc "c" (src: rawptr) {
+	b := (^Mutable_Texture_Block)(src)
+	if b != nil && b.write_ctx != nil {
+		mutable_texture_write_ctx_release(b.write_ctx)
+	}
+}
+
+@(private = "file")
+mutable_texture_block_descriptor := Mutable_Texture_Block_Descriptor {
+	reserved       = 0,
+	size           = size_of(Mutable_Texture_Block),
+	copy_helper    = mutable_texture_block_copy,
+	dispose_helper = mutable_texture_block_dispose,
+}
+
+@(private)
+mutable_texture_block_invoke :: proc "c" (
+	bl: ^Mutable_Texture_Block,
+	pixel_data: rawptr,
+	length_in_bytes: cffi.size_t,
+) {
+	if bl == nil || bl.write_ctx == nil || pixel_data == nil || length_in_bytes == 0 {
+		return
+	}
+	write_ctx := bl.write_ctx
 	pixels := ([^]u8)(pixel_data)[:int(length_in_bytes)]
 	if write_ctx.fn != nil {
+		context = callback_context_resolve(write_ctx.cb_ctx)
 		write_ctx.fn(pixels, write_ctx.user_data)
 	} else if len(write_ctx.owned_buf) > 0 {
 		n := min(len(pixels), len(write_ctx.owned_buf))
@@ -358,9 +456,58 @@ mutable_texture_modify_block :: proc "c" (
 }
 
 @(private)
+mutable_texture_make_block :: proc(
+	write_ctx: ^Mutable_Texture_Write_Ctx,
+) -> Mutable_Texture_Block {
+	return Mutable_Texture_Block {
+		isa = objc_stack_block_isa(),
+		flags = OBJC_BLOCK_HAS_COPY_DISPOSE,
+		reserved = 0,
+		invoke = mutable_texture_block_invoke,
+		descriptor = &mutable_texture_block_descriptor,
+		write_ctx = write_ctx,
+	}
+}
+
+@(private)
+mutable_texture_submit_ctx :: proc(
+	t: Mutable_Texture,
+	write_ctx: ^Mutable_Texture_Write_Ctx,
+) -> bool {
+	if write_ctx == nil {
+		return false
+	}
+	defer mutable_texture_write_ctx_release(write_ctx)
+	if t.raw == nil {
+		return false
+	}
+	block := mutable_texture_make_block(write_ctx)
+	mutable_texture_raw(t)->modifyPixelDataWithBlock(auto_cast &block)
+	return true
+}
+
+@(private)
+mutable_texture_alloc_write_ctx :: proc(
+	writer: Mutable_Texture_Write_Proc,
+	user_data: rawptr,
+	allocator: runtime.Allocator,
+) -> ^Mutable_Texture_Write_Ctx {
+	write_ctx, ctx_err := new(Mutable_Texture_Write_Ctx, allocator)
+	if ctx_err != nil || write_ctx == nil {
+		return nil
+	}
+	write_ctx.ref_count = 1
+	write_ctx.fn = writer
+	write_ctx.user_data = user_data
+	write_ctx.cb_ctx = callback_context_capture(context)
+	write_ctx.allocator = allocator
+	return write_ctx
+}
+
+@(private)
 mutable_texture_alloc_upload_ctx :: proc(
 	pixels: []u8,
-	allocator := context.allocator,
+	allocator: runtime.Allocator,
 ) -> ^Mutable_Texture_Write_Ctx {
 	write_ctx, ctx_err := new(Mutable_Texture_Write_Ctx, allocator)
 	if ctx_err != nil || write_ctx == nil {
@@ -374,52 +521,41 @@ mutable_texture_alloc_upload_ctx :: proc(
 		free(write_ctx, allocator)
 		return nil
 	}
+	write_ctx.ref_count = 1
 	write_ctx.owned_buf = owned_buf
-	write_ctx.cb_ctx = callback_context_capture(context)
 	write_ctx.allocator = allocator
 	return write_ctx
 }
 
 // Schedules `writer` to run with mutable access to the texture's raw RGBA8 backing bytes.
 // SpriteKit may execute the block asynchronously on an arbitrary queue; `user_data` must remain
-// valid until `writer` completes. The return value indicates submission, not completion.
+// valid until `writer` completes. Internal block state uses the thread-safe heap allocator and
+// is released automatically via Objective-C block disposal even if SpriteKit drops the block.
 mutable_texture_write :: proc(
 	t: Mutable_Texture,
 	writer: Mutable_Texture_Write_Proc,
 	user_data: rawptr = nil,
-	allocator := context.allocator,
 ) -> bool {
 	if t.raw == nil || writer == nil {
 		return false
 	}
-	write_ctx, ctx_err := new(Mutable_Texture_Write_Ctx, allocator)
-	if ctx_err != nil || write_ctx == nil {
-		return false
-	}
-	write_ctx.fn = writer
-	write_ctx.user_data = user_data
-	write_ctx.cb_ctx = callback_context_capture(context)
-	write_ctx.allocator = allocator
-	block := intrinsics.objc_block(write_ctx, mutable_texture_modify_block)
-	mutable_texture_raw(t)->modifyPixelDataWithBlock(block)
-	return true
-}
-
-// Schedules an upload of tightly packed RGBA8 bytes into a Mutable_Texture, clipping to the
-// smaller length. Clones `pixels` so callers may reuse or free the source slice immediately.
-mutable_texture_upload_rgba8 :: proc(
-	t: Mutable_Texture,
-	pixels: []u8,
-	allocator := context.allocator,
-) -> bool {
-	if t.raw == nil || len(pixels) == 0 {
-		return false
-	}
-	write_ctx := mutable_texture_alloc_upload_ctx(pixels, allocator)
+	write_ctx := mutable_texture_alloc_write_ctx(writer, user_data, runtime.heap_allocator())
 	if write_ctx == nil {
 		return false
 	}
-	block := intrinsics.objc_block(write_ctx, mutable_texture_modify_block)
-	mutable_texture_raw(t)->modifyPixelDataWithBlock(block)
-	return true
+	return mutable_texture_submit_ctx(t, write_ctx)
+}
+
+// Schedules an upload of tightly packed RGBA8 bytes into a Mutable_Texture, clipping to the
+// smaller length. Clones `pixels` on the thread-safe heap so callers may reuse or free the
+// source slice immediately, and releases the snapshot via Objective-C block disposal.
+mutable_texture_upload_rgba8 :: proc(t: Mutable_Texture, pixels: []u8) -> bool {
+	if t.raw == nil || len(pixels) == 0 {
+		return false
+	}
+	write_ctx := mutable_texture_alloc_upload_ctx(pixels, runtime.heap_allocator())
+	if write_ctx == nil {
+		return false
+	}
+	return mutable_texture_submit_ctx(t, write_ctx)
 }

@@ -8,9 +8,22 @@ package skadi
 
 import "base:runtime"
 import "core:math"
+import "core:sync"
 
 MAX_LIGHTS_2D :: 64
 LIGHTING_2D_MAX_HDR_COLOR :: f32(4.0)
+
+@(private)
+LIGHTING_2D_UPLOAD_SLOTS :: 4
+
+@(private)
+Lighting_2D_Upload_Ring :: struct {
+	ref_count: i32,
+	busy:      [LIGHTING_2D_UPLOAD_SLOTS]bool,
+	bufs:      [LIGHTING_2D_UPLOAD_SLOTS][MAX_LIGHTS_2D * 2 * 4]u8,
+	ctxs:      [LIGHTING_2D_UPLOAD_SLOTS]Mutable_Texture_Write_Ctx,
+	allocator: runtime.Allocator,
+}
 
 Light_2D :: struct {
 	position: Vec2, // Framebuffer-pixel coordinates matching gl_FragCoord (origin bottom-left, Y up).
@@ -55,6 +68,7 @@ Lighting_2D :: struct {
 	u_invert_ny:     Uniform,
 	u_light_data:    Uniform,
 	texel_buf:       [MAX_LIGHTS_2D * 2 * 4]u8,
+	upload_ring:     ^Lighting_2D_Upload_Ring,
 	allocator:       runtime.Allocator,
 }
 
@@ -191,7 +205,20 @@ lighting_2d_create :: proc(
 		shader_set_attributes(sh, attrs[:])
 	}
 
-	res := new(Lighting_2D, allocator)
+	upload_ring := lighting_2d_upload_ring_create(runtime.heap_allocator())
+	res, res_err := new(Lighting_2D, allocator)
+	if upload_ring == nil || res_err != nil || res == nil {
+		lighting_2d_upload_ring_release(upload_ring)
+		if res != nil {
+			free(res, allocator)
+		}
+		shader_destroy(&sh)
+		for &u in uniforms {
+			uniform_destroy(&u)
+		}
+		texture_destroy(&data_tex)
+		return nil, false
+	}
 	res.shader = sh
 	res.data_tex = data_tex
 	res.config = cfg
@@ -205,6 +232,7 @@ lighting_2d_create :: proc(
 	res.u_normal_offset = u_normal_offset
 	res.u_invert_ny = u_invert_ny
 	res.u_light_data = u_light_data
+	res.upload_ring = upload_ring
 	res.allocator = allocator
 	return res, true
 }
@@ -228,6 +256,7 @@ lighting_2d_destroy :: proc(l_ptr: ^^Lighting_2D) {
 	uniform_destroy(&l.u_invert_ny)
 	uniform_destroy(&l.u_light_data)
 	texture_destroy(&l.data_tex)
+	lighting_2d_upload_ring_release(l.upload_ring)
 	free(l, l.allocator)
 }
 
@@ -274,6 +303,67 @@ lighting_2d_set_environment :: proc(
 	uniform_set_vec3(l.u_key_color, key_color)
 }
 
+@(private)
+lighting_2d_upload_ring_create :: proc(allocator: runtime.Allocator) -> ^Lighting_2D_Upload_Ring {
+	ring, err := new(Lighting_2D_Upload_Ring, allocator)
+	if err != nil || ring == nil {
+		return nil
+	}
+	ring.ref_count = 1
+	ring.allocator = allocator
+	return ring
+}
+
+@(private)
+lighting_2d_upload_ring_release :: proc "c" (ring: ^Lighting_2D_Upload_Ring) {
+	if ring == nil {
+		return
+	}
+	if sync.atomic_sub_explicit(&ring.ref_count, 1, .Acq_Rel) != 1 {
+		return
+	}
+	context = runtime.default_context()
+	free(ring, ring.allocator)
+}
+
+@(private = "file")
+lighting_2d_ring_release_slot :: proc "c" (data: rawptr, slot: int) {
+	ring := (^Lighting_2D_Upload_Ring)(data)
+	if ring == nil {
+		return
+	}
+	sync.atomic_store_explicit(&ring.busy[slot], false, .Release)
+	lighting_2d_upload_ring_release(ring)
+}
+
+@(private)
+lighting_2d_upload_ring_acquire :: proc(ring: ^Lighting_2D_Upload_Ring) -> (slot: int, ok: bool) {
+	if ring == nil {
+		return -1, false
+	}
+	for i in 0 ..< LIGHTING_2D_UPLOAD_SLOTS {
+		_, exchanged := sync.atomic_compare_exchange_strong_explicit(
+			&ring.busy[i],
+			false,
+			true,
+			.Acquire,
+			.Relaxed,
+		)
+		if exchanged {
+			sync.atomic_add_explicit(&ring.ref_count, 1, .Relaxed)
+			ring.ctxs[i] = Mutable_Texture_Write_Ctx {
+				ref_count    = 1,
+				owned_buf    = ring.bufs[i][:],
+				release_fn   = lighting_2d_ring_release_slot,
+				release_data = ring,
+				release_slot = i,
+			}
+			return i, true
+		}
+	}
+	return -1, false
+}
+
 // Encodes all active lights into the 64x2 data texture and updates shader uniforms.
 lighting_2d_upload :: proc(l: ^Lighting_2D, viewport_size: Size) -> bool {
 	if l == nil ||
@@ -281,11 +371,21 @@ lighting_2d_upload :: proc(l: ^Lighting_2D, viewport_size: Size) -> bool {
 	   !is_positive_finite(viewport_size.height) {
 		return false
 	}
-	lighting_2d_pack_texels(l.lights[:l.count], viewport_size, l.config.max_radius, l.texel_buf[:])
 	uniform_set_float(l.u_light_count, f32(l.count))
 	uniform_set_vec2(l.u_viewport, {f32(viewport_size.width), f32(viewport_size.height)})
 	uniform_set_float(l.u_light_height, l.config.light_height)
 	uniform_set_float(l.u_max_radius, l.config.max_radius)
+
+	if slot, claimed := lighting_2d_upload_ring_acquire(l.upload_ring); claimed {
+		lighting_2d_pack_texels(
+			l.lights[:l.count],
+			viewport_size,
+			l.config.max_radius,
+			l.upload_ring.bufs[slot][:],
+		)
+		return mutable_texture_submit_ctx(l.data_tex, &l.upload_ring.ctxs[slot])
+	}
+	lighting_2d_pack_texels(l.lights[:l.count], viewport_size, l.config.max_radius, l.texel_buf[:])
 	return mutable_texture_upload_rgba8(l.data_tex, l.texel_buf[:])
 }
 

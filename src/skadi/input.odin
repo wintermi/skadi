@@ -235,6 +235,15 @@ input_state_record_flags_changed :: proc(
 		input_state_record_key_down(st, ev)
 	} else {
 		input_state_record_key_up(st, ev)
+		if !(flag in modifiers) {
+			if sibling, has_sib := modifier_sibling_key_code(key_code);
+			   has_sib && int(sibling) < len(st.keys_down) && st.keys_down[sibling] {
+				input_state_record_key_up(
+					st,
+					Key_Event{key = Key_Code(sibling), key_code = sibling, modifiers = modifiers},
+				)
+			}
+		}
 	}
 }
 
@@ -495,6 +504,29 @@ modifier_flag_for_key_code :: proc(key_code: u16) -> (flag: NS.EventModifierFlag
 		return .Function, true
 	}
 	return {}, false
+}
+
+@(private = "file")
+modifier_sibling_key_code :: proc(key_code: u16) -> (sibling: u16, ok: bool) {
+	#partial switch Key_Code(key_code) {
+	case .Shift:
+		return u16(Key_Code.Right_Shift), true
+	case .Right_Shift:
+		return u16(Key_Code.Shift), true
+	case .Control:
+		return u16(Key_Code.Right_Control), true
+	case .Right_Control:
+		return u16(Key_Code.Control), true
+	case .Option:
+		return u16(Key_Code.Right_Option), true
+	case .Right_Option:
+		return u16(Key_Code.Option), true
+	case .Command:
+		return u16(Key_Code.Right_Command), true
+	case .Right_Command:
+		return u16(Key_Code.Command), true
+	}
+	return 0, false
 }
 
 @(private = "file")
@@ -764,7 +796,12 @@ bridge_flags_changed :: proc "c" (
 			if flag, ok := modifier_flag_for_key_code(code); ok {
 				was_down := ivars.mod_down[code]
 				is_down := modifier_key_next_state(code, flag, mods, was_down)
+				sibling, has_sib := modifier_sibling_key_code(code)
+				release_sibling := false
 				if !(flag in mods) {
+					if has_sib && int(sibling) < len(ivars.mod_down) && ivars.mod_down[sibling] {
+						release_sibling = true
+					}
 					modifier_clear_flag_keys(&ivars.mod_down, flag)
 				}
 				if is_down != was_down {
@@ -781,6 +818,16 @@ bridge_flags_changed :: proc "c" (
 					} else if ivars.callbacks.on_key_up != nil {
 						ivars.callbacks.on_key_up(scene, ev, ivars.callbacks.user_data)
 					}
+				}
+				if release_sibling &&
+				   ivars.callbacks.on_key_up != nil &&
+				   ObjC.objc_getAssociatedObject(raw_scene, &input_bridge_key) == ObjC.id(box) {
+					sib_ev := Key_Event {
+						key       = Key_Code(sibling),
+						key_code  = sibling,
+						modifiers = mods,
+					}
+					ivars.callbacks.on_key_up(scene, sib_ev, ivars.callbacks.user_data)
 				}
 			}
 		}
