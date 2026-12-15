@@ -115,6 +115,14 @@ audio_engine_set_master_volume :: proc(eng: Audio_Engine, volume: f32) {
 	}
 }
 
+@(private)
+audio_frame_count_checked :: proc(n: i64) -> (count: AV.AudioFrameCount, ok: bool) {
+	if n <= 0 || n > i64(max(AV.AudioFrameCount)) {
+		return 0, false
+	}
+	return AV.AudioFrameCount(n), true
+}
+
 // Switches the engine into offline manual rendering mode (for deterministic rendering or tests).
 audio_engine_enable_offline :: proc(
 	eng: Audio_Engine,
@@ -122,7 +130,14 @@ audio_engine_enable_offline :: proc(
 	channels := 2,
 	max_frames := 1024,
 ) -> bool {
-	if eng.raw == nil || !is_positive_finite(sample_rate) || channels <= 0 || max_frames <= 0 {
+	if eng.raw == nil ||
+	   !is_positive_finite(sample_rate) ||
+	   channels <= 0 ||
+	   channels > int(max(AV.AudioChannelCount)) {
+		return false
+	}
+	frame_cap, cap_ok := audio_frame_count_checked(i64(max_frames))
+	if !cap_ok {
 		return false
 	}
 	scoped_autoreleasepool()
@@ -135,7 +150,7 @@ audio_engine_enable_offline :: proc(
 	}
 	defer format->release()
 
-	ok, err := eng.raw->enableManualRenderingMode(.Offline, format, AV.AudioFrameCount(max_frames))
+	ok, err := eng.raw->enableManualRenderingMode(.Offline, format, frame_cap)
 	return ok && err == nil
 }
 
@@ -656,7 +671,8 @@ audio_buffer_create_stereo_f32 :: proc(
 	buf: Audio_Buffer,
 	ok: bool,
 ) {
-	if len(samples) == 0 || !is_positive_finite(sample_rate) {
+	frame_count, count_ok := audio_frame_count_checked(i64(len(samples)))
+	if !count_ok || !is_positive_finite(sample_rate) {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -667,11 +683,11 @@ audio_buffer_create_stereo_f32 :: proc(
 	}
 	defer format->release()
 
-	pcm := AV.AudioPCMBuffer.alloc()->initWithPCMFormat(format, AV.AudioFrameCount(len(samples)))
+	pcm := AV.AudioPCMBuffer.alloc()->initWithPCMFormat(format, frame_count)
 	if pcm == nil {
 		return {}, false
 	}
-	pcm->setFrameLength(AV.AudioFrameCount(len(samples)))
+	pcm->setFrameLength(frame_count)
 
 	ch_data := pcm->floatChannelData()
 	if ch_data == nil {
@@ -681,9 +697,9 @@ audio_buffer_create_stereo_f32 :: proc(
 	channels := ([^][^]f32)(ch_data)
 	left := channels[0]
 	right := channels[1]
-	for f, i in samples {
-		left[i] = f[0]
-		right[i] = f[1]
+	for i in 0 ..< int(frame_count) {
+		left[i] = samples[i][0]
+		right[i] = samples[i][1]
 	}
 	return Audio_Buffer{raw = pcm}, true
 }
@@ -697,7 +713,8 @@ audio_buffer_create_mono_f32 :: proc(
 	buf: Audio_Buffer,
 	ok: bool,
 ) {
-	if len(samples) == 0 || !is_positive_finite(sample_rate) {
+	frame_count, count_ok := audio_frame_count_checked(i64(len(samples)))
+	if !count_ok || !is_positive_finite(sample_rate) {
 		return {}, false
 	}
 	scoped_autoreleasepool()
@@ -708,11 +725,11 @@ audio_buffer_create_mono_f32 :: proc(
 	}
 	defer format->release()
 
-	pcm := AV.AudioPCMBuffer.alloc()->initWithPCMFormat(format, AV.AudioFrameCount(len(samples)))
+	pcm := AV.AudioPCMBuffer.alloc()->initWithPCMFormat(format, frame_count)
 	if pcm == nil {
 		return {}, false
 	}
-	pcm->setFrameLength(AV.AudioFrameCount(len(samples)))
+	pcm->setFrameLength(frame_count)
 
 	ch_data := pcm->floatChannelData()
 	if ch_data == nil {
@@ -722,9 +739,9 @@ audio_buffer_create_mono_f32 :: proc(
 	channels := ([^][^]f32)(ch_data)
 	left := channels[0]
 	right := channels[1]
-	for s, i in samples {
-		left[i] = s
-		right[i] = s
+	for i in 0 ..< int(frame_count) {
+		left[i] = samples[i]
+		right[i] = samples[i]
 	}
 	return Audio_Buffer{raw = pcm}, true
 }
@@ -752,13 +769,13 @@ audio_buffer_create_file :: proc(path: string) -> (buf: Audio_Buffer, ok: bool) 
 	}
 	defer file->release()
 
-	length := file->length()
+	frame_count, count_ok := audio_frame_count_checked(i64(file->length()))
 	format := file->processingFormat()
-	if length <= 0 || format == nil {
+	if !count_ok || format == nil {
 		return {}, false
 	}
 
-	pcm := AV.AudioPCMBuffer.alloc()->initWithPCMFormat(format, AV.AudioFrameCount(length))
+	pcm := AV.AudioPCMBuffer.alloc()->initWithPCMFormat(format, frame_count)
 	if pcm == nil {
 		return {}, false
 	}

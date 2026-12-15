@@ -3326,3 +3326,278 @@ test_metal_pipeline_scene_coords_respect_scale_mode_and_camera :: proc(t: ^testi
 	testing.expect(t, math.abs(p_top_rot.x - (640 - 360)) < 1e-2)
 	testing.expect(t, math.abs(p_top_rot.y - 360) < 1e-2)
 }
+
+@(test)
+test_mutable_texture_deferred_upload_snapshot_and_thread_temp_allocator :: proc(t: ^testing.T) {
+	// Capture two deferred upload contexts from a helper frame, mutating the caller buffer
+	// immediately after each submission so neither can rely on stack state or borrowed bytes.
+	prepare_pair :: proc(alloc: runtime.Allocator) -> (ctx1, ctx2: ^Mutable_Texture_Write_Ctx) {
+		buf := [8]u8{10, 20, 30, 40, 50, 60, 70, 80}
+		ctx1 = mutable_texture_alloc_upload_ctx(buf[:], alloc)
+		buf = {99, 88, 77, 66, 55, 44, 33, 22}
+		ctx2 = mutable_texture_alloc_upload_ctx(buf[:], alloc)
+		buf = {0, 0, 0, 0, 0, 0, 0, 0}
+		return
+	}
+
+	ctx1, ctx2 := prepare_pair(context.allocator)
+	dst1: [8]u8
+	dst2: [8]u8
+	mutable_texture_modify_block(&dst1[0], len(dst1), ctx1)
+	mutable_texture_modify_block(&dst2[0], len(dst2), ctx2)
+	testing.expect_value(t, dst1, [8]u8{10, 20, 30, 40, 50, 60, 70, 80})
+	testing.expect_value(t, dst2, [8]u8{99, 88, 77, 66, 55, 44, 33, 22})
+
+	// Executing a mutable texture callback on another thread must rebind the thread-local
+	// default temp allocator instead of using the submitting thread's temp arena.
+	Worker_State :: struct {
+		write_ctx:       ^Mutable_Texture_Write_Ctx,
+		main_temp_data:  rawptr,
+		seen_temp_data:  rawptr,
+		worker_expected: rawptr,
+		wrote_len:       int,
+	}
+
+	ws := Worker_State {
+		main_temp_data = &runtime.global_default_temp_allocator_data,
+	}
+	wctx := new(Mutable_Texture_Write_Ctx, context.allocator)
+	wctx.fn = proc(pixels: []u8, ud: rawptr) {
+		s := (^Worker_State)(ud)
+		s.seen_temp_data = context.temp_allocator.data
+		s.worker_expected = &runtime.global_default_temp_allocator_data
+		s.wrote_len = len(pixels)
+		pixels[0] = 0xAB
+	}
+	wctx.user_data = &ws
+	wctx.cb_ctx = callback_context_capture(context)
+	wctx.allocator = context.allocator
+	ws.write_ctx = wctx
+
+	th := thread.create_and_start_with_data(&ws, proc(data: rawptr) {
+		s := (^Worker_State)(data)
+		dst: [16]u8
+		mutable_texture_modify_block(&dst[0], len(dst), s.write_ctx)
+	})
+	thread.join(th)
+	thread.destroy(th)
+
+	testing.expect_value(t, ws.wrote_len, 16)
+	testing.expect(t, ws.seen_temp_data == ws.worker_expected)
+	testing.expect(t, ws.seen_temp_data != ws.main_temp_data)
+}
+
+@(test)
+test_input_flags_changed_reentrant_clear_and_replace_callbacks :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	make_shift_event :: proc(down: bool) -> ^NS.Event {
+		mods := NS.EventModifierFlags{.Shift} if down else NS.EventModifierFlags{}
+		return NS.Event.keyEventWithType(
+			.FlagsChanged,
+			CG.Point{0, 0},
+			mods,
+			NS.TimeInterval(0),
+			0,
+			nil,
+			NS.AT(""),
+			NS.AT(""),
+			false,
+			u16(Key_Code.Shift),
+		)
+	}
+
+	// Case 1: on_flags_changed clears its own callbacks; retired on_key_down must not fire.
+	Clear_State :: struct {
+		flags_calls: int,
+		key_calls:   int,
+	}
+	cs: Clear_State
+	sc1 := scene_create({320, 240})
+	defer scene_destroy(&sc1)
+	scene_set_input_callbacks(sc1, Input_Callbacks {
+		on_flags_changed = proc(sc: Scene, mods: Key_Modifiers, ud: rawptr) {
+			_ = mods
+			s := (^Clear_State)(ud)
+			s.flags_calls += 1
+			scene_clear_input_callbacks(sc)
+		},
+		on_key_down = proc(sc: Scene, ev: Key_Event, ud: rawptr) {
+			_ = sc
+			_ = ev
+			(^Clear_State)(ud).key_calls += 1
+		},
+		user_data = &cs,
+	})
+	intrinsics.objc_send(nil, scene_raw(sc1), "flagsChanged:", make_shift_event(true))
+	testing.expect_value(t, cs.flags_calls, 1)
+	testing.expect_value(t, cs.key_calls, 0)
+	// Idempotent clear and post-clear dispatch.
+	scene_clear_input_callbacks(sc1)
+	intrinsics.objc_send(nil, scene_raw(sc1), "flagsChanged:", make_shift_event(false))
+	testing.expect_value(t, cs.flags_calls, 1)
+	testing.expect_value(t, cs.key_calls, 0)
+
+	// Case 2: on_flags_changed replaces callbacks; retired handler gets no synthesized key event
+	// and the replacement handler receives subsequent events cleanly.
+	Replace_State :: struct {
+		old_flags: int,
+		old_keys:  int,
+		new_flags: int,
+		new_keys:  int,
+	}
+	rs: Replace_State
+	sc2 := scene_create({320, 240})
+	defer scene_destroy(&sc2)
+	scene_set_input_callbacks(sc2, Input_Callbacks {
+		on_flags_changed = proc(sc: Scene, mods: Key_Modifiers, ud: rawptr) {
+			_ = mods
+			s := (^Replace_State)(ud)
+			s.old_flags += 1
+			scene_set_input_callbacks(sc, Input_Callbacks {
+				on_flags_changed = proc(_: Scene, _: Key_Modifiers, ud2: rawptr) {
+					(^Replace_State)(ud2).new_flags += 1
+				},
+				on_key_down = proc(_: Scene, _: Key_Event, ud2: rawptr) {
+					(^Replace_State)(ud2).new_keys += 1
+				},
+				user_data = ud,
+			})
+		},
+		on_key_down = proc(sc: Scene, ev: Key_Event, ud: rawptr) {
+			_ = sc
+			_ = ev
+			(^Replace_State)(ud).old_keys += 1
+		},
+		user_data = &rs,
+	})
+	intrinsics.objc_send(nil, scene_raw(sc2), "flagsChanged:", make_shift_event(true))
+	testing.expect_value(t, rs.old_flags, 1)
+	testing.expect_value(t, rs.old_keys, 0)
+	testing.expect_value(t, rs.new_flags, 0)
+
+	intrinsics.objc_send(nil, scene_raw(sc2), "flagsChanged:", make_shift_event(true))
+	testing.expect_value(t, rs.new_flags, 1)
+	testing.expect_value(t, rs.new_keys, 1)
+}
+
+@(test)
+test_gamepad_manager_destroy_inside_hotplug_callbacks_does_not_deadlock :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 5 * time.Second)
+	scoped_autoreleasepool()
+
+	center := NS.NotificationCenter.defaultCenter()
+
+	// Case 1: destroy inside on_connected during NSNotificationCenter delivery.
+	Connect_Ctx :: struct {
+		mgr:           ^Gamepad_Manager,
+		called:        bool,
+		was_connected: bool,
+	}
+	cctx: Connect_Ctx
+	cctx.mgr = gamepad_manager_create(Gamepad_Callbacks {
+		on_connected = proc(slot: int, glyph: Gamepad_Glyph_Family, name: string, ud: rawptr) {
+			_ = glyph
+			_ = name
+			c := (^Connect_Ctx)(ud)
+			c.called = true
+			c.was_connected = gamepad_is_connected(c.mgr, slot)
+			gamepad_manager_destroy(&c.mgr)
+		},
+		user_data = &cctx,
+	})
+	defer gamepad_manager_destroy(&cctx.mgr)
+
+	ctrl1 := GC.Controller.controllerWithExtendedGamepad()
+	testing.expect(t, ctrl1 != nil)
+	center->postNotificationName(GC.ControllerDidConnectNotification, ctrl1)
+	testing.expect(t, cctx.called)
+	testing.expect(t, cctx.was_connected)
+	testing.expect(t, cctx.mgr == nil)
+
+	// Case 2: destroy inside on_disconnected during NSNotificationCenter delivery.
+	Disconnect_Ctx :: struct {
+		mgr:                   ^Gamepad_Manager,
+		connect_count:         int,
+		disconnect_called:     bool,
+		connected_in_callback: bool,
+	}
+	dctx: Disconnect_Ctx
+	dctx.mgr = gamepad_manager_create(Gamepad_Callbacks {
+		on_connected = proc(slot: int, glyph: Gamepad_Glyph_Family, name: string, ud: rawptr) {
+			_ = slot
+			_ = glyph
+			_ = name
+			(^Disconnect_Ctx)(ud).connect_count += 1
+		},
+		on_disconnected = proc(slot: int, ud: rawptr) {
+			d := (^Disconnect_Ctx)(ud)
+			d.disconnect_called = true
+			d.connected_in_callback = gamepad_is_connected(d.mgr, slot)
+			gamepad_manager_destroy(&d.mgr)
+		},
+		user_data = &dctx,
+	})
+	defer gamepad_manager_destroy(&dctx.mgr)
+
+	ctrl2 := GC.Controller.controllerWithExtendedGamepad()
+	testing.expect(t, ctrl2 != nil)
+	center->postNotificationName(GC.ControllerDidConnectNotification, ctrl2)
+	// Duplicate connect notification for the same controller must be ignored.
+	center->postNotificationName(GC.ControllerDidConnectNotification, ctrl2)
+	testing.expect_value(t, dctx.connect_count, 1)
+
+	center->postNotificationName(GC.ControllerDidDisconnectNotification, ctrl2)
+	testing.expect(t, dctx.disconnect_called)
+	testing.expect(t, !dctx.connected_in_callback)
+	testing.expect(t, dctx.mgr == nil)
+}
+
+@(test)
+test_audio_frame_count_validation_and_offline_bounds :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Checked frame-count helper guards zero, negative, max u32, and u32+1 boundaries.
+	_, neg_ok := audio_frame_count_checked(-1)
+	testing.expect(t, !neg_ok)
+	_, zero_ok := audio_frame_count_checked(0)
+	testing.expect(t, !zero_ok)
+
+	one, one_ok := audio_frame_count_checked(1)
+	testing.expect(t, one_ok)
+	testing.expect_value(t, one, AV.AudioFrameCount(1))
+
+	max_u32 := i64(max(AV.AudioFrameCount))
+	max_fc, max_ok := audio_frame_count_checked(max_u32)
+	testing.expect(t, max_ok)
+	testing.expect_value(t, max_fc, max(AV.AudioFrameCount))
+
+	_, over_ok := audio_frame_count_checked(max_u32 + 1)
+	testing.expect(t, !over_ok)
+
+	// Offline rendering configuration rejects out-of-range frame/channel counts.
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	testing.expect(t, !audio_engine_enable_offline(eng, 48000, 2, 0))
+	testing.expect(t, !audio_engine_enable_offline(eng, 48000, 2, int(max_u32) + 1))
+	testing.expect(
+		t,
+		!audio_engine_enable_offline(eng, 48000, int(max(AV.AudioChannelCount)) + 1, 512),
+	)
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+
+	// Valid stereo and mono PCM buffer creation continues to work.
+	stereo := [4][2]f32{{0.1, -0.1}, {0.2, -0.2}, {0.3, -0.3}, {0.4, -0.4}}
+	sb, s_ok := audio_buffer_create_stereo_f32(stereo[:])
+	testing.expect(t, s_ok)
+	defer audio_buffer_destroy(&sb)
+	testing.expect_value(t, audio_buffer_frame_count(sb), 4)
+
+	mono := [4]f32{0.25, 0.5, 0.75, 1.0}
+	mb, m_ok := audio_buffer_create_mono_f32(mono[:])
+	testing.expect(t, m_ok)
+	defer audio_buffer_destroy(&mb)
+	testing.expect_value(t, audio_buffer_frame_count(mb), 4)
+}

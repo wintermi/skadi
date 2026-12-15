@@ -885,16 +885,33 @@ read_controller_snapshot :: proc(ctrl: ^GC.Controller) -> (snap: Gamepad_Snapsho
 	return snap
 }
 
-@(private)
-gamepad_manager_attach :: proc(
+@(private = "file")
+Gamepad_Connect_Dispatch :: struct {
+	cb:    proc(slot: int, glyph: Gamepad_Glyph_Family, name: string, user_data: rawptr),
+	user:  rawptr,
+	slot:  int,
+	glyph: Gamepad_Glyph_Family,
+	name:  string,
+}
+
+@(private = "file")
+Gamepad_Disconnect_Dispatch :: struct {
+	cb:   proc(slot: int, user_data: rawptr),
+	user: rawptr,
+	slot: int,
+}
+
+@(private = "file")
+gamepad_manager_attach_state :: proc(
 	mgr: ^Gamepad_Manager,
 	ctrl: ^GC.Controller,
 ) -> (
 	slot_idx: int,
 	attached: bool,
+	dispatch: Gamepad_Connect_Dispatch,
 ) {
 	if mgr == nil || ctrl == nil {
-		return -1, false
+		return -1, false, {}
 	}
 	scoped_autoreleasepool()
 
@@ -907,14 +924,12 @@ gamepad_manager_attach :: proc(
 		raw_name = "Controller"
 	}
 
-	cb: proc(slot: int, glyph: Gamepad_Glyph_Family, name: string, user_data: rawptr)
-	cb_user: rawptr
-
 	sync.mutex_lock(&mgr.lock)
+	defer sync.mutex_unlock(&mgr.lock)
+
 	for &s in mgr.slots {
 		if s.connected && s.raw == ctrl {
-			sync.mutex_unlock(&mgr.lock)
-			return -1, false
+			return -1, false, {}
 		}
 	}
 
@@ -926,8 +941,7 @@ gamepad_manager_attach :: proc(
 		}
 	}
 	if slot_idx < 0 {
-		sync.mutex_unlock(&mgr.lock)
-		return -1, false
+		return -1, false, {}
 	}
 
 	ctrl->retain()
@@ -945,33 +959,49 @@ gamepad_manager_attach :: proc(
 	if !mgr.any_input_seen {
 		mgr.last_input_source = .Gamepad
 	}
-	cb = mgr.callbacks.on_connected
-	cb_user = mgr.callbacks.user_data
-	sync.mutex_unlock(&mgr.lock)
-
-	if cb != nil {
-		cb(slot_idx, glyph, raw_name, cb_user)
+	dispatch = Gamepad_Connect_Dispatch {
+		cb    = mgr.callbacks.on_connected,
+		user  = mgr.callbacks.user_data,
+		slot  = slot_idx,
+		glyph = glyph,
+		name  = raw_name,
 	}
-	return slot_idx, true
+	return slot_idx, true, dispatch
 }
 
 @(private)
-gamepad_manager_detach :: proc(
+gamepad_manager_attach :: proc(
+	mgr: ^Gamepad_Manager,
+	ctrl: ^GC.Controller,
+) -> (
+	slot_idx: int,
+	attached: bool,
+) {
+	dispatch: Gamepad_Connect_Dispatch
+	slot_idx, attached, dispatch = gamepad_manager_attach_state(mgr, ctrl)
+	if attached && dispatch.cb != nil {
+		dispatch.cb(dispatch.slot, dispatch.glyph, dispatch.name, dispatch.user)
+	}
+	return slot_idx, attached
+}
+
+@(private = "file")
+gamepad_manager_detach_state :: proc(
 	mgr: ^Gamepad_Manager,
 	ctrl: ^GC.Controller,
 ) -> (
 	slot_idx: int,
 	detached: bool,
+	dispatch: Gamepad_Disconnect_Dispatch,
 ) {
 	if mgr == nil || ctrl == nil {
-		return -1, false
+		return -1, false, {}
 	}
 	scoped_autoreleasepool()
 
-	cb: proc(slot: int, user_data: rawptr)
-	cb_user: rawptr
-
 	sync.mutex_lock(&mgr.lock)
+	defer sync.mutex_unlock(&mgr.lock)
+
 	slot_idx = -1
 	for i in 0 ..< MAX_GAMEPADS {
 		if mgr.slots[i].connected && mgr.slots[i].raw == ctrl {
@@ -980,8 +1010,7 @@ gamepad_manager_detach :: proc(
 		}
 	}
 	if slot_idx < 0 {
-		sync.mutex_unlock(&mgr.lock)
-		return -1, false
+		return -1, false, {}
 	}
 
 	s := &mgr.slots[slot_idx]
@@ -1001,14 +1030,28 @@ gamepad_manager_detach :: proc(
 			mgr.last_input_source = .Keyboard_Mouse
 		}
 	}
-	cb = mgr.callbacks.on_disconnected
-	cb_user = mgr.callbacks.user_data
-	sync.mutex_unlock(&mgr.lock)
-
-	if cb != nil {
-		cb(slot_idx, cb_user)
+	dispatch = Gamepad_Disconnect_Dispatch {
+		cb   = mgr.callbacks.on_disconnected,
+		user = mgr.callbacks.user_data,
+		slot = slot_idx,
 	}
-	return slot_idx, true
+	return slot_idx, true, dispatch
+}
+
+@(private)
+gamepad_manager_detach :: proc(
+	mgr: ^Gamepad_Manager,
+	ctrl: ^GC.Controller,
+) -> (
+	slot_idx: int,
+	detached: bool,
+) {
+	dispatch: Gamepad_Disconnect_Dispatch
+	slot_idx, detached, dispatch = gamepad_manager_detach_state(mgr, ctrl)
+	if detached && dispatch.cb != nil {
+		dispatch.cb(dispatch.slot, dispatch.user)
+	}
+	return slot_idx, detached
 }
 
 @(private = "file")
@@ -1024,26 +1067,47 @@ gamepad_observer_mutex: sync.Mutex
 gamepad_observer_class :: proc "c" () -> ObjC.Class {
 	on_connect :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, notification: ^NS.Notification) {
 		ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(self))
-		sync.mutex_lock(&ivars.lock)
-		defer sync.mutex_unlock(&ivars.lock)
-		if ivars.mgr == nil || notification == nil {
-			return
+		cb_ctx: Callback_Context
+		dispatch: Gamepad_Connect_Dispatch
+		attached := false
+		{
+			sync.mutex_lock(&ivars.lock)
+			defer sync.mutex_unlock(&ivars.lock)
+			if ivars.mgr == nil || notification == nil {
+				return
+			}
+			cb_ctx = ivars.mgr.cb_ctx
+			context = callback_context_resolve(cb_ctx)
+			if ctrl := (^GC.Controller)(notification->object()); ctrl != nil {
+				_, attached, dispatch = gamepad_manager_attach_state(ivars.mgr, ctrl)
+			}
 		}
-		context = callback_context_resolve(ivars.mgr.cb_ctx)
-		if ctrl := (^GC.Controller)(notification->object()); ctrl != nil {
-			gamepad_manager_attach(ivars.mgr, ctrl)
+		// Invoke user callback after releasing ivars.lock so it can safely destroy the manager.
+		if attached && dispatch.cb != nil {
+			context = callback_context_resolve(cb_ctx)
+			dispatch.cb(dispatch.slot, dispatch.glyph, dispatch.name, dispatch.user)
 		}
 	}
 	on_disconnect :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, notification: ^NS.Notification) {
 		ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(self))
-		sync.mutex_lock(&ivars.lock)
-		defer sync.mutex_unlock(&ivars.lock)
-		if ivars.mgr == nil || notification == nil {
-			return
+		cb_ctx: Callback_Context
+		dispatch: Gamepad_Disconnect_Dispatch
+		detached := false
+		{
+			sync.mutex_lock(&ivars.lock)
+			defer sync.mutex_unlock(&ivars.lock)
+			if ivars.mgr == nil || notification == nil {
+				return
+			}
+			cb_ctx = ivars.mgr.cb_ctx
+			context = callback_context_resolve(cb_ctx)
+			if ctrl := (^GC.Controller)(notification->object()); ctrl != nil {
+				_, detached, dispatch = gamepad_manager_detach_state(ivars.mgr, ctrl)
+			}
 		}
-		context = callback_context_resolve(ivars.mgr.cb_ctx)
-		if ctrl := (^GC.Controller)(notification->object()); ctrl != nil {
-			gamepad_manager_detach(ivars.mgr, ctrl)
+		if detached && dispatch.cb != nil {
+			context = callback_context_resolve(cb_ctx)
+			dispatch.cb(dispatch.slot, dispatch.user)
 		}
 	}
 

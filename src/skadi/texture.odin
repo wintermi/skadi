@@ -11,6 +11,7 @@ import "base:runtime"
 import cffi "core:c"
 import "core:image"
 import "core:image/png"
+import "core:slice"
 import CG "core:sys/darwin/CoreGraphics"
 import NS "vendor:darwin/AppKit"
 
@@ -319,60 +320,89 @@ mutable_texture_create :: proc(size: Size) -> (tex: Mutable_Texture, ok: bool) {
 
 Mutable_Texture_Write_Proc :: proc(pixels: []u8, user_data: rawptr)
 
-@(private = "file")
+@(private)
 Mutable_Texture_Write_Ctx :: struct {
 	fn:        Mutable_Texture_Write_Proc,
 	user_data: rawptr,
-	ctx:       runtime.Context,
+	owned_buf: []u8,
+	cb_ctx:    Callback_Context,
+	allocator: runtime.Allocator,
 }
 
-@(private = "file")
+@(private)
 mutable_texture_modify_block :: proc "c" (
 	pixel_data: rawptr,
 	length_in_bytes: cffi.size_t,
 	write_ctx: ^Mutable_Texture_Write_Ctx,
 ) {
-	if write_ctx == nil || write_ctx.fn == nil || pixel_data == nil || length_in_bytes == 0 {
+	if write_ctx == nil {
 		return
 	}
-	context = write_ctx.ctx
+	context = callback_context_resolve(write_ctx.cb_ctx)
+	defer {
+		if write_ctx.owned_buf != nil {
+			delete(write_ctx.owned_buf, write_ctx.allocator)
+		}
+		free(write_ctx, write_ctx.allocator)
+	}
+	if pixel_data == nil || length_in_bytes == 0 {
+		return
+	}
 	pixels := ([^]u8)(pixel_data)[:int(length_in_bytes)]
-	write_ctx.fn(pixels, write_ctx.user_data)
+	if write_ctx.fn != nil {
+		write_ctx.fn(pixels, write_ctx.user_data)
+	} else if len(write_ctx.owned_buf) > 0 {
+		n := min(len(pixels), len(write_ctx.owned_buf))
+		copy(pixels[:n], write_ctx.owned_buf[:n])
+	}
 }
 
-// Invokes `writer` with mutable access to the texture's raw RGBA8 backing bytes.
+@(private)
+mutable_texture_alloc_upload_ctx :: proc(
+	pixels: []u8,
+	allocator := context.allocator,
+) -> ^Mutable_Texture_Write_Ctx {
+	write_ctx := new(Mutable_Texture_Write_Ctx, allocator)
+	write_ctx.owned_buf = slice.clone(pixels, allocator)
+	write_ctx.cb_ctx = callback_context_capture(context)
+	write_ctx.allocator = allocator
+	return write_ctx
+}
+
+// Schedules `writer` to run with mutable access to the texture's raw RGBA8 backing bytes.
+// SpriteKit may execute the block asynchronously on an arbitrary queue; `user_data` must remain
+// valid until `writer` completes. The return value indicates submission, not completion.
 mutable_texture_write :: proc(
 	t: Mutable_Texture,
 	writer: Mutable_Texture_Write_Proc,
 	user_data: rawptr = nil,
+	allocator := context.allocator,
 ) -> bool {
 	if t.raw == nil || writer == nil {
 		return false
 	}
-	write_ctx := Mutable_Texture_Write_Ctx {
-		fn        = writer,
-		user_data = user_data,
-		ctx       = context,
-	}
-	block := intrinsics.objc_block(&write_ctx, mutable_texture_modify_block)
+	write_ctx := new(Mutable_Texture_Write_Ctx, allocator)
+	write_ctx.fn = writer
+	write_ctx.user_data = user_data
+	write_ctx.cb_ctx = callback_context_capture(context)
+	write_ctx.allocator = allocator
+	block := intrinsics.objc_block(write_ctx, mutable_texture_modify_block)
 	mutable_texture_raw(t)->modifyPixelDataWithBlock(block)
 	return true
 }
 
-// Copies tightly packed RGBA8 bytes into a Mutable_Texture, clipping to the smaller length.
-mutable_texture_upload_rgba8 :: proc(t: Mutable_Texture, pixels: []u8) -> bool {
+// Schedules an upload of tightly packed RGBA8 bytes into a Mutable_Texture, clipping to the
+// smaller length. Clones `pixels` so callers may reuse or free the source slice immediately.
+mutable_texture_upload_rgba8 :: proc(
+	t: Mutable_Texture,
+	pixels: []u8,
+	allocator := context.allocator,
+) -> bool {
 	if t.raw == nil || len(pixels) == 0 {
 		return false
 	}
-	Src :: struct {
-		bytes: []u8,
-	}
-	src := Src {
-		bytes = pixels,
-	}
-	return mutable_texture_write(t, proc(dst: []u8, ud: rawptr) {
-			s := (^Src)(ud)
-			n := min(len(dst), len(s.bytes))
-			copy(dst[:n], s.bytes[:n])
-		}, &src)
+	write_ctx := mutable_texture_alloc_upload_ctx(pixels, allocator)
+	block := intrinsics.objc_block(write_ctx, mutable_texture_modify_block)
+	mutable_texture_raw(t)->modifyPixelDataWithBlock(block)
+	return true
 }

@@ -420,6 +420,7 @@ scene_set_input_callbacks :: proc(s: Scene, callbacks: Input_Callbacks, cb_conte
 		ObjC.class_createInstance(input_bridge_class(), size_of(Input_Bridge_Ivars)),
 	)
 	ivars := (^Input_Bridge_Ivars)(ObjC.object_getIndexedIvars(box))
+	ivars.self_obj = box
 	ivars.callbacks = callbacks
 	ivars.ctx = callback_context_capture(cb_context)
 	ivars.handler = SK.OdinInputHandler {
@@ -456,6 +457,7 @@ scene_clear_input_callbacks :: proc(s: Scene) {
 
 @(private = "file")
 Input_Bridge_Ivars :: struct {
+	self_obj:  ^NS.Object,
 	handler:   SK.OdinInputHandler,
 	callbacks: Input_Callbacks,
 	ctx:       Callback_Context,
@@ -695,6 +697,13 @@ bridge_flags_changed :: proc "c" (
 	event: ^NS.Event,
 ) {
 	ivars := (^Input_Bridge_Ivars)(h.user_data)
+	box := ivars.self_obj
+	if box != nil {
+		box->retain()
+	}
+	defer if box != nil {
+		box->release()
+	}
 	context = callback_context_resolve(ivars.ctx)
 	mods: Key_Modifiers
 	if event != nil {
@@ -705,6 +714,11 @@ bridge_flags_changed :: proc "c" (
 	}
 	if ivars.callbacks.on_flags_changed != nil {
 		ivars.callbacks.on_flags_changed(scene, mods, ivars.callbacks.user_data)
+	}
+	// Stop if on_flags_changed cleared or replaced this scene's input callbacks.
+	if raw_scene == nil ||
+	   ObjC.objc_getAssociatedObject(raw_scene, &input_bridge_key) != ObjC.id(box) {
+		return
 	}
 	// AppKit delivers modifier keys exclusively via flagsChanged; synthesize key down/up so
 	// Input_State tracks Shift/Control/Option/Command/Caps_Lock/Function consistently.
