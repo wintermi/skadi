@@ -34,17 +34,25 @@ Overlay_Run :: struct {
 
 @(private = "file")
 Overlay_Uniforms :: struct {
-	bounds: [4]f32, // xy = origin, zw = size (origin bottom-left, Y up)
+	// 2D affine scene-to-NDC matrix: ndc = (dot(row0.xy, pos) + row0.z, dot(row1.xy, pos) + row1.z).
+	row0: [4]f32,
+	row1: [4]f32,
+}
+
+@(private = "file")
+Overlay_Buffer_Slot :: struct {
+	buf:      ^MTL.Buffer,
+	last_cmd: ^MTL.CommandBuffer,
 }
 
 // Batched immediate-mode Metal 2D primitive renderer (triangles, lines, rects, circles, rings,
-// ribbons) supporting Alpha and Additive blending over any 2D coordinate rectangle.
+// ribbons) supporting Alpha and Additive blending over any 2D coordinate rectangle or camera transform.
 Overlay :: struct {
 	device:        ^MTL.Device,
 	pso_alpha:     ^MTL.RenderPipelineState,
 	pso_add:       ^MTL.RenderPipelineState,
-	vertex_bufs:   [OVERLAY_RING_BUFFERS]^MTL.Buffer,
-	ring_index:    int,
+	slots:         [dynamic]Overlay_Buffer_Slot,
+	active_slot:   int,
 	max_vertices:  int,
 	vertices:      []Overlay_Vertex,
 	vertex_count:  int,
@@ -52,6 +60,9 @@ Overlay :: struct {
 	run_count:     int,
 	current_blend: Overlay_Blend,
 	bounds:        Rect,
+	proj_row0:     [4]f32,
+	proj_row1:     [4]f32,
+	proj_valid:    bool,
 	allocator:     runtime.Allocator,
 }
 
@@ -67,7 +78,8 @@ struct OverlayVertex {
 };
 
 struct OverlayUniforms {
-	float4 bounds; // xy = origin, zw = size
+	float4 row0;
+	float4 row1;
 };
 
 struct OverlayOut {
@@ -81,8 +93,10 @@ vertex OverlayOut overlay_vs(
 	constant OverlayUniforms& u [[buffer(1)]]
 ) {
 	OverlayVertex v = verts[vid];
-	float2 size = max(u.bounds.zw, float2(1.0));
-	float2 ndc = ((v.pos - u.bounds.xy) / size) * 2.0 - 1.0;
+	float2 ndc = float2(
+		dot(u.row0.xy, v.pos) + u.row0.z,
+		dot(u.row1.xy, v.pos) + u.row1.z
+	);
 	OverlayOut out;
 	out.position = float4(ndc, 0.0, 1.0);
 	out.color = v.color;
@@ -130,17 +144,19 @@ overlay_create :: proc(
 	}
 
 	byte_len := NS.UInteger(max_vertices * size_of(Overlay_Vertex))
-	vbufs: [OVERLAY_RING_BUFFERS]^MTL.Buffer
-	for i in 0 ..< OVERLAY_RING_BUFFERS {
-		vbufs[i] = device->newBufferWithLength(byte_len, {})
-		if vbufs[i] == nil {
-			for j in 0 ..< i {
-				vbufs[j]->release()
+	slots := make([dynamic]Overlay_Buffer_Slot, 0, OVERLAY_RING_BUFFERS, allocator)
+	for _ in 0 ..< OVERLAY_RING_BUFFERS {
+		buf := device->newBufferWithLength(byte_len, {})
+		if buf == nil {
+			for &s in slots {
+				s.buf->release()
 			}
+			delete(slots)
 			pso_alpha->release()
 			pso_add->release()
 			return nil, false
 		}
+		append(&slots, Overlay_Buffer_Slot{buf = buf})
 	}
 
 	device->retain()
@@ -149,10 +165,10 @@ overlay_create :: proc(
 	res.device = device
 	res.pso_alpha = pso_alpha
 	res.pso_add = pso_add
-	res.vertex_bufs = vbufs
-	res.ring_index = OVERLAY_RING_BUFFERS - 1
+	res.slots = slots
+	res.active_slot = 0
 	res.max_vertices = max_vertices
-	res.vertices = ([^]Overlay_Vertex)(vbufs[0]->contents())[:max_vertices]
+	res.vertices = ([^]Overlay_Vertex)(slots[0].buf->contents())[:max_vertices]
 	res.allocator = allocator
 	return res, true
 }
@@ -164,11 +180,15 @@ overlay_destroy :: proc(ov_ptr: ^^Overlay) {
 	ov := ov_ptr^
 	ov_ptr^ = nil
 
-	for i in 0 ..< OVERLAY_RING_BUFFERS {
-		if ov.vertex_bufs[i] != nil {
-			ov.vertex_bufs[i]->release()
+	for &slot in ov.slots {
+		if slot.last_cmd != nil {
+			slot.last_cmd->release()
+		}
+		if slot.buf != nil {
+			slot.buf->release()
 		}
 	}
+	delete(ov.slots)
 	if ov.pso_alpha != nil {
 		ov.pso_alpha->release()
 	}
@@ -181,6 +201,56 @@ overlay_destroy :: proc(ov_ptr: ^^Overlay) {
 	free(ov, ov.allocator)
 }
 
+@(private = "file")
+overlay_acquire_slot :: proc(ov: ^Overlay) -> bool {
+	// Reclaim every slot whose GPU command buffer has finished so steady-state rendering
+	// reuses existing buffers without allocating.
+	free_idx := -1
+	for &slot, i in ov.slots {
+		if slot.last_cmd != nil {
+			st := slot.last_cmd->status()
+			if st == .Completed || st == .Error {
+				slot.last_cmd->release()
+				slot.last_cmd = nil
+			}
+		}
+		if free_idx < 0 && slot.last_cmd == nil {
+			free_idx = i
+		}
+	}
+
+	if free_idx < 0 {
+		byte_len := NS.UInteger(ov.max_vertices * size_of(Overlay_Vertex))
+		buf := ov.device->newBufferWithLength(byte_len, {})
+		if buf == nil {
+			ov.active_slot = -1
+			ov.vertices = nil
+			return false
+		}
+		append(&ov.slots, Overlay_Buffer_Slot{buf = buf})
+		free_idx = len(ov.slots) - 1
+	}
+
+	ov.active_slot = free_idx
+	ov.vertices = ([^]Overlay_Vertex)(ov.slots[free_idx].buf->contents())[:ov.max_vertices]
+	return true
+}
+
+@(private = "file")
+overlay_proj_from_rect :: proc(bounds: Rect) -> (row0, row1: [4]f32, ok: bool) {
+	if !is_finite(bounds.x) ||
+	   !is_finite(bounds.y) ||
+	   !is_positive_finite(bounds.width) ||
+	   !is_positive_finite(bounds.height) {
+		return {}, {}, false
+	}
+	inv_w := 2.0 / bounds.width
+	inv_h := 2.0 / bounds.height
+	row0 = {f32(inv_w), 0, f32(-1.0 - bounds.x * inv_w), 0}
+	row1 = {0, f32(inv_h), f32(-1.0 - bounds.y * inv_h), 0}
+	return row0, row1, true
+}
+
 overlay_begin :: proc(ov: ^Overlay, viewport_size: Size) {
 	overlay_begin_rect(ov, Rect{0, 0, viewport_size.width, viewport_size.height})
 }
@@ -191,13 +261,35 @@ overlay_begin_rect :: proc(ov: ^Overlay, bounds: Rect) {
 	if ov == nil {
 		return
 	}
-	// Rotate through ring buffers so consecutive frames / passes never overwrite in-flight GPU vertices.
-	ov.ring_index = (ov.ring_index + 1) % OVERLAY_RING_BUFFERS
-	ov.vertices = ([^]Overlay_Vertex)(ov.vertex_bufs[ov.ring_index]->contents())[:ov.max_vertices]
+	overlay_acquire_slot(ov)
 	ov.vertex_count = 0
 	ov.run_count = 0
 	ov.current_blend = .Alpha
+	overlay_set_bounds(ov, bounds)
+}
+
+// Starts a frame projecting scene-space vertices through `cam` (preserving full parent
+// transforms, rotation, reflection, and scaleMode) across `viewport_size`.
+overlay_begin_camera :: proc(
+	ov: ^Overlay,
+	cam: Camera,
+	scene: Scene,
+	viewport_size := Size{},
+) -> bool {
+	if ov == nil {
+		return false
+	}
+	overlay_acquire_slot(ov)
+	ov.vertex_count = 0
+	ov.run_count = 0
+	ov.current_blend = .Alpha
+
+	r0, r1, bounds, ok := overlay_proj_from_camera(cam, scene, viewport_size)
 	ov.bounds = bounds
+	ov.proj_row0 = r0
+	ov.proj_row1 = r1
+	ov.proj_valid = ok
+	return ok
 }
 
 overlay_set_bounds :: proc(ov: ^Overlay, bounds: Rect) {
@@ -205,6 +297,7 @@ overlay_set_bounds :: proc(ov: ^Overlay, bounds: Rect) {
 		return
 	}
 	ov.bounds = bounds
+	ov.proj_row0, ov.proj_row1, ov.proj_valid = overlay_proj_from_rect(bounds)
 }
 
 overlay_bounds :: proc(ov: ^Overlay) -> Rect {
@@ -212,6 +305,92 @@ overlay_bounds :: proc(ov: ^Overlay) -> Rect {
 		return {}
 	}
 	return ov.bounds
+}
+
+// Converts a camera-local point into scene coordinates, honoring ancestor transforms whenever
+// the camera is attached to the scene's node hierarchy.
+@(private)
+camera_local_to_scene :: proc(cam: Camera, scene: Scene, local: Vec2) -> Vec2 {
+	if node_in_parent_hierarchy(cam, scene) {
+		return node_convert_point_from(scene, local, cam)
+	}
+	pos := node_position(cam)
+	scale := node_scale(cam)
+	rot := node_rotation(cam)
+	lx := local.x * scale.x
+	ly := local.y * scale.y
+	c := math.cos(rot)
+	s := math.sin(rot)
+	return Vec2{pos.x + lx * c - ly * s, pos.y + lx * s + ly * c}
+}
+
+@(private = "file")
+overlay_proj_from_camera :: proc(
+	cam: Camera,
+	scene: Scene,
+	viewport_size := Size{},
+) -> (
+	row0, row1: [4]f32,
+	bounds: Rect,
+	ok: bool,
+) {
+	if scene.raw == nil {
+		return {}, {}, {}, false
+	}
+	sc_size := scene_size(scene)
+	if !is_positive_finite(sc_size.width) || !is_positive_finite(sc_size.height) {
+		return {}, {}, {}, false
+	}
+	vis := scene_visible_extent(sc_size, scene_scale_mode(scene), viewport_size)
+	if cam.raw == nil {
+		anchor := scene_anchor_point(scene)
+		center_x := (0.5 - anchor.x) * sc_size.width
+		center_y := (0.5 - anchor.y) * sc_size.height
+		bounds = Rect {
+			x      = center_x - vis.width * 0.5,
+			y      = center_y - vis.height * 0.5,
+			width  = vis.width,
+			height = vis.height,
+		}
+		row0, row1, ok = overlay_proj_from_rect(bounds)
+		return row0, row1, bounds, ok
+	}
+
+	o := camera_local_to_scene(cam, scene, {0, 0})
+	ex := camera_local_to_scene(cam, scene, {vis.width * 0.5, 0}) - o
+	ey := camera_local_to_scene(cam, scene, {0, vis.height * 0.5}) - o
+	det := ex.x * ey.y - ex.y * ey.x
+	if !is_finite(det) || math.abs(det) <= 1e-12 {
+		return {}, {}, {}, false
+	}
+
+	inv_det := 1.0 / det
+	m00 := ey.y * inv_det
+	m01 := -ey.x * inv_det
+	m10 := -ex.y * inv_det
+	m11 := ex.x * inv_det
+	tx := -(m00 * o.x + m01 * o.y)
+	ty := -(m10 * o.x + m11 * o.y)
+	if !is_finite(m00) ||
+	   !is_finite(m01) ||
+	   !is_finite(m10) ||
+	   !is_finite(m11) ||
+	   !is_finite(tx) ||
+	   !is_finite(ty) {
+		return {}, {}, {}, false
+	}
+
+	half_w := math.abs(ex.x) + math.abs(ey.x)
+	half_h := math.abs(ex.y) + math.abs(ey.y)
+	bounds = Rect {
+		x      = o.x - half_w,
+		y      = o.y - half_h,
+		width  = half_w * 2.0,
+		height = half_h * 2.0,
+	}
+	row0 = {f32(m00), f32(m01), f32(tx), 0}
+	row1 = {f32(m10), f32(m11), f32(ty), 0}
+	return row0, row1, bounds, true
 }
 
 // Computes the visible scene-space size covered by `viewport_size` under `scale_mode`.
@@ -235,9 +414,9 @@ scene_visible_extent :: proc(sc_size: Size, scale_mode: Scale_Mode, viewport_siz
 	return sc_size
 }
 
-// Computes the exact visible scene-space rectangle seen across `viewport_size` (accounting for
-// scaleMode letterboxing/cropping, active Camera position/scale, or scene anchorPoint).
-// Pass viewport_size = {} when viewport aspect matches scene size (e.g. .ResizeFill / .Fill).
+// Computes the visible axis-aligned scene-space bounding rectangle seen across `viewport_size`
+// (accounting for scaleMode, active Camera world transform, or scene anchorPoint).
+// For rotated or reflected cameras, use overlay_begin_camera to preserve the full affine transform.
 overlay_bounds_from_camera :: proc(
 	cam: Camera,
 	scene: Scene,
@@ -246,34 +425,8 @@ overlay_bounds_from_camera :: proc(
 	bounds: Rect,
 	ok: bool,
 ) {
-	if scene.raw == nil {
-		return {}, false
-	}
-	sc_size := scene_size(scene)
-	if !is_positive_finite(sc_size.width) || !is_positive_finite(sc_size.height) {
-		return {}, false
-	}
-	vis := scene_visible_extent(sc_size, scene_scale_mode(scene), viewport_size)
-	if cam.raw != nil {
-		pos := node_position(cam)
-		scale := node_scale(cam)
-		w := vis.width * math.abs(scale.x)
-		h := vis.height * math.abs(scale.y)
-		if !is_positive_finite(w) || !is_positive_finite(h) {
-			return {}, false
-		}
-		return Rect{x = pos.x - w * 0.5, y = pos.y - h * 0.5, width = w, height = h}, true
-	}
-	anchor := scene_anchor_point(scene)
-	center_x := (0.5 - anchor.x) * sc_size.width
-	center_y := (0.5 - anchor.y) * sc_size.height
-	return Rect {
-			x = center_x - vis.width * 0.5,
-			y = center_y - vis.height * 0.5,
-			width = vis.width,
-			height = vis.height,
-		},
-		true
+	_, _, bounds, ok = overlay_proj_from_camera(cam, scene, viewport_size)
+	return bounds, ok
 }
 
 overlay_set_blend_mode :: proc(ov: ^Overlay, mode: Overlay_Blend) {
@@ -447,10 +600,7 @@ overlay_encode :: proc(
 	if ov.vertex_count == 0 || ov.run_count == 0 {
 		return true
 	}
-	if !is_finite(ov.bounds.x) ||
-	   !is_finite(ov.bounds.y) ||
-	   !is_positive_finite(ov.bounds.width) ||
-	   !is_positive_finite(ov.bounds.height) {
+	if !ov.proj_valid || ov.active_slot < 0 || ov.active_slot >= len(ov.slots) {
 		return false
 	}
 	scoped_autoreleasepool()
@@ -467,10 +617,12 @@ overlay_encode :: proc(
 	}
 	defer enc->endEncoding()
 
+	slot := &ov.slots[ov.active_slot]
 	u := Overlay_Uniforms {
-		bounds = {f32(ov.bounds.x), f32(ov.bounds.y), f32(ov.bounds.width), f32(ov.bounds.height)},
+		row0 = ov.proj_row0,
+		row1 = ov.proj_row1,
 	}
-	enc->setVertexBuffer(ov.vertex_bufs[ov.ring_index], 0, 0)
+	enc->setVertexBuffer(slot.buf, 0, 0)
 	enc->setVertexBytes(&u, size_of(u), 1)
 
 	for i in 0 ..< ov.run_count {
@@ -485,6 +637,14 @@ overlay_encode :: proc(
 			enc->setRenderPipelineState(ov.pso_add)
 		}
 		enc->drawPrimitives(.Triangle, NS.UInteger(r.start), NS.UInteger(r.count))
+	}
+
+	if slot.last_cmd != cmd_buf {
+		cmd_buf->retain()
+		if slot.last_cmd != nil {
+			slot.last_cmd->release()
+		}
+		slot.last_cmd = cmd_buf
 	}
 	return true
 }

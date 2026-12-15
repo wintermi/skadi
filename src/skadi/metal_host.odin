@@ -239,13 +239,12 @@ metal_host_render_frame :: proc(h: ^Metal_Host, view: ^MTK.View) {
 	renderer_render(h.renderer, Rect{0, 0, f64(dw), f64(dh)}, cmd_buf, scene_pass)
 
 	cam, _ := scene_camera(h.scene)
-	ov_bounds, has_bounds := overlay_bounds_from_camera(cam, h.scene, Size{f64(dw), f64(dh)})
-	if !has_bounds {
-		ov_bounds = Rect{0, 0, f64(dw), f64(dh)}
-	}
+	vp_size := Size{f64(dw), f64(dh)}
 
 	if h.on_render_overlay != nil && h.app != nil {
-		overlay_begin_rect(h.overlay, ov_bounds)
+		if !overlay_begin_camera(h.overlay, cam, h.scene, vp_size) {
+			overlay_begin(h.overlay, vp_size)
+		}
 		h.on_render_overlay(h.app, h.overlay)
 		overlay_encode(h.overlay, cmd_buf, post_pipeline_scene_texture(h.post))
 	}
@@ -255,7 +254,9 @@ metal_host_render_frame :: proc(h: ^Metal_Host, view: ^MTK.View) {
 	if h.on_render_post_overlay != nil && h.app != nil {
 		if out_tex := out_pass->colorAttachments()->objectAtIndexedSubscript(0)->texture();
 		   out_tex != nil {
-			overlay_begin_rect(h.post_overlay, ov_bounds)
+			if !overlay_begin_camera(h.post_overlay, cam, h.scene, vp_size) {
+				overlay_begin(h.post_overlay, vp_size)
+			}
 			h.on_render_post_overlay(h.app, h.post_overlay)
 			overlay_encode(h.post_overlay, cmd_buf, out_tex)
 		}

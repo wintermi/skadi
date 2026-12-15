@@ -337,6 +337,7 @@ post_pipeline_destroy :: proc(pp_ptr: ^^Post_Pipeline) {
 	pp := pp_ptr^
 	pp_ptr^ = nil
 
+	post_pipeline_clear_custom_passes(pp)
 	release_post_targets(pp)
 	if pp.black_tex != nil {
 		pp.black_tex->release()
@@ -441,10 +442,15 @@ post_pipeline_clear_custom_passes :: proc(pp: ^Post_Pipeline) {
 	if pp == nil {
 		return
 	}
+	for i in 0 ..< pp.custom_count {
+		release_pso(&pp.custom_passes[i].pass.pipeline)
+		pp.custom_passes[i].uniform_len = 0
+	}
 	pp.custom_count = 0
 }
 
 // Schedules a custom HDR pass to run before bloom & final composite.
+// Retains the underlying Metal pipeline for the lifetime of the schedule.
 post_pipeline_add_custom_pass :: proc(
 	pp: ^Post_Pipeline,
 	pass: Post_Custom_Pass,
@@ -456,6 +462,7 @@ post_pipeline_add_custom_pass :: proc(
 	if len(uniform_bytes) > POST_MAX_CUSTOM_UNIFORM_BYTES {
 		return false
 	}
+	pass.pipeline->retain()
 	slot := &pp.custom_passes[pp.custom_count]
 	slot.pass = pass
 	slot.uniform_len = len(uniform_bytes)

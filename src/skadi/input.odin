@@ -7,7 +7,6 @@
 package skadi
 
 import "base:intrinsics"
-import "core:math"
 import "core:sync"
 import ObjC "core:sys/darwin/ObjectiveC"
 import NS "vendor:darwin/AppKit"
@@ -579,14 +578,8 @@ scene_point_from_normalized_viewport :: proc(
 	}
 	vis := scene_visible_extent(sc_size, scene_scale_mode(scene), viewport_size)
 	if cam, has_cam := scene_camera(scene); has_cam {
-		pos := node_position(cam)
-		scale := node_scale(cam)
-		rot := node_rotation(cam)
-		lx := (norm.x - 0.5) * vis.width * scale.x
-		ly := (norm.y - 0.5) * vis.height * scale.y
-		c := math.cos(rot)
-		s := math.sin(rot)
-		return Vec2{pos.x + lx * c - ly * s, pos.y + lx * s + ly * c}
+		local := Vec2{(norm.x - 0.5) * vis.width, (norm.y - 0.5) * vis.height}
+		return camera_local_to_scene(cam, scene, local)
 	}
 	anchor := scene_anchor_point(scene)
 	center_x := (0.5 - anchor.x) * sc_size.width

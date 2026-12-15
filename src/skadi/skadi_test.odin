@@ -3601,3 +3601,376 @@ test_audio_frame_count_validation_and_offline_bounds :: proc(t: ^testing.T) {
 	defer audio_buffer_destroy(&mb)
 	testing.expect_value(t, audio_buffer_frame_count(mb), 4)
 }
+
+@(test)
+test_overlay_many_passes_and_multi_cmd_buffer_isolation :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	ov, ok := overlay_create(device, .RGBA8Unorm, 64)
+	testing.expect(t, ok)
+	defer overlay_destroy(&ov)
+
+	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.RGBA8Unorm, 32, 32, false)
+	desc->setUsage({.RenderTarget, .ShaderRead})
+	desc->setStorageMode(.Shared)
+	tex := device->newTextureWithDescriptor(desc)
+	testing.expect(t, tex != nil)
+	defer tex->release()
+
+	clear_target :: proc(cmd: ^MTL.CommandBuffer, tex: ^MTL.Texture) {
+		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
+		att := rpd->colorAttachments()->objectAtIndexedSubscript(0)
+		att->setTexture(tex)
+		att->setLoadAction(.Clear)
+		att->setStoreAction(.Store)
+		if enc := cmd->renderCommandEncoderWithDescriptor(rpd); enc != nil {
+			enc->endEncoding()
+		}
+	}
+
+	// Encode 5 passes (> OVERLAY_RING_BUFFERS=4) into one uncommitted command buffer.
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+	clear_target(cmd, tex)
+
+	overlay_begin(ov, {32, 32})
+	overlay_rect(ov, Rect{2, 8, 8, 16}, COLOR_RED)
+	testing.expect(t, overlay_encode(ov, cmd, tex))
+
+	for _ in 0 ..< 3 {
+		overlay_begin(ov, {32, 32})
+		overlay_rect(ov, Rect{12, 12, 6, 8}, COLOR_GREEN)
+		testing.expect(t, overlay_encode(ov, cmd, tex))
+	}
+
+	overlay_begin(ov, {32, 32})
+	overlay_rect(ov, Rect{22, 8, 8, 16}, COLOR_BLUE)
+	testing.expect(t, overlay_encode(ov, cmd, tex))
+
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	pixels: [32 * 32 * 4]u8
+	tex->getBytes(&pixels[0], 32 * 4, MTL.Region{{0, 0, 0}, {32, 32, 1}}, 0)
+
+	left_i := (16 * 32 + 5) * 4
+	right_i := (16 * 32 + 25) * 4
+	testing.expect(t, pixels[left_i + 0] > 220 && pixels[left_i + 2] < 10)
+	testing.expect(t, pixels[right_i + 2] > 220 && pixels[right_i + 0] < 10)
+
+	slots_after_five := len(ov.slots)
+	testing.expect(t, slots_after_five >= 5)
+
+	// Re-encoding after completion must recycle existing slots without growing the pool.
+	cmd2 := queue->commandBuffer()
+	cmd3 := queue->commandBuffer()
+	testing.expect(t, cmd2 != nil && cmd3 != nil)
+	clear_target(cmd2, tex)
+	overlay_begin(ov, {32, 32})
+	overlay_rect(ov, Rect{2, 8, 8, 16}, COLOR_RED)
+	testing.expect(t, overlay_encode(ov, cmd2, tex))
+
+	overlay_begin(ov, {32, 32})
+	overlay_rect(ov, Rect{22, 8, 8, 16}, COLOR_BLUE)
+	testing.expect(t, overlay_encode(ov, cmd3, tex))
+
+	cmd2->commit()
+	cmd3->commit()
+	cmd3->waitUntilCompleted()
+	testing.expect_value(t, len(ov.slots), slots_after_five)
+
+	tex->getBytes(&pixels[0], 32 * 4, MTL.Region{{0, 0, 0}, {32, 32, 1}}, 0)
+	testing.expect(t, pixels[left_i + 0] > 220 && pixels[left_i + 2] < 10)
+	testing.expect(t, pixels[right_i + 2] > 220 && pixels[right_i + 0] < 10)
+}
+
+@(test)
+test_camera_hierarchy_picking_and_rotated_reflected_overlay_gpu :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Part 1: Camera under translated, scaled, and rotated parent hierarchy.
+	sc := scene_create({200, 100})
+	defer scene_destroy(&sc)
+	scene_set_scale_mode(sc, .ResizeFill)
+
+	parent := node_create()
+	defer node_destroy(&parent)
+	node_set_position(parent, {100, 80})
+	node_add_child(sc, parent)
+
+	cam := camera_create()
+	defer node_destroy(&cam)
+	node_set_position(cam, {10, 20})
+	node_add_child(parent, cam)
+	scene_set_camera(sc, cam)
+
+	center := scene_point_from_normalized_viewport(sc, {0.5, 0.5}, {200, 100})
+	expected_center := node_convert_point_from(sc, {0, 0}, cam)
+	testing.expect(t, math.abs(center.x - expected_center.x) < 1e-3)
+	testing.expect(t, math.abs(center.y - expected_center.y) < 1e-3)
+	testing.expect(t, math.abs(center.x - 110) < 1e-3 && math.abs(center.y - 100) < 1e-3)
+
+	// Apply parent rotation (90 deg), non-uniform parent scale, and negative camera scale.
+	node_set_rotation(parent, math.PI * 0.5)
+	node_set_scale_xy(parent, {2.0, 0.5})
+	node_set_scale_xy(cam, {-1.0, 1.5})
+
+	samples := [?]Vec2{{0.5, 0.5}, {0.0, 0.0}, {1.0, 0.0}, {0.25, 0.75}}
+	for norm in samples {
+		got := scene_point_from_normalized_viewport(sc, norm, {200, 100})
+		cam_local := Vec2{(norm.x - 0.5) * 200, (norm.y - 0.5) * 100}
+		want := node_convert_point_from(sc, cam_local, cam)
+		testing.expect(t, math.abs(got.x - want.x) < 1e-3)
+		testing.expect(t, math.abs(got.y - want.y) < 1e-3)
+	}
+
+	// Verify AspectFit and AspectFill with nested camera.
+	scene_set_scale_mode(sc, .AspectFit)
+	got_fit := scene_point_from_normalized_viewport(sc, {0.0, 1.0}, {200, 200})
+	want_fit := node_convert_point_from(sc, {-100, 100}, cam)
+	testing.expect(t, math.abs(got_fit.x - want_fit.x) < 1e-3)
+	testing.expect(t, math.abs(got_fit.y - want_fit.y) < 1e-3)
+
+	scene_set_scale_mode(sc, .AspectFill)
+	got_fill := scene_point_from_normalized_viewport(sc, {1.0, 0.5}, {200, 200})
+	want_fill := node_convert_point_from(sc, {50, 0}, cam)
+	testing.expect(t, math.abs(got_fill.x - want_fill.x) < 1e-3)
+	testing.expect(t, math.abs(got_fill.y - want_fill.y) < 1e-3)
+
+	// Part 2: GPU readback verifying overlay_begin_camera honors camera rotation and reflection.
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	ov, ok := overlay_create(device, .RGBA8Unorm, 128)
+	testing.expect(t, ok)
+	defer overlay_destroy(&ov)
+
+	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.RGBA8Unorm, 64, 64, false)
+	desc->setUsage({.RenderTarget, .ShaderRead})
+	desc->setStorageMode(.Shared)
+	tex := device->newTextureWithDescriptor(desc)
+	testing.expect(t, tex != nil)
+	defer tex->release()
+
+	gpu_sc := scene_create({64, 64})
+	defer scene_destroy(&gpu_sc)
+	scene_set_scale_mode(gpu_sc, .ResizeFill)
+
+	gpu_parent := node_create()
+	defer node_destroy(&gpu_parent)
+	node_set_position(gpu_parent, {32, 32})
+	node_add_child(gpu_sc, gpu_parent)
+
+	gpu_cam := camera_create()
+	defer node_destroy(&gpu_cam)
+	node_add_child(gpu_parent, gpu_cam)
+	scene_set_camera(gpu_sc, gpu_cam)
+
+	// +90 deg rotated camera: world point (12, 32) is -20 on world X, which maps to +20 on
+	// camera-local Y (top-center of viewport: col 32, top-down row = 32 - 20 = 12).
+	node_set_rotation(gpu_cam, math.PI * 0.5)
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
+	att := rpd->colorAttachments()->objectAtIndexedSubscript(0)
+	att->setTexture(tex)
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+	if enc := cmd->renderCommandEncoderWithDescriptor(rpd); enc != nil {
+		enc->endEncoding()
+	}
+	testing.expect(t, overlay_begin_camera(ov, gpu_cam, gpu_sc, {64, 64}))
+	overlay_rect(ov, Rect{8, 28, 8, 8}, COLOR_RED)
+	testing.expect(t, overlay_encode(ov, cmd, tex))
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	pixels: [64 * 64 * 4]u8
+	tex->getBytes(&pixels[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	top_center := (12 * 64 + 32) * 4
+	left_mid := (32 * 64 + 12) * 4
+	testing.expect(t, pixels[top_center + 0] > 220 && pixels[top_center + 1] < 10)
+	testing.expect(t, pixels[left_mid + 0] < 10)
+
+	// Horizontally reflected camera (xScale = -1, rotation = 0): world point (12, 32) (left of
+	// camera center) must appear on the right side of the viewport (col = 32 + 20 = 52, row 32).
+	node_set_rotation(gpu_cam, 0)
+	node_set_scale_xy(gpu_cam, {-1, 1})
+	cmd2 := queue->commandBuffer()
+	testing.expect(t, cmd2 != nil)
+	if enc := cmd2->renderCommandEncoderWithDescriptor(rpd); enc != nil {
+		enc->endEncoding()
+	}
+	testing.expect(t, overlay_begin_camera(ov, gpu_cam, gpu_sc, {64, 64}))
+	overlay_rect(ov, Rect{8, 28, 8, 8}, COLOR_BLUE)
+	testing.expect(t, overlay_encode(ov, cmd2, tex))
+	cmd2->commit()
+	cmd2->waitUntilCompleted()
+
+	tex->getBytes(&pixels[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	right_mid := (32 * 64 + 52) * 4
+	testing.expect(t, pixels[right_mid + 2] > 220 && pixels[right_mid + 0] < 10)
+	testing.expect(t, pixels[left_mid + 2] < 10)
+}
+
+@(test)
+test_audio_engine_from_scene_destroy_preserves_shared_playback :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	sc := scene_create({320, 240})
+	defer scene_destroy(&sc)
+
+	eng1, ok1 := audio_engine_from_scene(sc)
+	testing.expect(t, ok1)
+	eng2, ok2 := audio_engine_from_scene(sc)
+	testing.expect(t, ok2)
+	defer audio_engine_destroy(&eng2)
+
+	testing.expect(t, audio_engine_enable_offline(eng1, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng1))
+	testing.expect(t, audio_engine_is_running(eng1))
+	testing.expect(t, audio_engine_is_running(eng2))
+
+	// Destroying one shared scene handle must release only that handle, not stop the engine.
+	audio_engine_destroy(&eng1)
+	testing.expect(t, eng1.raw == nil)
+	testing.expect(t, audio_engine_is_running(eng2))
+
+	// Explicit stop still stops the shared engine.
+	audio_engine_stop(eng2)
+	testing.expect(t, !audio_engine_is_running(eng2))
+
+	// Standalone engine destruction continues to stop before releasing.
+	standalone, sok := audio_engine_create()
+	testing.expect(t, sok)
+	raw_standalone := standalone.raw
+	raw_standalone->retain()
+	defer raw_standalone->release()
+	testing.expect(t, audio_engine_enable_offline(standalone, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(standalone))
+	testing.expect(t, raw_standalone->isRunning())
+	audio_engine_destroy(&standalone)
+	testing.expect(t, !raw_standalone->isRunning())
+}
+
+@(test)
+test_post_custom_pass_survives_caller_destroy_and_pool_drain :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	pp, pp_ok := post_pipeline_create(device, .RGBA8Unorm)
+	testing.expect(t, pp_ok)
+	defer post_pipeline_destroy(&pp)
+	testing.expect(t, post_pipeline_resize(pp, 32, 32))
+
+	bloom := POST_BLOOM_DEFAULT
+	bloom.enabled = false
+	post_pipeline_set_bloom(pp, bloom)
+	post_pipeline_set_grade(pp, POST_GRADE_NEUTRAL)
+
+	add_blue_msl :: `
+struct AddUniform { float4 add; };
+fragment float4 add_blue_fs(
+	PostVertexOut in [[stage_in]],
+	texture2d<float> src [[texture(0)]],
+	sampler samp [[sampler(0)]],
+	constant AddUniform& u [[buffer(0)]]
+) {
+	return src.sample(samp, in.uv) + u.add;
+}
+`
+
+	// Create, schedule twice, and destroy the caller handle inside a nested autorelease pool.
+	{
+		scoped_autoreleasepool()
+		pass, ok := post_pass_create(pp, add_blue_msl, "add_blue_fs")
+		testing.expect(t, ok)
+		defer post_pass_destroy(&pass)
+
+		u := [4]f32{0, 0, 0.25, 0}
+		u_bytes := transmute([16]u8)u
+		testing.expect(t, post_pipeline_add_custom_pass(pp, pass, u_bytes[:]))
+		testing.expect(t, post_pipeline_add_custom_pass(pp, pass, u_bytes[:]))
+
+		// Oversized uniform must be rejected without retaining.
+		too_big: [POST_MAX_CUSTOM_UNIFORM_BYTES + 1]u8
+		testing.expect(t, !post_pipeline_add_custom_pass(pp, pass, too_big[:]))
+	}
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.RGBA8Unorm,
+		32,
+		32,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	att->setTexture(out_tex)
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+	if enc := cmd->renderCommandEncoderWithDescriptor(
+		post_pipeline_scene_render_pass(pp, COLOR_BLACK),
+	); enc != nil {
+		enc->endEncoding()
+	}
+	testing.expect(t, post_pipeline_execute(pp, cmd, out_pass))
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	pixels: [32 * 32 * 4]u8
+	out_tex->getBytes(&pixels[0], 32 * 4, MTL.Region{{0, 0, 0}, {32, 32, 1}}, 0)
+	mid := (16 * 32 + 16) * 4
+	// Two passes of +0.25 blue -> ~0.50 -> ~128 (passes through soft-knee below 1.0 linearly).
+	testing.expect(t, pixels[mid + 2] > 100 && pixels[mid + 0] < 10)
+
+	// Clearing custom passes releases scheduled pipelines and restores black output.
+	post_pipeline_clear_custom_passes(pp)
+	cmd2 := queue->commandBuffer()
+	testing.expect(t, cmd2 != nil)
+	if enc := cmd2->renderCommandEncoderWithDescriptor(
+		post_pipeline_scene_render_pass(pp, COLOR_BLACK),
+	); enc != nil {
+		enc->endEncoding()
+	}
+	testing.expect(t, post_pipeline_execute(pp, cmd2, out_pass))
+	cmd2->commit()
+	cmd2->waitUntilCompleted()
+
+	out_tex->getBytes(&pixels[0], 32 * 4, MTL.Region{{0, 0, 0}, {32, 32, 1}}, 0)
+	testing.expect(t, pixels[mid + 2] < 10)
+}

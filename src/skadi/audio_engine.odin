@@ -33,7 +33,8 @@ Audio_Reverb_Preset :: AV.AudioUnitReverbPreset
 // ===================================================================
 
 Audio_Engine :: struct {
-	raw: ^AV.AudioEngine,
+	raw:    ^AV.AudioEngine,
+	shared: bool, // True for scene-owned engines; destroy releases the handle without stopping playback.
 }
 
 audio_engine_create :: proc() -> (eng: Audio_Engine, ok: bool) {
@@ -45,23 +46,28 @@ audio_engine_create :: proc() -> (eng: Audio_Engine, ok: bool) {
 }
 
 // Retains the AVAudioEngine owned by a SpriteKit scene so custom streams, buses, and voice
-// pools can coexist with SKAudioNode spatial audio. Release with audio_engine_destroy.
+// pools can coexist with SKAudioNode spatial audio. Release with audio_engine_destroy (which
+// releases only this handle without stopping the scene's shared engine).
 audio_engine_from_scene :: proc(s: Scene) -> (eng: Audio_Engine, ok: bool) {
 	raw := scene_audio_engine(s)
 	if raw == nil {
 		return {}, false
 	}
 	raw->retain()
-	return Audio_Engine{raw = raw}, true
+	return Audio_Engine{raw = raw, shared = true}, true
 }
 
+// Releases an Audio_Engine handle. Standalone engines created with audio_engine_create are
+// stopped before release; shared handles from audio_engine_from_scene are only released.
 audio_engine_destroy :: proc(eng: ^Audio_Engine) {
 	if eng == nil || eng.raw == nil {
 		return
 	}
-	eng.raw->stop()
+	if !eng.shared {
+		eng.raw->stop()
+	}
 	eng.raw->release()
-	eng.raw = nil
+	eng^ = {}
 }
 
 audio_engine_start :: proc(eng: Audio_Engine) -> bool {
