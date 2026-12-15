@@ -41,8 +41,9 @@ Overlay_Uniforms :: struct {
 
 @(private = "file")
 Overlay_Buffer_Slot :: struct {
-	buf:      ^MTL.Buffer,
-	last_cmd: ^MTL.CommandBuffer,
+	buf:         ^MTL.Buffer,
+	primary_cmd: ^MTL.CommandBuffer,
+	extra_cmds:  [dynamic]^MTL.CommandBuffer,
 }
 
 // Batched immediate-mode Metal 2D primitive renderer (triangles, lines, rects, circles, rings,
@@ -144,7 +145,12 @@ overlay_create :: proc(
 	}
 
 	byte_len := NS.UInteger(max_vertices * size_of(Overlay_Vertex))
-	slots := make([dynamic]Overlay_Buffer_Slot, 0, OVERLAY_RING_BUFFERS, allocator)
+	slots, slots_err := make([dynamic]Overlay_Buffer_Slot, 0, OVERLAY_RING_BUFFERS, allocator)
+	if slots_err != nil {
+		pso_alpha->release()
+		pso_add->release()
+		return nil, false
+	}
 	for _ in 0 ..< OVERLAY_RING_BUFFERS {
 		buf := device->newBufferWithLength(byte_len, {})
 		if buf == nil {
@@ -156,12 +162,36 @@ overlay_create :: proc(
 			pso_add->release()
 			return nil, false
 		}
-		append(&slots, Overlay_Buffer_Slot{buf = buf})
+		slot := Overlay_Buffer_Slot {
+			buf        = buf,
+			extra_cmds = make([dynamic]^MTL.CommandBuffer, 0, 0, allocator),
+		}
+		n, append_err := append(&slots, slot)
+		if append_err != nil || n == 0 {
+			buf->release()
+			for &s in slots {
+				s.buf->release()
+			}
+			delete(slots)
+			pso_alpha->release()
+			pso_add->release()
+			return nil, false
+		}
+	}
+
+	res, res_err := new(Overlay, allocator)
+	if res_err != nil || res == nil {
+		for &s in slots {
+			s.buf->release()
+		}
+		delete(slots)
+		pso_alpha->release()
+		pso_add->release()
+		return nil, false
 	}
 
 	device->retain()
 
-	res := new(Overlay, allocator)
 	res.device = device
 	res.pso_alpha = pso_alpha
 	res.pso_add = pso_add
@@ -181,9 +211,15 @@ overlay_destroy :: proc(ov_ptr: ^^Overlay) {
 	ov_ptr^ = nil
 
 	for &slot in ov.slots {
-		if slot.last_cmd != nil {
-			slot.last_cmd->release()
+		if slot.primary_cmd != nil {
+			slot.primary_cmd->release()
 		}
+		for cmd in slot.extra_cmds {
+			if cmd != nil {
+				cmd->release()
+			}
+		}
+		delete(slot.extra_cmds)
 		if slot.buf != nil {
 			slot.buf->release()
 		}
@@ -202,19 +238,65 @@ overlay_destroy :: proc(ov_ptr: ^^Overlay) {
 }
 
 @(private = "file")
+overlay_cmd_is_finished :: proc(cmd: ^MTL.CommandBuffer) -> bool {
+	st := cmd->status()
+	return st == .Completed || st == .Error
+}
+
+// Releases every finished command buffer tracked on `slot` and reports whether the slot is idle.
+@(private = "file")
+overlay_slot_prune_cmds :: proc(slot: ^Overlay_Buffer_Slot) -> bool {
+	if slot.primary_cmd != nil && overlay_cmd_is_finished(slot.primary_cmd) {
+		slot.primary_cmd->release()
+		slot.primary_cmd = nil
+	}
+	for i := len(slot.extra_cmds) - 1; i >= 0; i -= 1 {
+		cmd := slot.extra_cmds[i]
+		if cmd == nil || overlay_cmd_is_finished(cmd) {
+			if cmd != nil {
+				cmd->release()
+			}
+			unordered_remove(&slot.extra_cmds, i)
+		}
+	}
+	if slot.primary_cmd == nil && len(slot.extra_cmds) > 0 {
+		slot.primary_cmd = pop(&slot.extra_cmds)
+	}
+	return slot.primary_cmd == nil && len(slot.extra_cmds) == 0
+}
+
+// Records `cmd_buf` as an active reader of `slot` without allocating in the common single-buffer case.
+@(private = "file")
+overlay_slot_track_cmd :: proc(slot: ^Overlay_Buffer_Slot, cmd_buf: ^MTL.CommandBuffer) -> bool {
+	overlay_slot_prune_cmds(slot)
+	if slot.primary_cmd == cmd_buf {
+		return true
+	}
+	for cmd in slot.extra_cmds {
+		if cmd == cmd_buf {
+			return true
+		}
+	}
+	if slot.primary_cmd == nil {
+		cmd_buf->retain()
+		slot.primary_cmd = cmd_buf
+		return true
+	}
+	n, err := append(&slot.extra_cmds, cmd_buf)
+	if err != nil || n == 0 {
+		return false
+	}
+	cmd_buf->retain()
+	return true
+}
+
+@(private = "file")
 overlay_acquire_slot :: proc(ov: ^Overlay) -> bool {
-	// Reclaim every slot whose GPU command buffer has finished so steady-state rendering
+	// Reclaim every slot whose GPU command buffers have finished so steady-state rendering
 	// reuses existing buffers without allocating.
 	free_idx := -1
 	for &slot, i in ov.slots {
-		if slot.last_cmd != nil {
-			st := slot.last_cmd->status()
-			if st == .Completed || st == .Error {
-				slot.last_cmd->release()
-				slot.last_cmd = nil
-			}
-		}
-		if free_idx < 0 && slot.last_cmd == nil {
+		if overlay_slot_prune_cmds(&slot) && free_idx < 0 {
 			free_idx = i
 		}
 	}
@@ -227,7 +309,17 @@ overlay_acquire_slot :: proc(ov: ^Overlay) -> bool {
 			ov.vertices = nil
 			return false
 		}
-		append(&ov.slots, Overlay_Buffer_Slot{buf = buf})
+		slot := Overlay_Buffer_Slot {
+			buf        = buf,
+			extra_cmds = make([dynamic]^MTL.CommandBuffer, 0, 0, ov.allocator),
+		}
+		n, err := append(&ov.slots, slot)
+		if err != nil || n == 0 {
+			buf->release()
+			ov.active_slot = -1
+			ov.vertices = nil
+			return false
+		}
 		free_idx = len(ov.slots) - 1
 	}
 
@@ -279,7 +371,7 @@ overlay_begin_camera :: proc(
 	if ov == nil {
 		return false
 	}
-	overlay_acquire_slot(ov)
+	slot_ok := overlay_acquire_slot(ov)
 	ov.vertex_count = 0
 	ov.run_count = 0
 	ov.current_blend = .Alpha
@@ -289,7 +381,7 @@ overlay_begin_camera :: proc(
 	ov.proj_row0 = r0
 	ov.proj_row1 = r1
 	ov.proj_valid = ok
-	return ok
+	return slot_ok && ok
 }
 
 overlay_set_bounds :: proc(ov: ^Overlay, bounds: Rect) {
@@ -597,10 +689,13 @@ overlay_encode :: proc(
 	if ov == nil || cmd_buf == nil || target_tex == nil {
 		return false
 	}
+	if ov.active_slot < 0 || ov.active_slot >= len(ov.slots) {
+		return false
+	}
 	if ov.vertex_count == 0 || ov.run_count == 0 {
 		return true
 	}
-	if !ov.proj_valid || ov.active_slot < 0 || ov.active_slot >= len(ov.slots) {
+	if !ov.proj_valid {
 		return false
 	}
 	scoped_autoreleasepool()
@@ -618,6 +713,10 @@ overlay_encode :: proc(
 	defer enc->endEncoding()
 
 	slot := &ov.slots[ov.active_slot]
+	if !overlay_slot_track_cmd(slot, cmd_buf) {
+		return false
+	}
+
 	u := Overlay_Uniforms {
 		row0 = ov.proj_row0,
 		row1 = ov.proj_row1,
@@ -639,13 +738,6 @@ overlay_encode :: proc(
 		enc->drawPrimitives(.Triangle, NS.UInteger(r.start), NS.UInteger(r.count))
 	}
 
-	if slot.last_cmd != cmd_buf {
-		cmd_buf->retain()
-		if slot.last_cmd != nil {
-			slot.last_cmd->release()
-		}
-		slot.last_cmd = cmd_buf
-	}
 	return true
 }
 

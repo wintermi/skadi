@@ -7,56 +7,45 @@
 package main
 
 import "core:testing"
-import NS "vendor:darwin/AppKit"
-import GC "vendor:darwin/GameController"
-
-import "skadi:skadi"
 
 @(test)
-test_nova_controller_disconnect_never_resumes_paused_or_starts_title :: proc(t: ^testing.T) {
-	skadi.scoped_autoreleasepool()
-
+test_nova_mode_transitions_handle_disconnect_focus_and_resume :: proc(t: ^testing.T) {
 	n: Nova_App
 	n.focused = true
-	n.gamepads = skadi.gamepad_manager_create()
-	defer skadi.gamepad_manager_destroy(&n.gamepads)
 	game_init(&n.game, Game_Hooks{})
 
-	center := NS.NotificationCenter.defaultCenter()
-	ctrl := GC.Controller.controllerWithExtendedGamepad()
-	testing.expect(t, ctrl != nil)
-
-	// Connect and disconnect while on Title must not start gameplay.
+	// Disconnect on Title or Game_Over must never start gameplay.
 	n.game.mode = .Title
-	center->postNotificationName(GC.ControllerDidConnectNotification, ctrl)
-	skadi.gamepad_manager_poll(n.gamepads)
-	center->postNotificationName(GC.ControllerDidDisconnectNotification, ctrl)
-	skadi.gamepad_manager_poll(n.gamepads)
-	testing.expect(t, skadi.gamepad_was_disconnected(n.gamepads, 0))
-	apply_mode_transitions(&n, false, skadi.gamepad_was_disconnected(n.gamepads, 0), false)
+	apply_mode_transitions(&n, false, true, false)
 	testing.expect_value(t, n.game.mode, Game_Mode.Title)
 
+	n.game.mode = .Game_Over
+	apply_mode_transitions(&n, false, true, false)
+	testing.expect_value(t, n.game.mode, Game_Mode.Game_Over)
+
+	// Confirm starts a run from Title or Game_Over only when focused.
+	n.focused = false
+	n.game.mode = .Title
+	apply_mode_transitions(&n, false, false, true)
+	testing.expect_value(t, n.game.mode, Game_Mode.Title)
+
+	n.game.mode = .Game_Over
+	apply_mode_transitions(&n, false, false, true)
+	testing.expect_value(t, n.game.mode, Game_Mode.Game_Over)
+
+	n.focused = true
+	n.game.mode = .Title
+	apply_mode_transitions(&n, false, false, true)
+	testing.expect_value(t, n.game.mode, Game_Mode.Playing)
+
 	// Disconnect during active play pauses the game.
-	center->postNotificationName(GC.ControllerDidConnectNotification, ctrl)
-	skadi.gamepad_manager_poll(n.gamepads)
-	n.game.mode = .Playing
-	center->postNotificationName(GC.ControllerDidDisconnectNotification, ctrl)
-	skadi.gamepad_manager_poll(n.gamepads)
-	testing.expect(t, skadi.gamepad_was_disconnected(n.gamepads, 0))
-	apply_mode_transitions(&n, false, skadi.gamepad_was_disconnected(n.gamepads, 0), false)
+	apply_mode_transitions(&n, false, true, false)
 	testing.expect_value(t, n.game.mode, Game_Mode.Paused)
 
-	// Disconnect while already paused (including after focus loss) must keep the game paused.
-	center->postNotificationName(GC.ControllerDidConnectNotification, ctrl)
-	skadi.gamepad_manager_poll(n.gamepads)
-	n.game.mode = .Paused
-	center->postNotificationName(GC.ControllerDidDisconnectNotification, ctrl)
-	skadi.gamepad_manager_poll(n.gamepads)
-	testing.expect(t, skadi.gamepad_was_disconnected(n.gamepads, 0))
-	apply_mode_transitions(&n, false, skadi.gamepad_was_disconnected(n.gamepads, 0), false)
+	// Disconnect while already paused (including with confirm) must keep the game paused.
+	apply_mode_transitions(&n, false, true, false)
 	testing.expect_value(t, n.game.mode, Game_Mode.Paused)
 
-	// Simultaneous disconnect + confirm while paused must stay paused.
 	apply_mode_transitions(&n, false, true, true)
 	testing.expect_value(t, n.game.mode, Game_Mode.Paused)
 
@@ -73,6 +62,11 @@ test_nova_controller_disconnect_never_resumes_paused_or_starts_title :: proc(t: 
 	apply_mode_transitions(&n, true, false, false)
 	testing.expect_value(t, n.game.mode, Game_Mode.Paused)
 
+	apply_mode_transitions(&n, false, false, true)
+	testing.expect_value(t, n.game.mode, Game_Mode.Playing)
+
+	// Focused confirm also restarts from Game_Over.
+	n.game.mode = .Game_Over
 	apply_mode_transitions(&n, false, false, true)
 	testing.expect_value(t, n.game.mode, Game_Mode.Playing)
 }

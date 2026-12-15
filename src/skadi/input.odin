@@ -734,6 +734,12 @@ bridge_flags_changed :: proc "c" (
 	defer if box != nil {
 		box->release()
 	}
+	if raw_scene != nil {
+		raw_scene->retain()
+	}
+	defer if raw_scene != nil {
+		raw_scene->release()
+	}
 	context = callback_context_resolve(ivars.ctx)
 	mods: Key_Modifiers
 	if event != nil {

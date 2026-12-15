@@ -362,8 +362,19 @@ mutable_texture_alloc_upload_ctx :: proc(
 	pixels: []u8,
 	allocator := context.allocator,
 ) -> ^Mutable_Texture_Write_Ctx {
-	write_ctx := new(Mutable_Texture_Write_Ctx, allocator)
-	write_ctx.owned_buf = slice.clone(pixels, allocator)
+	write_ctx, ctx_err := new(Mutable_Texture_Write_Ctx, allocator)
+	if ctx_err != nil || write_ctx == nil {
+		return nil
+	}
+	owned_buf, buf_err := slice.clone(pixels, allocator)
+	if buf_err != nil || len(owned_buf) != len(pixels) {
+		if owned_buf != nil {
+			delete(owned_buf, allocator)
+		}
+		free(write_ctx, allocator)
+		return nil
+	}
+	write_ctx.owned_buf = owned_buf
 	write_ctx.cb_ctx = callback_context_capture(context)
 	write_ctx.allocator = allocator
 	return write_ctx
@@ -381,7 +392,10 @@ mutable_texture_write :: proc(
 	if t.raw == nil || writer == nil {
 		return false
 	}
-	write_ctx := new(Mutable_Texture_Write_Ctx, allocator)
+	write_ctx, ctx_err := new(Mutable_Texture_Write_Ctx, allocator)
+	if ctx_err != nil || write_ctx == nil {
+		return false
+	}
 	write_ctx.fn = writer
 	write_ctx.user_data = user_data
 	write_ctx.cb_ctx = callback_context_capture(context)
@@ -402,6 +416,9 @@ mutable_texture_upload_rgba8 :: proc(
 		return false
 	}
 	write_ctx := mutable_texture_alloc_upload_ctx(pixels, allocator)
+	if write_ctx == nil {
+		return false
+	}
 	block := intrinsics.objc_block(write_ctx, mutable_texture_modify_block)
 	mutable_texture_raw(t)->modifyPixelDataWithBlock(block)
 	return true

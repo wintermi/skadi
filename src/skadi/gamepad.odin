@@ -260,10 +260,15 @@ gamepad_manager_destroy :: proc(mgr_ptr: ^^Gamepad_Manager) {
 
 	if mgr.observer != nil {
 		NS.NotificationCenter.defaultCenter()->removeObserver(mgr.observer)
-		// Synchronize with any notification callback already in flight before freeing mgr.
+		// Prevent new dispatches and wait for in-flight callbacks on other threads without
+		// deadlocking when called reentrantly from inside a callback on the current thread.
 		ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(mgr.observer))
+		self_depth := gamepad_observer_reentrant_depth(ObjC.id(mgr.observer))
 		sync.mutex_lock(&ivars.lock)
 		ivars.mgr = nil
+		for ivars.in_flight > self_depth {
+			sync.cond_wait(&ivars.cond, &ivars.lock)
+		}
 		sync.mutex_unlock(&ivars.lock)
 		mgr.observer->release()
 		mgr.observer = nil
@@ -1069,8 +1074,41 @@ gamepad_manager_detach :: proc(
 
 @(private = "file")
 Gamepad_Observer_Ivars :: struct {
-	lock: sync.Mutex,
-	mgr:  ^Gamepad_Manager,
+	lock:      sync.Mutex,
+	cond:      sync.Cond,
+	mgr:       ^Gamepad_Manager,
+	in_flight: int,
+}
+
+@(private = "file")
+Gamepad_Dispatch_Frame :: struct {
+	observer: ObjC.id,
+	prev:     ^Gamepad_Dispatch_Frame,
+}
+
+@(private = "file", thread_local)
+gamepad_active_dispatch: ^Gamepad_Dispatch_Frame
+
+@(private = "file")
+gamepad_observer_reentrant_depth :: proc(observer: ObjC.id) -> int {
+	depth := 0
+	for frame := gamepad_active_dispatch; frame != nil; frame = frame.prev {
+		if frame.observer == observer {
+			depth += 1
+		}
+	}
+	return depth
+}
+
+@(private)
+gamepad_observer_is_invalidated :: proc(observer: ^NS.Object) -> bool {
+	if observer == nil {
+		return true
+	}
+	ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(observer))
+	sync.mutex_lock(&ivars.lock)
+	defer sync.mutex_unlock(&ivars.lock)
+	return ivars.mgr == nil
 }
 
 @(private = "file")
@@ -1079,6 +1117,13 @@ gamepad_observer_mutex: sync.Mutex
 @(private = "file")
 gamepad_observer_class :: proc "c" () -> ObjC.Class {
 	on_connect :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, notification: ^NS.Notification) {
+		if self == nil {
+			return
+		}
+		obs := (^NS.Object)(self)
+		obs->retain()
+		defer obs->release()
+
 		ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(self))
 		cb_ctx: Callback_Context
 		dispatch: Gamepad_Connect_Dispatch
@@ -1094,14 +1139,38 @@ gamepad_observer_class :: proc "c" () -> ObjC.Class {
 			if ctrl := (^GC.Controller)(notification->object()); ctrl != nil {
 				_, attached, dispatch = gamepad_manager_attach_state(ivars.mgr, ctrl)
 			}
+			if attached && dispatch.cb != nil {
+				ivars.in_flight += 1
+			}
 		}
-		// Invoke user callback after releasing ivars.lock so it can safely destroy the manager.
+		// Invoke user callback after releasing ivars.lock so it can query or destroy the manager,
+		// while keeping in_flight > 0 so cross-thread destruction waits for completion.
 		if attached && dispatch.cb != nil {
+			defer {
+				sync.mutex_lock(&ivars.lock)
+				ivars.in_flight -= 1
+				sync.cond_broadcast(&ivars.cond)
+				sync.mutex_unlock(&ivars.lock)
+			}
+			frame := Gamepad_Dispatch_Frame {
+				observer = self,
+				prev     = gamepad_active_dispatch,
+			}
+			gamepad_active_dispatch = &frame
+			defer gamepad_active_dispatch = frame.prev
+
 			context = callback_context_resolve(cb_ctx)
 			dispatch.cb(dispatch.slot, dispatch.glyph, dispatch.name, dispatch.user)
 		}
 	}
 	on_disconnect :: proc "c" (self: ObjC.id, cmd: ObjC.SEL, notification: ^NS.Notification) {
+		if self == nil {
+			return
+		}
+		obs := (^NS.Object)(self)
+		obs->retain()
+		defer obs->release()
+
 		ivars := (^Gamepad_Observer_Ivars)(ObjC.object_getIndexedIvars(self))
 		cb_ctx: Callback_Context
 		dispatch: Gamepad_Disconnect_Dispatch
@@ -1117,8 +1186,24 @@ gamepad_observer_class :: proc "c" () -> ObjC.Class {
 			if ctrl := (^GC.Controller)(notification->object()); ctrl != nil {
 				_, detached, dispatch = gamepad_manager_detach_state(ivars.mgr, ctrl)
 			}
+			if detached && dispatch.cb != nil {
+				ivars.in_flight += 1
+			}
 		}
 		if detached && dispatch.cb != nil {
+			defer {
+				sync.mutex_lock(&ivars.lock)
+				ivars.in_flight -= 1
+				sync.cond_broadcast(&ivars.cond)
+				sync.mutex_unlock(&ivars.lock)
+			}
+			frame := Gamepad_Dispatch_Frame {
+				observer = self,
+				prev     = gamepad_active_dispatch,
+			}
+			gamepad_active_dispatch = &frame
+			defer gamepad_active_dispatch = frame.prev
+
 			context = callback_context_resolve(cb_ctx)
 			dispatch.cb(dispatch.slot, dispatch.user)
 		}

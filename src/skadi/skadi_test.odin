@@ -1817,6 +1817,13 @@ test_gamepad_manager_hotplug_polling_edges_and_input_source :: proc(t: ^testing.
 	})
 	defer gamepad_manager_destroy(&mgr)
 
+	if gamepad_connected_count(mgr) + 2 > MAX_GAMEPADS {
+		log.warn("SKIP: insufficient free gamepad slots for dual virtual controller test")
+		return
+	}
+	connect_baseline := ev.connects
+	disconnect_baseline := ev.disconnects
+
 	// Virtual extended and micro controllers let us exercise real GameController polling.
 	ext_ctrl := GC.Controller.controllerWithExtendedGamepad()
 	micro_ctrl := GC.Controller.controllerWithMicroGamepad()
@@ -1825,14 +1832,14 @@ test_gamepad_manager_hotplug_polling_edges_and_input_source :: proc(t: ^testing.
 	// Attach via NSNotificationCenter just like macOS hot-plug delivery.
 	center := NS.NotificationCenter.defaultCenter()
 	center->postNotificationName(GC.ControllerDidConnectNotification, ext_ctrl)
-	testing.expect_value(t, ev.connects, 1)
+	testing.expect_value(t, ev.connects, connect_baseline + 1)
 	slot_ext := ev.last_slot
 	testing.expect(t, slot_ext >= 0 && slot_ext < MAX_GAMEPADS)
 	testing.expect(t, gamepad_is_connected(mgr, slot_ext))
 
 	// Duplicate connect notification for the same controller must be ignored.
 	center->postNotificationName(GC.ControllerDidConnectNotification, ext_ctrl)
-	testing.expect_value(t, ev.connects, 1)
+	testing.expect_value(t, ev.connects, connect_baseline + 1)
 
 	// Attach micro gamepad into a second slot.
 	slot_micro, micro_ok := gamepad_manager_attach(mgr, micro_ctrl)
@@ -1881,7 +1888,7 @@ test_gamepad_manager_hotplug_polling_edges_and_input_source :: proc(t: ^testing.
 
 	// Disconnect via notification fires callback and sets just_disconnected for exactly one frame.
 	center->postNotificationName(GC.ControllerDidDisconnectNotification, ext_ctrl)
-	testing.expect_value(t, ev.disconnects, 1)
+	testing.expect_value(t, ev.disconnects, disconnect_baseline + 1)
 	testing.expect(t, !gamepad_is_connected(mgr, slot_ext))
 
 	gamepad_manager_poll(mgr)
@@ -3521,6 +3528,7 @@ test_gamepad_manager_destroy_inside_hotplug_callbacks_does_not_deadlock :: proc(
 	// Case 1: destroy inside on_connected during NSNotificationCenter delivery.
 	Connect_Ctx :: struct {
 		mgr:           ^Gamepad_Manager,
+		armed:         bool,
 		called:        bool,
 		was_connected: bool,
 	}
@@ -3530,6 +3538,9 @@ test_gamepad_manager_destroy_inside_hotplug_callbacks_does_not_deadlock :: proc(
 			_ = glyph
 			_ = name
 			c := (^Connect_Ctx)(ud)
+			if !c.armed {
+				return
+			}
 			c.called = true
 			c.was_connected = gamepad_is_connected(c.mgr, slot)
 			gamepad_manager_destroy(&c.mgr)
@@ -3537,6 +3548,12 @@ test_gamepad_manager_destroy_inside_hotplug_callbacks_does_not_deadlock :: proc(
 		user_data = &cctx,
 	})
 	defer gamepad_manager_destroy(&cctx.mgr)
+
+	if gamepad_connected_count(cctx.mgr) >= MAX_GAMEPADS {
+		log.warn("SKIP: all MAX_GAMEPADS slots occupied by physical controllers")
+		return
+	}
+	cctx.armed = true
 
 	ctrl1 := GC.Controller.controllerWithExtendedGamepad()
 	testing.expect(t, ctrl1 != nil)
@@ -3548,6 +3565,7 @@ test_gamepad_manager_destroy_inside_hotplug_callbacks_does_not_deadlock :: proc(
 	// Case 2: destroy inside on_disconnected during NSNotificationCenter delivery.
 	Disconnect_Ctx :: struct {
 		mgr:                   ^Gamepad_Manager,
+		armed_disconnect:      bool,
 		connect_count:         int,
 		disconnect_called:     bool,
 		connected_in_callback: bool,
@@ -3562,6 +3580,9 @@ test_gamepad_manager_destroy_inside_hotplug_callbacks_does_not_deadlock :: proc(
 		},
 		on_disconnected = proc(slot: int, ud: rawptr) {
 			d := (^Disconnect_Ctx)(ud)
+			if !d.armed_disconnect {
+				return
+			}
 			d.disconnect_called = true
 			d.connected_in_callback = gamepad_is_connected(d.mgr, slot)
 			gamepad_manager_destroy(&d.mgr)
@@ -3570,13 +3591,20 @@ test_gamepad_manager_destroy_inside_hotplug_callbacks_does_not_deadlock :: proc(
 	})
 	defer gamepad_manager_destroy(&dctx.mgr)
 
+	if gamepad_connected_count(dctx.mgr) >= MAX_GAMEPADS {
+		log.warn("SKIP: all MAX_GAMEPADS slots occupied by physical controllers")
+		return
+	}
+	connect_baseline := dctx.connect_count
+
 	ctrl2 := GC.Controller.controllerWithExtendedGamepad()
 	testing.expect(t, ctrl2 != nil)
 	center->postNotificationName(GC.ControllerDidConnectNotification, ctrl2)
 	// Duplicate connect notification for the same controller must be ignored.
 	center->postNotificationName(GC.ControllerDidConnectNotification, ctrl2)
-	testing.expect_value(t, dctx.connect_count, 1)
+	testing.expect_value(t, dctx.connect_count, connect_baseline + 1)
 
+	dctx.armed_disconnect = true
 	center->postNotificationName(GC.ControllerDidDisconnectNotification, ctrl2)
 	testing.expect(t, dctx.disconnect_called)
 	testing.expect(t, !dctx.connected_in_callback)
@@ -4263,10 +4291,15 @@ test_gamepad_sync_input_source_mouse_movement_and_micro_jitter :: proc(t: ^testi
 	mgr := gamepad_manager_create()
 	defer gamepad_manager_destroy(&mgr)
 
+	if gamepad_connected_count(mgr) >= MAX_GAMEPADS {
+		log.warn("SKIP: all MAX_GAMEPADS slots occupied by physical controllers")
+		return
+	}
+
 	ctrl := GC.Controller.controllerWithExtendedGamepad()
 	testing.expect(t, ctrl != nil)
 	slot, ok := gamepad_manager_attach(mgr, ctrl)
-	testing.expect(t, ok && slot == 0)
+	testing.expect(t, ok && slot >= 0 && slot < MAX_GAMEPADS)
 	gamepad_manager_poll(mgr)
 	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Gamepad)
 
@@ -4376,4 +4409,901 @@ test_app_backend_query_scene_presentation_and_metal_encode_failures :: proc(t: ^
 	testing.expect(t, metal_host_encode_frame(host, cmd_ok, out_pass, 64, 64))
 	cmd_ok->commit()
 	cmd_ok->waitUntilCompleted()
+}
+
+@(test)
+test_gamepad_manager_destroy_waits_for_inflight_callbacks :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 5 * time.Second)
+	scoped_autoreleasepool()
+
+	Sync_State :: struct {
+		mu:                     sync.Mutex,
+		cond:                   sync.Cond,
+		armed:                  bool,
+		entered:                bool,
+		allow_exit:             bool,
+		destroy_done:           bool,
+		cb_saw_destroy_pending: bool,
+		cb_state_ok:            bool,
+		cb_calls:               int,
+		mgr:                    ^Gamepad_Manager,
+		mgr_ref:                ^Gamepad_Manager,
+		ctrl:                   ^GC.Controller,
+		notif_name:             ^NS.String,
+	}
+
+	post_worker :: proc(th: ^thread.Thread) {
+		scoped_autoreleasepool()
+		st := (^Sync_State)(th.data)
+		NS.NotificationCenter.defaultCenter()->postNotificationName(st.notif_name, st.ctrl)
+	}
+
+	destroy_worker :: proc(th: ^thread.Thread) {
+		scoped_autoreleasepool()
+		st := (^Sync_State)(th.data)
+		gamepad_manager_destroy(&st.mgr)
+		sync.mutex_lock(&st.mu)
+		st.destroy_done = true
+		sync.cond_broadcast(&st.cond)
+		sync.mutex_unlock(&st.mu)
+	}
+
+	send_direct_notification :: proc(
+		obs: ^NS.Object,
+		is_connect: bool,
+		name: ^NS.String,
+		ctrl: ^GC.Controller,
+	) {
+		scoped_autoreleasepool()
+		notif := intrinsics.objc_send(
+			^NS.Notification,
+			NS.Notification,
+			"notificationWithName:object:",
+			name,
+			ctrl,
+		)
+		if is_connect {
+			intrinsics.objc_send(nil, obs, "controllerDidConnect:", notif)
+		} else {
+			intrinsics.objc_send(nil, obs, "controllerDidDisconnect:", notif)
+		}
+	}
+
+	// Subtest A: external thread destroys manager while on_connected is executing.
+	{
+		st: Sync_State
+		st.mgr = gamepad_manager_create(
+		Gamepad_Callbacks {
+			on_connected = proc(slot: int, glyph: Gamepad_Glyph_Family, name: string, ud: rawptr) {
+				_ = glyph
+				_ = name
+				s := (^Sync_State)(ud)
+				sync.mutex_lock(&s.mu)
+				if !s.armed {
+					sync.mutex_unlock(&s.mu)
+					return
+				}
+				s.cb_calls += 1
+				s.entered = true
+				sync.cond_broadcast(&s.cond)
+				for !s.allow_exit {
+					sync.cond_wait(&s.cond, &s.mu)
+				}
+				s.cb_saw_destroy_pending = !s.destroy_done
+				sync.mutex_unlock(&s.mu)
+				// Querying manager state while external destroy waits must stay valid and deadlock-free.
+				s.cb_state_ok = gamepad_is_connected(s.mgr_ref, slot)
+			},
+			user_data = &st,
+		},
+		)
+		defer gamepad_manager_destroy(&st.mgr)
+		st.mgr_ref = st.mgr
+
+		if gamepad_connected_count(st.mgr) >= MAX_GAMEPADS {
+			log.warn("SKIP: all MAX_GAMEPADS slots occupied by physical controllers")
+			return
+		}
+
+		obs := st.mgr.observer
+		obs->retain()
+		defer obs->release()
+
+		ctrl := GC.Controller.controllerWithExtendedGamepad()
+		ctrl_late := GC.Controller.controllerWithExtendedGamepad()
+		testing.expect(t, ctrl != nil && ctrl_late != nil)
+		ctrl->retain()
+		defer ctrl->release()
+
+		st.ctrl = ctrl
+		st.notif_name = GC.ControllerDidConnectNotification
+		sync.mutex_lock(&st.mu)
+		st.armed = true
+		sync.mutex_unlock(&st.mu)
+
+		t_post := thread.create(post_worker)
+		t_post.data = &st
+		thread.start(t_post)
+
+		sync.mutex_lock(&st.mu)
+		for !st.entered {
+			sync.cond_wait(&st.cond, &st.mu)
+		}
+		sync.mutex_unlock(&st.mu)
+
+		t_destroy := thread.create(destroy_worker)
+		t_destroy.data = &st
+		thread.start(t_destroy)
+
+		for !gamepad_observer_is_invalidated(obs) {
+			sync.cpu_relax()
+		}
+
+		// Destroyer has invalidated the observer and must still be blocked waiting on on_connected.
+		sync.mutex_lock(&st.mu)
+		still_pending := !st.destroy_done
+		sync.mutex_unlock(&st.mu)
+		testing.expect(t, still_pending)
+
+		// A concurrent late notification arriving after invalidation must not start a new callback.
+		send_direct_notification(obs, true, GC.ControllerDidConnectNotification, ctrl_late)
+
+		sync.mutex_lock(&st.mu)
+		st.allow_exit = true
+		sync.cond_broadcast(&st.cond)
+		sync.mutex_unlock(&st.mu)
+
+		thread.join(t_post)
+		thread.destroy(t_post)
+		thread.join(t_destroy)
+		thread.destroy(t_destroy)
+
+		testing.expect(t, st.cb_saw_destroy_pending)
+		testing.expect(t, st.cb_state_ok)
+		testing.expect(t, st.destroy_done)
+		testing.expect(t, st.mgr == nil)
+		testing.expect_value(t, st.cb_calls, 1)
+
+		// Post-destruction notification delivered to a retained observer safely does nothing.
+		send_direct_notification(obs, true, GC.ControllerDidConnectNotification, ctrl_late)
+		testing.expect_value(t, st.cb_calls, 1)
+	}
+
+	// Subtest B: external thread destroys manager while on_disconnected is executing.
+	{
+		st: Sync_State
+		st.mgr = gamepad_manager_create(Gamepad_Callbacks {
+			on_disconnected = proc(slot: int, ud: rawptr) {
+				s := (^Sync_State)(ud)
+				sync.mutex_lock(&s.mu)
+				if !s.armed {
+					sync.mutex_unlock(&s.mu)
+					return
+				}
+				s.cb_calls += 1
+				s.entered = true
+				sync.cond_broadcast(&s.cond)
+				for !s.allow_exit {
+					sync.cond_wait(&s.cond, &s.mu)
+				}
+				s.cb_saw_destroy_pending = !s.destroy_done
+				sync.mutex_unlock(&s.mu)
+				s.cb_state_ok = !gamepad_is_connected(s.mgr_ref, slot)
+			},
+			user_data = &st,
+		})
+		defer gamepad_manager_destroy(&st.mgr)
+		st.mgr_ref = st.mgr
+
+		if gamepad_connected_count(st.mgr) >= MAX_GAMEPADS {
+			log.warn("SKIP: all MAX_GAMEPADS slots occupied by physical controllers")
+			return
+		}
+
+		obs := st.mgr.observer
+		obs->retain()
+		defer obs->release()
+
+		ctrl := GC.Controller.controllerWithExtendedGamepad()
+		testing.expect(t, ctrl != nil)
+		ctrl->retain()
+		defer ctrl->release()
+
+		_, attached := gamepad_manager_attach(st.mgr, ctrl)
+		testing.expect(t, attached)
+
+		st.ctrl = ctrl
+		st.notif_name = GC.ControllerDidDisconnectNotification
+		sync.mutex_lock(&st.mu)
+		st.armed = true
+		sync.mutex_unlock(&st.mu)
+
+		t_post := thread.create(post_worker)
+		t_post.data = &st
+		thread.start(t_post)
+
+		sync.mutex_lock(&st.mu)
+		for !st.entered {
+			sync.cond_wait(&st.cond, &st.mu)
+		}
+		sync.mutex_unlock(&st.mu)
+
+		t_destroy := thread.create(destroy_worker)
+		t_destroy.data = &st
+		thread.start(t_destroy)
+
+		for !gamepad_observer_is_invalidated(obs) {
+			sync.cpu_relax()
+		}
+
+		sync.mutex_lock(&st.mu)
+		still_pending := !st.destroy_done
+		sync.mutex_unlock(&st.mu)
+		testing.expect(t, still_pending)
+
+		send_direct_notification(obs, false, GC.ControllerDidDisconnectNotification, ctrl)
+
+		sync.mutex_lock(&st.mu)
+		st.allow_exit = true
+		sync.cond_broadcast(&st.cond)
+		sync.mutex_unlock(&st.mu)
+
+		thread.join(t_post)
+		thread.destroy(t_post)
+		thread.join(t_destroy)
+		thread.destroy(t_destroy)
+
+		testing.expect(t, st.cb_saw_destroy_pending)
+		testing.expect(t, st.cb_state_ok)
+		testing.expect(t, st.destroy_done)
+		testing.expect(t, st.mgr == nil)
+		testing.expect_value(t, st.cb_calls, 1)
+
+		send_direct_notification(obs, false, GC.ControllerDidDisconnectNotification, ctrl)
+		testing.expect_value(t, st.cb_calls, 1)
+	}
+}
+
+@(test)
+test_input_flags_changed_retains_scene_during_reentrant_swap :: proc(t: ^testing.T) {
+	make_shift_event :: proc(down: bool) -> ^NS.Event {
+		flags := Key_Modifiers{.Shift} if down else Key_Modifiers{}
+		return NS.Event.keyEventWithType(
+			.FlagsChanged,
+			NS.Point{0, 0},
+			flags,
+			NS.TimeInterval(0),
+			0,
+			nil,
+			NS.AT(""),
+			NS.AT(""),
+			false,
+			u16(Key_Code.Shift),
+		)
+	}
+
+	// Part 1: Direct flagsChanged path releasing the sole external owner of the scene inside
+	// on_flags_changed must keep the scene alive through dispatch and balance retain/release.
+	Direct_Ctx :: struct {
+		sc:                     Scene,
+		rc_in_flags_before:     NS.UInteger,
+		rc_in_flags_after:      NS.UInteger,
+		rc_in_synthesized:      NS.UInteger,
+		flags_calls, key_calls: int,
+	}
+	dctx: Direct_Ctx
+	{
+		scoped_autoreleasepool()
+		dctx.sc = scene_create({128, 128})
+		raw_sc := scene_raw(dctx.sc)
+		testing.expect_value(t, raw_sc->retainCount(), NS.UInteger(1))
+		scene_set_input_callbacks(dctx.sc, Input_Callbacks {
+			on_flags_changed = proc(sc: Scene, _: Key_Modifiers, ud: rawptr) {
+				c := (^Direct_Ctx)(ud)
+				c.flags_calls += 1
+				raw := scene_raw(sc)
+				c.rc_in_flags_before = raw->retainCount()
+				scene_destroy(&c.sc)
+				c.rc_in_flags_after = raw->retainCount()
+			},
+			on_key_down = proc(sc: Scene, _: Key_Event, ud: rawptr) {
+				c := (^Direct_Ctx)(ud)
+				c.key_calls += 1
+				c.rc_in_synthesized = scene_raw(sc)->retainCount()
+			},
+			user_data = &dctx,
+		})
+		intrinsics.objc_send(nil, raw_sc, "flagsChanged:", make_shift_event(true))
+	}
+	testing.expect_value(t, dctx.flags_calls, 1)
+	testing.expect_value(t, dctx.key_calls, 1)
+	testing.expect_value(t, dctx.rc_in_flags_before, NS.UInteger(2))
+	testing.expect_value(t, dctx.rc_in_flags_after, NS.UInteger(1))
+	testing.expect_value(t, dctx.rc_in_synthesized, NS.UInteger(1))
+
+	// Verify retain/release balance on both normal and early-return (clear/replace) paths.
+	{
+		scoped_autoreleasepool()
+		sc_bal := scene_create({128, 128})
+		defer scene_destroy(&sc_bal)
+		raw_bal := scene_raw(sc_bal)
+		rc_before := raw_bal->retainCount()
+		scene_set_input_callbacks(sc_bal, Input_Callbacks {
+			on_flags_changed = proc(sc: Scene, _: Key_Modifiers, _: rawptr) {
+				scene_clear_input_callbacks(sc)
+			},
+		})
+		intrinsics.objc_send(nil, raw_bal, "flagsChanged:", make_shift_event(true))
+		testing.expect_value(t, raw_bal->retainCount(), rc_before)
+
+		scene_set_input_callbacks(sc_bal, Input_Callbacks {
+			on_flags_changed = proc(sc: Scene, _: Key_Modifiers, _: rawptr) {
+				scene_set_input_callbacks(sc, Input_Callbacks{})
+			},
+		})
+		intrinsics.objc_send(nil, raw_bal, "flagsChanged:", make_shift_event(true))
+		testing.expect_value(t, raw_bal->retainCount(), rc_before)
+	}
+
+	// Part 2: Actual Metal_Host input-forwarding path presenting a replacement scene inside
+	// on_flags_changed (both when clearing callbacks and when leaving them attached).
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	scoped_autoreleasepool()
+	host, ok := metal_host_create(Rect{0, 0, 64, 64}, 60, true, false)
+	testing.expect(t, ok)
+	if !ok {
+		return
+	}
+	defer metal_host_destroy(&host)
+
+	Swap_Ctx :: struct {
+		host:                  ^Metal_Host,
+		next_scene:            Scene,
+		clear_old:             bool,
+		rc_after_present:      NS.UInteger,
+		rc_in_old_key:         NS.UInteger,
+		old_flags, old_keys:   int,
+		next_flags, next_keys: int,
+	}
+
+	// Subcase A: present replacement scene AND clear old callbacks inside on_flags_changed.
+	sctx_a: Swap_Ctx
+	sctx_a.host = host
+	sctx_a.clear_old = true
+	sctx_a.next_scene = scene_create({64, 64})
+	defer scene_destroy(&sctx_a.next_scene)
+	scene_set_input_callbacks(sctx_a.next_scene, Input_Callbacks {
+		on_flags_changed = proc(_: Scene, _: Key_Modifiers, ud: rawptr) {
+			(^Swap_Ctx)(ud).next_flags += 1
+		},
+		on_key_down = proc(_: Scene, _: Key_Event, ud: rawptr) {
+			(^Swap_Ctx)(ud).next_keys += 1
+		},
+		user_data = &sctx_a,
+	})
+	{
+		scoped_autoreleasepool()
+		sc1 := scene_create({64, 64})
+		scene_set_input_callbacks(sc1, Input_Callbacks {
+			on_flags_changed = proc(sc: Scene, _: Key_Modifiers, ud: rawptr) {
+				c := (^Swap_Ctx)(ud)
+				c.old_flags += 1
+				if c.clear_old {
+					scene_clear_input_callbacks(sc)
+				}
+				metal_host_present_scene(c.host, c.next_scene)
+				c.rc_after_present = scene_raw(sc)->retainCount()
+			},
+			on_key_down = proc(sc: Scene, _: Key_Event, ud: rawptr) {
+				c := (^Swap_Ctx)(ud)
+				c.old_keys += 1
+				c.rc_in_old_key = scene_raw(sc)->retainCount()
+			},
+			user_data = &sctx_a,
+		})
+		metal_host_present_scene(host, sc1)
+		scene_destroy(&sc1) // Host/renderer now hold the only external references to sc1.
+
+		intrinsics.objc_send(nil, host.mtk_view, "flagsChanged:", make_shift_event(true))
+	}
+	testing.expect_value(t, sctx_a.old_flags, 1)
+	testing.expect_value(t, sctx_a.old_keys, 0)
+	testing.expect(t, sctx_a.rc_after_present >= 1)
+	testing.expect_value(t, sctx_a.next_flags, 0)
+
+	// Subsequent modifier event reaches the replacement scene cleanly.
+	{
+		scoped_autoreleasepool()
+		intrinsics.objc_send(nil, host.mtk_view, "flagsChanged:", make_shift_event(true))
+	}
+	testing.expect_value(t, sctx_a.next_flags, 1)
+	testing.expect_value(t, sctx_a.next_keys, 1)
+
+	// Subcase B: present replacement scene WITHOUT clearing old callbacks inside on_flags_changed.
+	sctx_b: Swap_Ctx
+	sctx_b.host = host
+	sctx_b.clear_old = false
+	sctx_b.next_scene = scene_create({64, 64})
+	defer scene_destroy(&sctx_b.next_scene)
+	scene_set_input_callbacks(sctx_b.next_scene, Input_Callbacks {
+		on_flags_changed = proc(_: Scene, _: Key_Modifiers, ud: rawptr) {
+			(^Swap_Ctx)(ud).next_flags += 1
+		},
+		on_key_down = proc(_: Scene, _: Key_Event, ud: rawptr) {
+			(^Swap_Ctx)(ud).next_keys += 1
+		},
+		user_data = &sctx_b,
+	})
+	{
+		scoped_autoreleasepool()
+		sc_old := scene_create({64, 64})
+		scene_set_input_callbacks(sc_old, Input_Callbacks {
+			on_flags_changed = proc(sc: Scene, _: Key_Modifiers, ud: rawptr) {
+				c := (^Swap_Ctx)(ud)
+				c.old_flags += 1
+				metal_host_present_scene(c.host, c.next_scene)
+				c.rc_after_present = scene_raw(sc)->retainCount()
+			},
+			on_key_down = proc(sc: Scene, _: Key_Event, ud: rawptr) {
+				c := (^Swap_Ctx)(ud)
+				c.old_keys += 1
+				c.rc_in_old_key = scene_raw(sc)->retainCount()
+			},
+			user_data = &sctx_b,
+		})
+		metal_host_present_scene(host, sc_old)
+		scene_destroy(&sc_old)
+
+		intrinsics.objc_send(nil, host.mtk_view, "flagsChanged:", make_shift_event(true))
+	}
+	testing.expect_value(t, sctx_b.old_flags, 1)
+	testing.expect_value(t, sctx_b.old_keys, 1)
+	testing.expect(t, sctx_b.rc_after_present >= 1)
+	testing.expect(t, sctx_b.rc_in_old_key >= 1)
+
+	{
+		scoped_autoreleasepool()
+		intrinsics.objc_send(nil, host.mtk_view, "flagsChanged:", make_shift_event(true))
+	}
+	testing.expect_value(t, sctx_b.next_flags, 1)
+	testing.expect_value(t, sctx_b.next_keys, 1)
+
+	// Subcase C: verify zero retain imbalance when caller keeps an extra ref across Metal swap.
+	{
+		scoped_autoreleasepool()
+		sc_keep := scene_create({64, 64})
+		defer scene_destroy(&sc_keep)
+		raw_keep := scene_raw(sc_keep)
+		rc_only_caller := raw_keep->retainCount()
+
+		Swap_Bal :: struct {
+			host: ^Metal_Host,
+			next: Scene,
+		}
+		sb := Swap_Bal {
+			host = host,
+			next = sctx_b.next_scene,
+		}
+		scene_set_input_callbacks(sc_keep, Input_Callbacks {
+			on_flags_changed = proc(sc: Scene, _: Key_Modifiers, ud: rawptr) {
+				b := (^Swap_Bal)(ud)
+				scene_clear_input_callbacks(sc)
+				metal_host_present_scene(b.host, b.next)
+			},
+			user_data = &sb,
+		})
+		metal_host_present_scene(host, sc_keep)
+		intrinsics.objc_send(nil, host.mtk_view, "flagsChanged:", make_shift_event(true))
+		testing.expect_value(t, raw_keep->retainCount(), rc_only_caller)
+	}
+}
+
+@(private = "file")
+Controlled_Allocator :: struct {
+	backing:    runtime.Allocator,
+	fail_alloc: bool,
+	allow_left: int,
+}
+
+@(private = "file")
+controlled_allocator_proc :: proc(
+	allocator_data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	location := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	c := (^Controlled_Allocator)(allocator_data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		if c.fail_alloc {
+			if c.allow_left > 0 {
+				c.allow_left -= 1
+			} else {
+				return nil, .Out_Of_Memory
+			}
+		}
+	}
+	return c.backing.procedure(
+		c.backing.data,
+		mode,
+		size,
+		alignment,
+		old_memory,
+		old_size,
+		location,
+	)
+}
+
+@(private = "file")
+controlled_allocator :: proc(c: ^Controlled_Allocator) -> runtime.Allocator {
+	return runtime.Allocator{procedure = controlled_allocator_proc, data = c}
+}
+
+@(test)
+test_overlay_multi_cmd_buffer_batch_readers_and_reuse :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	queue_a := device->newCommandQueue()
+	queue_b := device->newCommandQueue()
+	testing.expect(t, queue_a != nil && queue_b != nil)
+	defer queue_a->release()
+	defer queue_b->release()
+
+	ov, ok := overlay_create(device, .RGBA8Unorm, 64)
+	testing.expect(t, ok)
+	defer overlay_destroy(&ov)
+
+	make_shared_tex :: proc(dev: ^MTL.Device) -> ^MTL.Texture {
+		desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+			.RGBA8Unorm,
+			16,
+			16,
+			false,
+		)
+		desc->setUsage({.RenderTarget, .ShaderRead})
+		desc->setStorageMode(.Shared)
+		return dev->newTextureWithDescriptor(desc)
+	}
+
+	clear_tex :: proc(cmd: ^MTL.CommandBuffer, tex: ^MTL.Texture) {
+		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
+		att := rpd->colorAttachments()->objectAtIndexedSubscript(0)
+		att->setTexture(tex)
+		att->setLoadAction(.Clear)
+		att->setStoreAction(.Store)
+		att->setClearColor(MTL.ClearColor{0, 0, 0, 1})
+		enc := cmd->renderCommandEncoderWithDescriptor(rpd)
+		enc->endEncoding()
+	}
+
+	read_center :: proc(tex: ^MTL.Texture) -> [4]u8 {
+		px: [4]u8
+		tex->getBytes(&px[0], 16 * 4, MTL.Region{{8, 8, 0}, {1, 1, 1}}, 0)
+		return px
+	}
+
+	tex_a := make_shared_tex(device)
+	tex_b := make_shared_tex(device)
+	tex_c := make_shared_tex(device)
+	testing.expect(t, tex_a != nil && tex_b != nil && tex_c != nil)
+	defer tex_a->release()
+	defer tex_b->release()
+	defer tex_c->release()
+
+	cmd_a := queue_a->commandBuffer()
+	cmd_b := queue_b->commandBuffer()
+	testing.expect(t, cmd_a != nil && cmd_b != nil)
+	clear_tex(cmd_a, tex_a)
+	clear_tex(cmd_b, tex_b)
+
+	// Encode one RED batch into cmd_a (queue_a) twice and also into cmd_b (queue_b).
+	overlay_begin(ov, {16, 16})
+	overlay_rect(ov, {0, 0, 16, 16}, COLOR_RED)
+	red_slot := ov.active_slot
+	testing.expect(t, overlay_encode(ov, cmd_a, tex_a))
+	testing.expect(t, overlay_encode(ov, cmd_a, tex_a))
+	testing.expect(t, overlay_encode(ov, cmd_b, tex_b))
+
+	// Complete cmd_b while cmd_a is still uncommitted.
+	cmd_b->commit()
+	cmd_b->waitUntilCompleted()
+
+	// Starting a new BLUE batch must NOT reuse red_slot while cmd_a is still pending.
+	overlay_begin(ov, {16, 16})
+	testing.expect(t, ov.active_slot != red_slot)
+	overlay_rect(ov, {0, 0, 16, 16}, COLOR_BLUE)
+	cmd_c := queue_b->commandBuffer()
+	clear_tex(cmd_c, tex_c)
+	testing.expect(t, overlay_encode(ov, cmd_c, tex_c))
+	cmd_c->commit()
+	cmd_c->waitUntilCompleted()
+
+	// Now execute cmd_a and verify its RED vertex data was preserved intact.
+	cmd_a->commit()
+	cmd_a->waitUntilCompleted()
+
+	px_a := read_center(tex_a)
+	px_b := read_center(tex_b)
+	px_c := read_center(tex_c)
+	testing.expect(t, px_a[0] >= 240 && px_a[1] <= 10 && px_a[2] <= 10)
+	testing.expect(t, px_b[0] >= 240 && px_b[1] <= 10 && px_b[2] <= 10)
+	testing.expect(t, px_c[0] <= 10 && px_c[1] <= 10 && px_c[2] >= 240)
+
+	// Once all readers complete, red_slot becomes reusable without growing ov.slots.
+	slots_before := len(ov.slots)
+	overlay_begin(ov, {16, 16})
+	testing.expect_value(t, len(ov.slots), slots_before)
+	testing.expect_value(t, ov.active_slot, red_slot)
+}
+
+@(test)
+test_overlay_slot_allocation_failure_and_recovery :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	// Verify overlay_create cleans up without leaks if allocator fails immediately.
+	ca_fail := Controlled_Allocator {
+		backing    = context.allocator,
+		fail_alloc = true,
+		allow_left = 0,
+	}
+	bad_ov, bad_ok := overlay_create(device, .RGBA8Unorm, 64, controlled_allocator(&ca_fail))
+	testing.expect(t, !bad_ok && bad_ov == nil)
+
+	ca := Controlled_Allocator {
+		backing    = context.allocator,
+		fail_alloc = false,
+	}
+	ov, ok := overlay_create(device, .RGBA8Unorm, 64, controlled_allocator(&ca))
+	testing.expect(t, ok)
+	defer overlay_destroy(&ov)
+
+	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.RGBA8Unorm, 16, 16, false)
+	desc->setUsage({.RenderTarget, .ShaderRead})
+	desc->setStorageMode(.Shared)
+	tex := device->newTextureWithDescriptor(desc)
+	testing.expect(t, tex != nil)
+	defer tex->release()
+
+	clear_tex :: proc(cmd: ^MTL.CommandBuffer, target: ^MTL.Texture) {
+		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
+		att := rpd->colorAttachments()->objectAtIndexedSubscript(0)
+		att->setTexture(target)
+		att->setLoadAction(.Clear)
+		att->setStoreAction(.Store)
+		att->setClearColor(MTL.ClearColor{0, 0, 0, 1})
+		enc := cmd->renderCommandEncoderWithDescriptor(rpd)
+		enc->endEncoding()
+	}
+
+	// Legitimate empty batch succeeds when a slot was acquired.
+	cmd_empty := queue->commandBuffer()
+	overlay_begin(ov, {16, 16})
+	testing.expect(t, overlay_encode(ov, cmd_empty, tex))
+	cmd_empty->commit()
+	cmd_empty->waitUntilCompleted()
+
+	// Occupy every initial ring slot with uncommitted GPU command buffers; last slot draws GREEN.
+	busy_cmds: [OVERLAY_RING_BUFFERS]^MTL.CommandBuffer
+	for i in 0 ..< OVERLAY_RING_BUFFERS {
+		busy_cmds[i] = queue->commandBuffer()
+		clear_tex(busy_cmds[i], tex)
+		overlay_begin(ov, {16, 16})
+		col := COLOR_GREEN if i == OVERLAY_RING_BUFFERS - 1 else COLOR_BLUE
+		overlay_rect(ov, {0, 0, 16, 16}, col)
+		testing.expect(t, overlay_encode(ov, busy_cmds[i], tex))
+	}
+	testing.expect_value(t, len(ov.slots), OVERLAY_RING_BUFFERS)
+
+	// Force allocation failure when growing ov.slots.
+	ca.fail_alloc = true
+	ca.allow_left = 0
+
+	overlay_begin_rect(ov, {0, 0, 16, 16})
+	testing.expect_value(t, len(ov.slots), OVERLAY_RING_BUFFERS)
+	testing.expect_value(t, ov.active_slot, -1)
+	overlay_rect(ov, {0, 0, 16, 16}, COLOR_RED)
+	cmd_failed := queue->commandBuffer()
+	testing.expect(t, !overlay_encode(ov, cmd_failed, tex))
+
+	sc := scene_create({16, 16})
+	defer scene_destroy(&sc)
+	testing.expect(t, !overlay_begin_camera(ov, Camera{}, sc, {16, 16}))
+	testing.expect_value(t, ov.active_slot, -1)
+	testing.expect(t, !overlay_encode(ov, cmd_failed, tex))
+	cmd_failed->commit()
+	cmd_failed->waitUntilCompleted()
+
+	// Commit all busy command buffers; the final slot's GREEN geometry must be intact.
+	for i in 0 ..< OVERLAY_RING_BUFFERS {
+		busy_cmds[i]->commit()
+		busy_cmds[i]->waitUntilCompleted()
+	}
+	px_green: [4]u8
+	tex->getBytes(&px_green[0], 16 * 4, MTL.Region{{8, 8, 0}, {1, 1, 1}}, 0)
+	testing.expect(t, px_green[0] <= 10 && px_green[1] >= 240 && px_green[2] <= 10)
+
+	// Recovery: re-enabling allocation restores normal rendering and camera batches.
+	ca.fail_alloc = false
+	cmd_rec := queue->commandBuffer()
+	clear_tex(cmd_rec, tex)
+	testing.expect(t, overlay_begin_camera(ov, Camera{}, sc, {16, 16}))
+	overlay_rect(ov, {0, 0, 16, 16}, COLOR_RED)
+	testing.expect(t, overlay_encode(ov, cmd_rec, tex))
+	cmd_rec->commit()
+	cmd_rec->waitUntilCompleted()
+
+	px_red: [4]u8
+	tex->getBytes(&px_red[0], 16 * 4, MTL.Region{{8, 8, 0}, {1, 1, 1}}, 0)
+	testing.expect(t, px_red[0] >= 240 && px_red[1] <= 10 && px_red[2] <= 10)
+}
+
+@(test)
+test_mutable_texture_allocation_failures_and_snapshot_isolation :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	mut, ok := mutable_texture_create({4, 4})
+	testing.expect(t, ok)
+	defer texture_destroy(&mut)
+
+	// 1. Failing context allocation in mutable_texture_write returns false without running writer.
+	ca := Controlled_Allocator {
+		backing    = context.allocator,
+		fail_alloc = true,
+		allow_left = 0,
+	}
+	writer_ran := false
+	testing.expect(t, !mutable_texture_write(mut, proc(_: []u8, ud: rawptr) {
+				(^bool)(ud)^ = true
+			}, &writer_ran, controlled_allocator(&ca)))
+	testing.expect(t, !writer_ran)
+
+	// 2. Failing context allocation in mutable_texture_upload_rgba8 returns false cleanly.
+	src := [4 * 4 * 4]u8{}
+	for i in 0 ..< len(src) {
+		src[i] = u8((i * 17 + 3) & 0xFF)
+	}
+	ca.fail_alloc = true
+	ca.allow_left = 0
+	testing.expect(t, !mutable_texture_upload_rgba8(mut, src[:], controlled_allocator(&ca)))
+
+	// 3. Context allocation succeeds (allow_left = 1) but snapshot clone fails: returns false
+	// and releases the partially allocated write_ctx (verified by the test memory tracker).
+	ca.fail_alloc = true
+	ca.allow_left = 1
+	testing.expect(t, !mutable_texture_upload_rgba8(mut, src[:], controlled_allocator(&ca)))
+
+	// 4. Successful upload retains an independent snapshot even if caller mutates source bytes
+	// before deferred execution of mutable_texture_modify_block.
+	ca.fail_alloc = false
+	scratch := src
+	ctx := mutable_texture_alloc_upload_ctx(scratch[:], controlled_allocator(&ca))
+	testing.expect(t, ctx != nil)
+	for i in 0 ..< len(scratch) {
+		scratch[i] = 0xAA
+	}
+	dst := [4 * 4 * 4]u8{}
+	mutable_texture_modify_block(&dst[0], len(dst), ctx)
+	testing.expect(t, dst == src)
+}
+
+@(test)
+test_gamepad_virtual_controller_with_occupied_slot_zero_and_full_slots :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	Events :: struct {
+		connects:    int,
+		disconnects: int,
+		last_slot:   int,
+	}
+	ev: Events
+	mgr := gamepad_manager_create(Gamepad_Callbacks {
+		on_connected = proc(slot: int, _: Gamepad_Glyph_Family, _: string, ud: rawptr) {
+			e := (^Events)(ud)
+			e.connects += 1
+			e.last_slot = slot
+		},
+		on_disconnected = proc(slot: int, ud: rawptr) {
+			e := (^Events)(ud)
+			e.disconnects += 1
+			e.last_slot = slot
+		},
+		user_data = &ev,
+	})
+	defer gamepad_manager_destroy(&mgr)
+
+	initial_count := gamepad_connected_count(mgr)
+	testing.expect_value(t, ev.connects, initial_count)
+	if initial_count + 2 > MAX_GAMEPADS {
+		log.warn("SKIP: insufficient free gamepad slots to simulate occupied slot 0")
+		return
+	}
+
+	// Simulate an already-connected controller occupying slot 0 when none is physically present.
+	occupier: ^GC.Controller
+	if !gamepad_is_connected(mgr, 0) {
+		occupier = GC.Controller.controllerWithExtendedGamepad()
+		testing.expect(t, occupier != nil)
+		occ_slot, occ_ok := gamepad_manager_attach(mgr, occupier)
+		testing.expect(t, occ_ok && occ_slot == 0)
+	}
+	testing.expect(t, gamepad_is_connected(mgr, 0))
+
+	connect_baseline := ev.connects
+	disconnect_baseline := ev.disconnects
+
+	// Virtual controller must be assigned a non-zero slot and deliver relative callback counts.
+	virt := GC.Controller.controllerWithExtendedGamepad()
+	testing.expect(t, virt != nil)
+	center := NS.NotificationCenter.defaultCenter()
+	center->postNotificationName(GC.ControllerDidConnectNotification, virt)
+	testing.expect_value(t, ev.connects, connect_baseline + 1)
+	virt_slot := ev.last_slot
+	testing.expect(t, virt_slot > 0 && virt_slot < MAX_GAMEPADS)
+	testing.expect(t, gamepad_is_connected(mgr, virt_slot))
+
+	// Disconnect fires only for the virtual controller's slot, leaving slot 0 untouched.
+	center->postNotificationName(GC.ControllerDidDisconnectNotification, virt)
+	testing.expect_value(t, ev.disconnects, disconnect_baseline + 1)
+	testing.expect_value(t, ev.last_slot, virt_slot)
+	testing.expect(t, !gamepad_is_connected(mgr, virt_slot))
+	testing.expect(t, gamepad_is_connected(mgr, 0))
+
+	gamepad_manager_poll(mgr)
+	testing.expect(t, gamepad_was_disconnected(mgr, virt_slot))
+	testing.expect(t, !gamepad_was_disconnected(mgr, 0))
+
+	// Fill every remaining slot and verify overflow attachment fails cleanly without corrupting slots.
+	fillers: [MAX_GAMEPADS]^GC.Controller
+	filler_count := 0
+	for gamepad_connected_count(mgr) < MAX_GAMEPADS {
+		c := GC.Controller.controllerWithExtendedGamepad()
+		testing.expect(t, c != nil)
+		_, ok := gamepad_manager_attach(mgr, c)
+		testing.expect(t, ok)
+		fillers[filler_count] = c
+		filler_count += 1
+	}
+	testing.expect_value(t, gamepad_connected_count(mgr), MAX_GAMEPADS)
+
+	connects_when_full := ev.connects
+	overflow := GC.Controller.controllerWithExtendedGamepad()
+	testing.expect(t, overflow != nil)
+	overflow_slot, overflow_ok := gamepad_manager_attach(mgr, overflow)
+	testing.expect(t, !overflow_ok && overflow_slot == -1)
+	testing.expect_value(t, ev.connects, connects_when_full)
+
+	// Clean up only the virtual controllers we attached.
+	for i in 0 ..< filler_count {
+		gamepad_manager_detach(mgr, fillers[i])
+	}
+	if occupier != nil {
+		gamepad_manager_detach(mgr, occupier)
+	}
+	testing.expect_value(t, gamepad_connected_count(mgr), initial_count)
 }
