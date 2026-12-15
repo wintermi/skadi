@@ -66,11 +66,13 @@ odin build "examples/$name" -out:"build/debug/$name" -debug {{env.SKADI_FLAGS}} 
 '''
 
 [tasks.test]
-description = "Run the test suite of every package"
+description = "Run the test suite of every package and tested example"
 run = '''
 set -eu
 mkdir -p build/test
-for d in $(find {{env.SKADI_SRC}} -name '*_test.odin' -exec dirname {} \; | sort -u); do
+dirs="{{env.SKADI_SRC}}"
+if [ -d examples ]; then dirs="$dirs examples"; fi
+for d in $(find $dirs -name '*_test.odin' -exec dirname {} \; | sort -u); do
   echo "== $d"
   odin test "$d" -out:"build/test/$(echo "$d" | tr / _)" {{env.SKADI_FLAGS}} {{env.SKADI_TEST_FLAGS}} -minimum-os-version:{{env.SKADI_MIN_MACOS}}
 done

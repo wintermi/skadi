@@ -8,6 +8,7 @@ package skadi
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:log"
 import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
 import ObjC "core:sys/darwin/ObjectiveC"
@@ -18,6 +19,10 @@ import MTK "vendor:darwin/MetalKit"
 
 import SK "../spritekit"
 
+// Selects the rendering backend hosted inside App's window:
+// - SpriteKit_View: native SKView supporting SKTransition and SKView debug HUD flags (shows_fps, etc.).
+// - Metal_Pipeline: MTKView + SKRenderer enabling HDR Post_Pipeline and Overlay callbacks;
+//   SKTransition and SKView-only HUD flags are unsupported (falls back to SpriteKit_View on init failure).
 Render_Backend :: enum {
 	SpriteKit_View,
 	Metal_Pipeline,
@@ -199,6 +204,63 @@ metal_host_present_scene :: proc(h: ^Metal_Host, s: Scene) {
 	renderer_set_scene(h.renderer, s)
 }
 
+// Encodes the scene, pre-post overlay, HDR post-processing pipeline, and post-overlay onto
+// `cmd_buf`. Returns false if a required pass (scene render pass or post composite) failed so
+// the caller avoids presenting an unrendered drawable.
+@(private)
+metal_host_encode_frame :: proc(
+	h: ^Metal_Host,
+	cmd_buf: ^MTL.CommandBuffer,
+	out_pass: ^MTL.RenderPassDescriptor,
+	dw, dh: int,
+) -> bool {
+	if h == nil || cmd_buf == nil || out_pass == nil || h.scene.raw == nil || dw <= 0 || dh <= 0 {
+		return false
+	}
+
+	bg := scene_background_color(h.scene)
+	scene_pass := post_pipeline_scene_render_pass(h.post, bg)
+	if scene_pass == nil {
+		log.warn("skadi: Metal_Host scene render pass unavailable; skipping present")
+		return false
+	}
+
+	renderer_render(h.renderer, Rect{0, 0, f64(dw), f64(dh)}, cmd_buf, scene_pass)
+
+	cam, _ := scene_camera(h.scene)
+	vp_size := Size{f64(dw), f64(dh)}
+
+	if h.on_render_overlay != nil && h.app != nil {
+		if !overlay_begin_camera(h.overlay, cam, h.scene, vp_size) {
+			overlay_begin(h.overlay, vp_size)
+		}
+		h.on_render_overlay(h.app, h.overlay)
+		if !overlay_encode(h.overlay, cmd_buf, post_pipeline_scene_texture(h.post)) {
+			log.warn("skadi: pre-post overlay_encode failed")
+		}
+	}
+
+	if !post_pipeline_execute(h.post, cmd_buf, out_pass) {
+		log.warn("skadi: post_pipeline_execute failed; skipping drawable presentation")
+		return false
+	}
+
+	if h.on_render_post_overlay != nil && h.app != nil {
+		if out_tex := out_pass->colorAttachments()->objectAtIndexedSubscript(0)->texture();
+		   out_tex != nil {
+			if !overlay_begin_camera(h.post_overlay, cam, h.scene, vp_size) {
+				overlay_begin(h.post_overlay, vp_size)
+			}
+			h.on_render_post_overlay(h.app, h.post_overlay)
+			if !overlay_encode(h.post_overlay, cmd_buf, out_tex) {
+				log.warn("skadi: post-composite overlay_encode failed")
+			}
+		}
+	}
+
+	return true
+}
+
 @(private = "file")
 metal_host_render_frame :: proc(h: ^Metal_Host, view: ^MTK.View) {
 	if h == nil || view == nil || h.scene.raw == nil {
@@ -230,39 +292,9 @@ metal_host_render_frame :: proc(h: ^Metal_Host, view: ^MTK.View) {
 		return
 	}
 
-	bg := scene_background_color(h.scene)
-	scene_pass := post_pipeline_scene_render_pass(h.post, bg)
-	if scene_pass == nil {
-		return
+	if metal_host_encode_frame(h, cmd_buf, out_pass, dw, dh) {
+		cmd_buf->presentDrawable((^MTL.Drawable)(drawable))
 	}
-
-	renderer_render(h.renderer, Rect{0, 0, f64(dw), f64(dh)}, cmd_buf, scene_pass)
-
-	cam, _ := scene_camera(h.scene)
-	vp_size := Size{f64(dw), f64(dh)}
-
-	if h.on_render_overlay != nil && h.app != nil {
-		if !overlay_begin_camera(h.overlay, cam, h.scene, vp_size) {
-			overlay_begin(h.overlay, vp_size)
-		}
-		h.on_render_overlay(h.app, h.overlay)
-		overlay_encode(h.overlay, cmd_buf, post_pipeline_scene_texture(h.post))
-	}
-
-	post_pipeline_execute(h.post, cmd_buf, out_pass)
-
-	if h.on_render_post_overlay != nil && h.app != nil {
-		if out_tex := out_pass->colorAttachments()->objectAtIndexedSubscript(0)->texture();
-		   out_tex != nil {
-			if !overlay_begin_camera(h.post_overlay, cam, h.scene, vp_size) {
-				overlay_begin(h.post_overlay, vp_size)
-			}
-			h.on_render_post_overlay(h.app, h.post_overlay)
-			overlay_encode(h.post_overlay, cmd_buf, out_tex)
-		}
-	}
-
-	cmd_buf->presentDrawable((^MTL.Drawable)(drawable))
 	cmd_buf->commit()
 }
 

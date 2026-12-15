@@ -20,6 +20,13 @@ import SK "skadi:spritekit"
 
 Because `src/skadi` imports `src/spritekit` via a relative path (`"../spritekit"`), it works under any collection name your project chooses (e.g. `-collection:libs=/path/to/skadi/src` -> `import "libs:skadi"`).
 
+## Rendering Backends
+
+`App_Config.render_backend` selects between two macOS rendering hosts:
+
+- **`.SpriteKit_View` (default)** — hosts an `SKView` directly. Supports `app_present_scene_transition` (`SKTransition`) and `SKView` HUD flags (`shows_fps`, `shows_node_count`, `shows_draw_count`, `shows_physics`, `shows_fields`).
+- **`.Metal_Pipeline`** — hosts an `MTKView` + `SKRenderer` driving an offscreen `RGBA16Float` HDR `Post_Pipeline` (bloom, shockwaves, color grading, custom MSL passes) and pre/post-composite `Overlay` callbacks. Because `SKRenderer` does not implement `SKTransition`, `app_present_scene_transition` presents scenes immediately under `.Metal_Pipeline`. If Metal initialization fails at startup, `skadi.run` logs a warning and falls back to `.SpriteKit_View`; query the active backend with `skadi.app_render_backend(app)`.
+
 ## Quick Example
 
 ```odin

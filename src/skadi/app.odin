@@ -7,6 +7,7 @@
 package skadi
 
 import "base:intrinsics"
+import "core:log"
 import NS "vendor:darwin/AppKit"
 import MTL "vendor:darwin/Metal"
 
@@ -59,15 +60,31 @@ app_present_scene :: proc(app: ^App, s: Scene) {
 	view_present_scene(app.view, s)
 }
 
+// Presents `s` using `t` under the `.SpriteKit_View` backend. Under `.Metal_Pipeline`
+// (SKRenderer), SpriteKit does not support SKTransition, so `s` is presented immediately.
 app_present_scene_transition :: proc(app: ^App, s: Scene, t: Transition) {
 	if app == nil {
 		return
 	}
 	if app.metal != nil {
+		if t.raw != nil {
+			log.warn(
+				"skadi: SKTransition is unsupported under Render_Backend.Metal_Pipeline; presenting immediately",
+			)
+		}
 		metal_host_present_scene(app.metal, s)
 		return
 	}
 	view_present_scene_transition(app.view, s, t)
+}
+
+// Returns the active rendering backend for `app` (may be `.SpriteKit_View` if `.Metal_Pipeline`
+// was requested but Metal initialization failed and fell back).
+app_render_backend :: proc(app: ^App) -> Render_Backend {
+	if app != nil && app.metal != nil {
+		return .Metal_Pipeline
+	}
+	return .SpriteKit_View
 }
 
 app_post_pipeline :: proc(app: ^App) -> ^Post_Pipeline {
@@ -256,6 +273,8 @@ run :: proc(config: App_Config) {
 			metal.on_render_overlay = config.on_render_overlay
 			metal.on_render_post_overlay = config.on_render_post_overlay
 			window->setContentView((^NS.View)(metal.mtk_view))
+		} else {
+			log.warn("skadi: Metal_Pipeline initialization failed; falling back to SpriteKit_View")
 		}
 	}
 

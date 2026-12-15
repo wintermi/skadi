@@ -9,6 +9,7 @@ package skadi
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
+import "core:log"
 import "core:math"
 import "core:sync"
 import CG "core:sys/darwin/CoreGraphics"
@@ -21,6 +22,21 @@ import NS "vendor:darwin/AppKit"
 import AT "vendor:darwin/AudioToolbox"
 import GC "vendor:darwin/GameController"
 import MTL "vendor:darwin/Metal"
+
+SKADI_REQUIRE_METAL :: #config(SKADI_REQUIRE_METAL, false)
+
+@(private = "file")
+test_metal_device :: proc(t: ^testing.T) -> (device: ^MTL.Device, ok: bool) {
+	device = MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		when SKADI_REQUIRE_METAL {
+			testing.fail_now(t, "Metal device unavailable (SKADI_REQUIRE_METAL=true)")
+		}
+		log.warn("SKIP: Metal device unavailable in this environment")
+		return nil, false
+	}
+	return device, true
+}
 
 @(test)
 test_color_conversions_handle_grayscale_and_nil :: proc(t: ^testing.T) {
@@ -987,8 +1003,15 @@ test_tile_map_bounds_lookup_and_coordinate_roundtrip :: proc(t: ^testing.T) {
 test_constraints_clamped_by_renderer_update :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	renderer, has_metal := renderer_create_default()
+	device, has_metal := test_metal_device(t)
 	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	renderer, ren_ok := renderer_create(device)
+	testing.expect(t, ren_ok)
+	if !ren_ok {
 		return
 	}
 	defer renderer_destroy(&renderer)
@@ -2500,8 +2523,8 @@ test_lighting_2d_texel_packing_precision_and_upload :: proc(t: ^testing.T) {
 test_post_pipeline_headless_gpu_bloom_custom_pass_and_overlay :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -2660,8 +2683,8 @@ test_overlay_camera_bounds_and_post_composite_crispness :: proc(t: ^testing.T) {
 
 	// Headless Metal test: render a post-composite Overlay with shifted bounds onto an RGBA8Unorm
 	// target AFTER Post_Pipeline — verifying exact rect placement and zero bloom halo outside it.
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -2737,8 +2760,8 @@ test_overlay_camera_bounds_and_post_composite_crispness :: proc(t: ^testing.T) {
 test_lighting_2d_headless_gpu_render_and_light_position :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -2831,8 +2854,8 @@ test_lighting_2d_headless_gpu_render_and_light_position :: proc(t: ^testing.T) {
 test_overlay_ring_buffers_isolated_across_passes :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -3121,8 +3144,8 @@ test_sprite_pool_textured_white_blend_sets_opaque_color :: proc(t: ^testing.T) {
 test_post_pass_create_accepts_warnings_and_rejects_errors :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -3155,8 +3178,8 @@ fragment float4 warn_fs(
 test_post_shockwave_validation_and_gpu_displacement :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -3261,7 +3284,14 @@ test_post_shockwave_validation_and_gpu_displacement :: proc(t: ^testing.T) {
 test_metal_host_delegate_safely_noops_after_destroy :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
 	host, ok := metal_host_create(Rect{0, 0, 128, 128}, 60, true, false)
+	testing.expect(t, ok)
 	if !ok {
 		return
 	}
@@ -3606,8 +3636,8 @@ test_audio_frame_count_validation_and_offline_bounds :: proc(t: ^testing.T) {
 test_overlay_many_passes_and_multi_cmd_buffer_isolation :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -3748,8 +3778,8 @@ test_camera_hierarchy_picking_and_rotated_reflected_overlay_gpu :: proc(t: ^test
 	testing.expect(t, math.abs(got_fill.y - want_fill.y) < 1e-3)
 
 	// Part 2: GPU readback verifying overlay_begin_camera honors camera rotation and reflection.
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -3874,8 +3904,8 @@ test_audio_engine_from_scene_destroy_preserves_shared_playback :: proc(t: ^testi
 test_post_custom_pass_survives_caller_destroy_and_pool_drain :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
@@ -4266,4 +4296,84 @@ test_gamepad_sync_input_source_mouse_movement_and_micro_jitter :: proc(t: ^testi
 	input_state_record_scroll(&input, Scroll_Event{delta = {0, 2}})
 	gamepad_manager_sync_input_source(mgr, &input)
 	testing.expect_value(t, gamepad_last_input_source(mgr), Input_Source.Keyboard_Mouse)
+}
+
+@(test)
+test_app_backend_query_scene_presentation_and_metal_encode_failures :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// SpriteKit_View backend reports .SpriteKit_View and presents scenes via SKView.
+	view := view_create(Rect{0, 0, 128, 128})
+	defer view_destroy(&view)
+	sc1 := scene_create({128, 128})
+	defer scene_destroy(&sc1)
+	sc2 := scene_create({128, 128})
+	defer scene_destroy(&sc2)
+
+	sk_app := App {
+		view = view,
+	}
+	testing.expect_value(t, app_render_backend(&sk_app), Render_Backend.SpriteKit_View)
+	app_present_scene(&sk_app, sc1)
+	if presented, ok := view_scene(view); ok {
+		testing.expect(t, presented.raw == sc1.raw)
+	}
+	app_present_scene_transition(&sk_app, sc2, transition_cross_fade(0.1))
+
+	// Metal_Pipeline backend reports .Metal_Pipeline, presents scenes directly (ignoring
+	// unsupported SKTransition), and refuses to present when a required pass fails.
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	host, ok := metal_host_create(Rect{0, 0, 64, 64}, 60, true, false)
+	testing.expect(t, ok)
+	if !ok {
+		return
+	}
+	defer metal_host_destroy(&host)
+
+	metal_app := App {
+		metal = host,
+	}
+	host.app = &metal_app
+	testing.expect_value(t, app_render_backend(&metal_app), Render_Backend.Metal_Pipeline)
+
+	app_present_scene_transition(&metal_app, sc1, transition_cross_fade(0.25))
+	testing.expect(t, host.scene.raw == sc1.raw)
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.BGRA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	att->setTexture(out_tex)
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+
+	// Before post_pipeline_resize, scene_tex is nil so encoding must fail and skip present.
+	cmd_fail := host.queue->commandBuffer()
+	testing.expect(t, cmd_fail != nil)
+	testing.expect(t, !metal_host_encode_frame(host, cmd_fail, out_pass, 64, 64))
+	cmd_fail->commit()
+	cmd_fail->waitUntilCompleted()
+
+	// After post_pipeline_resize, encoding succeeds and allows presentation.
+	testing.expect(t, post_pipeline_resize(host.post, 64, 64))
+	cmd_ok := host.queue->commandBuffer()
+	testing.expect(t, cmd_ok != nil)
+	testing.expect(t, metal_host_encode_frame(host, cmd_ok, out_pass, 64, 64))
+	cmd_ok->commit()
+	cmd_ok->waitUntilCompleted()
 }

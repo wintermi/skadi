@@ -6,6 +6,7 @@
 
 package spritekit
 
+import "core:log"
 import "core:math"
 import "core:simd"
 import "core:sync"
@@ -445,12 +446,27 @@ test_transform_node_simd_euler_and_quaternion_abi :: proc(t: ^testing.T) {
 	testing.expect(t, math.abs(f64(simd.extract(q.vector, 3)) - 1.0) < 1e-4)
 }
 
+SKADI_REQUIRE_METAL :: #config(SKADI_REQUIRE_METAL, false)
+
+@(private = "file")
+test_metal_device :: proc(t: ^testing.T) -> (device: ^MTL.Device, ok: bool) {
+	device = MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		when SKADI_REQUIRE_METAL {
+			testing.fail_now(t, "Metal device unavailable (SKADI_REQUIRE_METAL=true)")
+		}
+		log.warn("SKIP: Metal device unavailable in this environment")
+		return nil, false
+	}
+	return device, true
+}
+
 @(test)
 test_renderer_drives_scene_update_offscreen :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
 		return
 	}
 	defer device->release()
