@@ -7905,6 +7905,90 @@ test_audio_engine_shared_destroy_of_idle_owner_does_not_wait_on_active_other_own
 }
 
 @(test)
+test_audio_engine_cancelled_pending_registration_wakes_during_active_callback :: proc(
+	t: ^testing.T,
+) {
+	scoped_autoreleasepool()
+
+	sc := scene_create({320, 240})
+	defer scene_destroy(&sc)
+
+	eng_a, ok_a := audio_engine_from_scene(sc)
+	testing.expect(t, ok_a)
+	defer audio_engine_destroy(&eng_a)
+
+	eng_b, ok_b := audio_engine_from_scene(sc)
+	testing.expect(t, ok_b)
+
+	State :: struct {
+		eng_b:         ^Audio_Engine,
+		eng_b_val:     Audio_Engine,
+		a_calls:       int,
+		b_calls:       int,
+		worker_joined: bool,
+	}
+	st := State {
+		eng_b     = &eng_b,
+		eng_b_val = eng_b,
+	}
+
+	// While A's callback is executing, spawn a worker registering B, wait until it is pending,
+	// destroy B, and join the worker before A returns. Cancelling B must wake the worker so A
+	// never deadlocks on join.
+	audio_engine_set_config_change_callback(
+		eng_a,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = restarted
+			s := (^State)(ud)
+			if sync.atomic_add_explicit(&s.a_calls, 1, .Acq_Rel) != 0 {
+				return
+			}
+			t_reg := thread.create_and_start_with_poly_data(s, proc(st_b: ^State) {
+					scoped_autoreleasepool()
+					audio_engine_set_config_change_callback(
+						st_b.eng_b_val,
+						proc(e2: Audio_Engine, r2: bool, ud2: rawptr) {
+							_ = e2
+							_ = r2
+							sync.atomic_add_explicit(&(^State)(ud2).b_calls, 1, .Relaxed)
+						},
+						st_b,
+					)
+				})
+			if t_reg == nil {
+				return
+			}
+			deadline := time.tick_now()
+			for audio_engine_config_observer_pending_setters(e.raw) == 0 &&
+			    time.tick_since(deadline) < time.Second {
+				time.sleep(time.Millisecond)
+			}
+			audio_engine_destroy(s.eng_b)
+			thread.join(t_reg)
+			thread.destroy(t_reg)
+			sync.atomic_store_explicit(&s.worker_joined, true, .Release)
+		},
+		&st,
+	)
+
+	NS.NotificationCenter.defaultCenter()->postNotificationName(
+		AV.AudioEngineConfigurationChangeNotification,
+		eng_a.raw,
+	)
+
+	testing.expect(t, sync.atomic_load_explicit(&st.worker_joined, .Acquire))
+	testing.expect(t, eng_b.raw == nil)
+
+	// A's callback must still be active and B's cancelled registration must never fire.
+	NS.NotificationCenter.defaultCenter()->postNotificationName(
+		AV.AudioEngineConfigurationChangeNotification,
+		eng_a.raw,
+	)
+	testing.expect_value(t, sync.atomic_load_explicit(&st.a_calls, .Acquire), 2)
+	testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 0)
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 

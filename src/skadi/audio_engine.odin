@@ -242,7 +242,10 @@ audio_engine_set_config_change_callback :: proc(
 
 				for {
 					sync.mutex_lock(&ivars.lock)
-					for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+					for ivars.delivery_depth > 0 &&
+					    ivars.delivery_tid != cur_tid &&
+					    !ivars.closing &&
+					    !pending.cancelled {
 						sync.cond_wait(&ivars.cond, &ivars.lock)
 					}
 					sync.mutex_unlock(&ivars.lock)
@@ -250,7 +253,15 @@ audio_engine_set_config_change_callback :: proc(
 					remove_obs := false
 					sync.mutex_lock(&audio_config_observer_mutex)
 					sync.mutex_lock(&ivars.lock)
-					if ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+					cancelled :=
+						ivars.closing ||
+						pending.cancelled ||
+						(eng.shared &&
+								audio_config_observer_owner_is_destroyed_locked(
+									ivars,
+									eng.owner_id,
+								))
+					if !cancelled && ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 						sync.mutex_unlock(&ivars.lock)
 						sync.mutex_unlock(&audio_config_observer_mutex)
 						continue
@@ -267,13 +278,7 @@ audio_engine_set_config_change_callback :: proc(
 					}
 					ivars.pending_setters -= 1
 
-					if ivars.closing ||
-					   pending.cancelled ||
-					   (eng.shared &&
-							   audio_config_observer_owner_is_destroyed_locked(
-								   ivars,
-								   eng.owner_id,
-							   )) {
+					if cancelled {
 						if ivars.shared &&
 						   !ivars.closing &&
 						   ivars.delivery_depth == 0 &&
@@ -1585,10 +1590,15 @@ audio_engine_detach_config_observer_for_owner :: proc(
 						f.owner_destroyed = true
 					}
 				}
+				cancelled_any := false
 				for p := ivars.pending_setters_head; p != nil; p = p.next {
 					if p.owner_id == owner_id {
 						p.cancelled = true
+						cancelled_any = true
 					}
+				}
+				if cancelled_any {
+					sync.cond_broadcast(&ivars.cond)
 				}
 			}
 			if owns {
@@ -1710,6 +1720,9 @@ audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
 			ivars.callback = nil
 			ivars.user_data = nil
 			ivars.callback_owner = 0
+			if ivars.pending_setters > 0 {
+				sync.cond_broadcast(&ivars.cond)
+			}
 			// Keep the observer associated while a delivery is active so same-thread
 			// callback re-registration sees `closing` and cannot attach a fresh observer.
 			detach_now = ivars.delivery_depth == 0
