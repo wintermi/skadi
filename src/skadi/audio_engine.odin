@@ -198,14 +198,20 @@ audio_engine_set_config_change_callback :: proc(
 			ivars.callback_owner = 0
 			ivars.callback_gen += 1
 			waited := false
-			for ivars.delivery_depth > 0 &&
-			    ivars.delivery_tid != cur_tid &&
-			    audio_config_active_frame == nil {
-				waited = true
-				sync.cond_wait(&ivars.cond, &ivars.lock)
+			if ivars.delivery_depth > 0 &&
+			   ivars.delivery_tid != cur_tid &&
+			   audio_config_active_frame == nil {
+				// Mark active frames cleared so in-flight callbacks cannot re-register during
+				// the drain wait and allow a second notification to overtake this clear.
+				for f := ivars.active_frame; f != nil; f = f.obs_prev {
+					f.owner_cleared = true
+				}
+				for ivars.delivery_depth > 0 {
+					waited = true
+					sync.cond_wait(&ivars.cond, &ivars.lock)
+				}
 			}
-			// Re-clear after draining so an in-flight callback cannot re-register itself
-			// during the wait and leave the cleared registration active on return.
+			// Re-clear after draining if anything still holds the slot.
 			if waited && ivars.callback != nil {
 				ivars.callback = nil
 				ivars.user_data = nil
@@ -230,7 +236,9 @@ audio_engine_set_config_change_callback :: proc(
 			sync.mutex_lock(&ivars.lock)
 			if ivars.closing ||
 			   (eng.shared &&
-					   audio_config_observer_owner_is_destroyed_locked(ivars, eng.owner_id)) {
+					   audio_config_observer_owner_is_destroyed_locked(ivars, eng.owner_id)) ||
+			   ((ivars.delivery_tid == cur_tid || audio_config_active_frame != nil) &&
+					   audio_config_observer_owner_is_cleared_locked(ivars, eng.owner_id)) {
 				sync.mutex_unlock(&ivars.lock)
 				sync.mutex_unlock(&audio_config_observer_mutex)
 				return
@@ -1441,6 +1449,7 @@ Audio_Config_Active_Frame :: struct {
 	engine:          ^AV.AudioEngine,
 	owner_id:        u64,
 	owner_destroyed: bool,
+	owner_cleared:   bool,
 	prev:            ^Audio_Config_Active_Frame,
 	obs_prev:        ^Audio_Config_Active_Frame,
 }
@@ -1471,6 +1480,22 @@ audio_config_observer_owner_is_destroyed_locked :: proc(
 	}
 	for f := ivars.active_frame; f != nil; f = f.obs_prev {
 		if f.owner_id == owner_id && f.owner_destroyed {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+audio_config_observer_owner_is_cleared_locked :: proc(
+	ivars: ^Audio_Config_Observer_Ivars,
+	owner_id: u64,
+) -> bool {
+	if ivars == nil {
+		return false
+	}
+	for f := ivars.active_frame; f != nil; f = f.obs_prev {
+		if f.owner_cleared && (!ivars.shared || f.owner_id == owner_id) {
 			return true
 		}
 	}
@@ -1657,6 +1682,16 @@ audio_engine_detach_config_observer_for_owner :: proc(
 				   (ivars.delivery_tid == cur_tid || audio_config_active_frame != nil) {
 					ivars.deferred_releases += 1
 					deferred = true
+				}
+			} else if active_for_owner &&
+			   ivars.delivery_tid != cur_tid &&
+			   audio_config_active_frame == nil {
+				// Suppress same-owner re-registration while this external clear drains so a
+				// second notification cannot overtake the clear on delivery exit.
+				for f := ivars.active_frame; f != nil; f = f.obs_prev {
+					if f.owner_id == owner_id {
+						f.owner_cleared = true
+					}
 				}
 			}
 			if owns {
@@ -2072,7 +2107,11 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 			// block on `delivery_depth` until `cb` returns; cross-callback teardown does not wait
 			// to avoid AB-BA deadlocks (see audio_engine_destroy).
 			sync.mutex_lock(&ivars.lock)
-			valid := !ivars.closing && !frame.owner_destroyed && ivars.callback_gen == cb_gen
+			valid :=
+				!ivars.closing &&
+				!frame.owner_destroyed &&
+				!frame.owner_cleared &&
+				ivars.callback_gen == cb_gen
 			sync.mutex_unlock(&ivars.lock)
 			if valid {
 				context = callback_context_resolve(cb_ctx)

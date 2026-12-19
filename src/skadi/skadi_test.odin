@@ -10539,6 +10539,178 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 
 		testing.expect_value(t, sync.atomic_load_explicit(&st.calls, .Acquire), 1)
 	}
+
+	// Case 5: Standalone callback re-registers itself while an external clear is draining, and
+	// a second notification arrives right after delivery_depth drops to 0 before cond_broadcast
+	// wakes the clearer. The second delivery must not commit the cleared callback.
+	{
+		eng, ok := audio_engine_create()
+		testing.expect(t, ok)
+		defer audio_engine_destroy(&eng)
+		testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng))
+
+		State :: struct {
+			eng:     Audio_Engine,
+			cb:      Audio_Config_Change_Proc,
+			entered: sync.Sema,
+			proceed: sync.Sema,
+			calls:   int,
+		}
+		self_cb :: proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = restarted
+			s := (^State)(ud)
+			if sync.atomic_add_explicit(&s.calls, 1, .Acq_Rel) == 0 {
+				sync.sema_post(&s.entered)
+				sync.sema_wait(&s.proceed)
+				audio_engine_set_config_change_callback(e, s.cb, s)
+			}
+		}
+		st := State {
+			eng = eng,
+			cb  = self_cb,
+		}
+		audio_engine_set_config_change_callback(eng, self_cb, &st)
+
+		@(static) gap_solo_raw: ^AV.AudioEngine
+		gap_solo_raw = eng.raw
+		audio_config_observer_before_release_hook = proc(raw: ^AV.AudioEngine) {
+			if raw != gap_solo_raw {
+				return
+			}
+			audio_config_observer_before_release_hook = nil
+			t_race := thread.create_and_start_with_poly_data(raw, proc(r: ^AV.AudioEngine) {
+				scoped_autoreleasepool()
+				audio_engine_config_observer_deliver_for_test(r)
+			})
+			if t_race != nil {
+				thread.join(t_race)
+				thread.destroy(t_race)
+			}
+		}
+		defer {
+			audio_config_observer_before_release_hook = nil
+			gap_solo_raw = nil
+		}
+
+		t_cb := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_config_observer_deliver_for_test(s.eng.raw)
+		})
+		testing.expect(t, t_cb != nil)
+		testing.expect(t, sync.sema_wait_with_timeout(&st.entered, 2 * time.Second))
+
+		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(s.eng, nil)
+		})
+		testing.expect(t, t_clear != nil)
+
+		d := time.tick_now()
+		for audio_engine_config_observer_has_callback(eng.raw) &&
+		    time.tick_since(d) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, !audio_engine_config_observer_has_callback(eng.raw))
+
+		sync.sema_post(&st.proceed)
+		if t_cb != nil {
+			thread.join(t_cb)
+			thread.destroy(t_cb)
+		}
+		if t_clear != nil {
+			thread.join(t_clear)
+			thread.destroy(t_clear)
+		}
+
+		testing.expect_value(t, sync.atomic_load_explicit(&st.calls, .Acquire), 1)
+	}
+
+	// Case 6: Shared handle A re-registers itself while an external clear on A is draining, and
+	// a second notification arrives in the unlock-before-broadcast gap on delivery exit.
+	{
+		sc := scene_create({320, 240})
+		defer scene_destroy(&sc)
+
+		eng_a, ok_a := audio_engine_from_scene(sc)
+		testing.expect(t, ok_a)
+		defer audio_engine_destroy(&eng_a)
+
+		State :: struct {
+			eng_a:   Audio_Engine,
+			cb:      Audio_Config_Change_Proc,
+			entered: sync.Sema,
+			proceed: sync.Sema,
+			calls:   int,
+		}
+		self_cb :: proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = restarted
+			s := (^State)(ud)
+			if sync.atomic_add_explicit(&s.calls, 1, .Acq_Rel) == 0 {
+				sync.sema_post(&s.entered)
+				sync.sema_wait(&s.proceed)
+				audio_engine_set_config_change_callback(e, s.cb, s)
+			}
+		}
+		st := State {
+			eng_a = eng_a,
+			cb    = self_cb,
+		}
+		audio_engine_set_config_change_callback(eng_a, self_cb, &st)
+
+		@(static) gap_shared_raw: ^AV.AudioEngine
+		gap_shared_raw = eng_a.raw
+		audio_config_observer_before_release_hook = proc(raw: ^AV.AudioEngine) {
+			if raw != gap_shared_raw {
+				return
+			}
+			audio_config_observer_before_release_hook = nil
+			t_race := thread.create_and_start_with_poly_data(raw, proc(r: ^AV.AudioEngine) {
+				scoped_autoreleasepool()
+				audio_engine_config_observer_deliver_for_test(r)
+			})
+			if t_race != nil {
+				thread.join(t_race)
+				thread.destroy(t_race)
+			}
+		}
+		defer {
+			audio_config_observer_before_release_hook = nil
+			gap_shared_raw = nil
+		}
+
+		t_cb := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_config_observer_deliver_for_test(s.eng_a.raw)
+		})
+		testing.expect(t, t_cb != nil)
+		testing.expect(t, sync.sema_wait_with_timeout(&st.entered, 2 * time.Second))
+
+		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(s.eng_a, nil)
+		})
+		testing.expect(t, t_clear != nil)
+
+		d := time.tick_now()
+		for audio_engine_config_observer_has_callback(eng_a.raw) &&
+		    time.tick_since(d) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, !audio_engine_config_observer_has_callback(eng_a.raw))
+
+		sync.sema_post(&st.proceed)
+		if t_cb != nil {
+			thread.join(t_cb)
+			thread.destroy(t_cb)
+		}
+		if t_clear != nil {
+			thread.join(t_clear)
+			thread.destroy(t_clear)
+		}
+
+		testing.expect_value(t, sync.atomic_load_explicit(&st.calls, .Acquire), 1)
+	}
 }
 
 @(test)
