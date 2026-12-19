@@ -6372,6 +6372,218 @@ test_audio_engine_concurrent_callbacks_clear_and_replace_no_deadlock :: proc(t: 
 }
 
 @(test)
+test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	sc := scene_create({320, 240})
+	defer scene_destroy(&sc)
+
+	// Case 1: Handle B replaces Handle A's callback on another thread while A's callback is
+	// in-flight, and a third thread destroys Handle A before A's callback returns.
+	{
+		eng_a, ok_a := audio_engine_from_scene(sc)
+		testing.expect(t, ok_a)
+		eng_b, ok_b := audio_engine_from_scene(sc)
+		testing.expect(t, ok_b)
+		defer audio_engine_destroy(&eng_b)
+
+		State :: struct {
+			lock:         sync.Mutex,
+			cond:         sync.Cond,
+			entered_a:    bool,
+			release_a:    bool,
+			finished_a:   bool,
+			destroy_done: bool,
+			b_calls:      int,
+			eng_a:        ^Audio_Engine,
+			eng_b:        Audio_Engine,
+		}
+		st := State {
+			eng_a = &eng_a,
+			eng_b = eng_b,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^State)(ud)
+				sync.mutex_lock(&s.lock)
+				s.entered_a = true
+				sync.cond_broadcast(&s.cond)
+				for !s.release_a {
+					sync.cond_wait(&s.cond, &s.lock)
+				}
+				s.finished_a = true
+				sync.mutex_unlock(&s.lock)
+			},
+			&st,
+		)
+
+		t_notify := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.eng_b.raw,
+			)
+		})
+		testing.expect(t, t_notify != nil)
+
+		sync.mutex_lock(&st.lock)
+		for !st.entered_a {
+			sync.cond_wait(&st.cond, &st.lock)
+		}
+		sync.mutex_unlock(&st.lock)
+
+		t_replace := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(
+				s.eng_b,
+				proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+					_ = e
+					_ = restarted
+					sync.atomic_add_explicit(&(^State)(ud).b_calls, 1, .Relaxed)
+				},
+				s,
+			)
+		})
+		testing.expect(t, t_replace != nil)
+		time.sleep(15 * time.Millisecond)
+
+		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_destroy(s.eng_a)
+			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
+		})
+		testing.expect(t, t_destroy != nil)
+		time.sleep(20 * time.Millisecond)
+
+		// Destroy of A must still be waiting while A's callback has not returned.
+		testing.expect(t, !sync.atomic_load_explicit(&st.destroy_done, .Acquire))
+
+		sync.mutex_lock(&st.lock)
+		st.release_a = true
+		sync.cond_broadcast(&st.cond)
+		sync.mutex_unlock(&st.lock)
+
+		thread.join(t_notify)
+		thread.destroy(t_notify)
+		thread.join(t_destroy)
+		thread.destroy(t_destroy)
+		thread.join(t_replace)
+		thread.destroy(t_replace)
+
+		testing.expect(t, st.finished_a)
+		testing.expect(t, sync.atomic_load_explicit(&st.destroy_done, .Acquire))
+
+		// B's replacement callback must remain active after A is destroyed.
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			eng_b.raw,
+		)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 1)
+	}
+
+	// Case 2: A's callback itself hands ownership to B reentrantly, then another thread destroys A
+	// while A's callback is still running. Destroy of A must drain A without detaching B.
+	{
+		eng_a, ok_a := audio_engine_from_scene(sc)
+		testing.expect(t, ok_a)
+		eng_b, ok_b := audio_engine_from_scene(sc)
+		testing.expect(t, ok_b)
+		defer audio_engine_destroy(&eng_b)
+
+		Handover_State :: struct {
+			lock:         sync.Mutex,
+			cond:         sync.Cond,
+			handed_over:  bool,
+			release_a:    bool,
+			finished_a:   bool,
+			destroy_done: bool,
+			b_calls:      int,
+			eng_a:        ^Audio_Engine,
+			eng_b:        Audio_Engine,
+		}
+		st := Handover_State {
+			eng_a = &eng_a,
+			eng_b = eng_b,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^Handover_State)(ud)
+				audio_engine_set_config_change_callback(
+					s.eng_b,
+					proc(e2: Audio_Engine, r2: bool, ud2: rawptr) {
+						_ = e2
+						_ = r2
+						sync.atomic_add_explicit(&(^Handover_State)(ud2).b_calls, 1, .Relaxed)
+					},
+					s,
+				)
+				sync.mutex_lock(&s.lock)
+				s.handed_over = true
+				sync.cond_broadcast(&s.cond)
+				for !s.release_a {
+					sync.cond_wait(&s.cond, &s.lock)
+				}
+				s.finished_a = true
+				sync.mutex_unlock(&s.lock)
+			},
+			&st,
+		)
+
+		t_notify := thread.create_and_start_with_poly_data(&st, proc(s: ^Handover_State) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.eng_b.raw,
+			)
+		})
+		testing.expect(t, t_notify != nil)
+
+		sync.mutex_lock(&st.lock)
+		for !st.handed_over {
+			sync.cond_wait(&st.cond, &st.lock)
+		}
+		sync.mutex_unlock(&st.lock)
+
+		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^Handover_State) {
+			scoped_autoreleasepool()
+			audio_engine_destroy(s.eng_a)
+			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
+		})
+		testing.expect(t, t_destroy != nil)
+		time.sleep(20 * time.Millisecond)
+
+		testing.expect(t, !sync.atomic_load_explicit(&st.destroy_done, .Acquire))
+
+		sync.mutex_lock(&st.lock)
+		st.release_a = true
+		sync.cond_broadcast(&st.cond)
+		sync.mutex_unlock(&st.lock)
+
+		thread.join(t_notify)
+		thread.destroy(t_notify)
+		thread.join(t_destroy)
+		thread.destroy(t_destroy)
+
+		testing.expect(t, st.finished_a)
+		testing.expect(t, sync.atomic_load_explicit(&st.destroy_done, .Acquire))
+
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			eng_b.raw,
+		)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 1)
+	}
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
