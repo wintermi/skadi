@@ -9777,9 +9777,58 @@ test_audio_engine_cancelled_pending_registration_timeout_does_not_deadlock :: pr
 	testing.expect_value(t, ctx.res.a_calls, 1)
 }
 
+@(private = "file")
+Test_Rendezvous :: struct {
+	lock:    sync.Mutex,
+	cond:    sync.Cond,
+	arrived: int,
+	failed:  bool,
+}
+
+@(private = "file")
+test_rendezvous_wait :: proc(
+	rv: ^Test_Rendezvous,
+	target := 2,
+	timeout := 2 * time.Second,
+) -> bool {
+	deadline := time.tick_now()
+	sync.mutex_lock(&rv.lock)
+	defer sync.mutex_unlock(&rv.lock)
+	rv.arrived += 1
+	if rv.arrived >= target {
+		sync.cond_broadcast(&rv.cond)
+		return !rv.failed
+	}
+	for rv.arrived < target && !rv.failed {
+		elapsed := time.tick_since(deadline)
+		if elapsed >= timeout {
+			rv.failed = true
+			sync.cond_broadcast(&rv.cond)
+			return false
+		}
+		sync.cond_wait_with_timeout(&rv.cond, &rv.lock, timeout - elapsed)
+	}
+	return !rv.failed
+}
+
+@(private = "file")
+test_rendezvous_cancel :: proc(rv: ^Test_Rendezvous) {
+	sync.mutex_lock(&rv.lock)
+	rv.failed = true
+	sync.cond_broadcast(&rv.cond)
+	sync.mutex_unlock(&rv.lock)
+}
+
 @(test)
 test_audio_engine_cross_engine_callback_replacement_does_not_deadlock :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
+
+	// Verify timed rendezvous returns false cleanly when a peer never arrives.
+	{
+		rv: Test_Rendezvous
+		testing.expect(t, !test_rendezvous_wait(&rv, 2, 5 * time.Millisecond))
+		testing.expect(t, rv.failed)
+	}
 
 	eng1, ok1 := audio_engine_create()
 	testing.expect(t, ok1)
@@ -9794,7 +9843,7 @@ test_audio_engine_cross_engine_callback_replacement_does_not_deadlock :: proc(t:
 	testing.expect(t, audio_engine_start(eng2))
 
 	Cross_State :: struct {
-		ready:     sync.Barrier,
+		ready:     Test_Rendezvous,
 		eng1:      Audio_Engine,
 		eng2:      Audio_Engine,
 		new1_hits: int,
@@ -9804,16 +9853,17 @@ test_audio_engine_cross_engine_callback_replacement_does_not_deadlock :: proc(t:
 		eng1 = eng1,
 		eng2 = eng2,
 	}
-	sync.barrier_init(&st.ready, 2)
 
-	// Both callbacks rendezvous via barrier and simultaneously replace each other's callback.
+	// Both callbacks rendezvous via timed barrier and simultaneously replace each other's callback.
 	audio_engine_set_config_change_callback(
 		eng1,
 		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
 			_ = e
 			_ = restarted
 			s := (^Cross_State)(ud)
-			sync.barrier_wait(&s.ready)
+			if !test_rendezvous_wait(&s.ready) {
+				return
+			}
 			audio_engine_set_config_change_callback(
 				s.eng2,
 				proc(e2: Audio_Engine, r2: bool, ud2: rawptr) {
@@ -9832,7 +9882,9 @@ test_audio_engine_cross_engine_callback_replacement_does_not_deadlock :: proc(t:
 			_ = e
 			_ = restarted
 			s := (^Cross_State)(ud)
-			sync.barrier_wait(&s.ready)
+			if !test_rendezvous_wait(&s.ready) {
+				return
+			}
 			audio_engine_set_config_change_callback(
 				s.eng1,
 				proc(e1: Audio_Engine, r1: bool, ud1: rawptr) {
@@ -9861,10 +9913,21 @@ test_audio_engine_cross_engine_callback_replacement_does_not_deadlock :: proc(t:
 		)
 	})
 	testing.expect(t, t1 != nil && t2 != nil)
-	thread.join(t1)
-	thread.destroy(t1)
-	thread.join(t2)
-	thread.destroy(t2)
+	if t1 == nil || t2 == nil {
+		test_rendezvous_cancel(&st.ready)
+	}
+	if t1 != nil {
+		thread.join(t1)
+		thread.destroy(t1)
+	}
+	if t2 != nil {
+		thread.join(t2)
+		thread.destroy(t2)
+	}
+	testing.expect(t, !st.ready.failed)
+	if st.ready.failed {
+		return
+	}
 
 	// Both replacements must be installed and active on subsequent notifications.
 	center := NS.NotificationCenter.defaultCenter()
@@ -9882,11 +9945,13 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 	{
 		eng1, ok1 := audio_engine_create()
 		testing.expect(t, ok1)
+		defer audio_engine_destroy(&eng1)
 		testing.expect(t, audio_engine_enable_offline(eng1, 48000, 2, 512))
 		testing.expect(t, audio_engine_start(eng1))
 
 		eng2, ok2 := audio_engine_create()
 		testing.expect(t, ok2)
+		defer audio_engine_destroy(&eng2)
 		testing.expect(t, audio_engine_enable_offline(eng2, 48000, 2, 512))
 		testing.expect(t, audio_engine_start(eng2))
 
@@ -9898,7 +9963,7 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 		defer raw2->release()
 
 		Cross_Destroy :: struct {
-			ready: sync.Barrier,
+			ready: Test_Rendezvous,
 			eng1:  ^Audio_Engine,
 			eng2:  ^Audio_Engine,
 			raw1:  ^AV.AudioEngine,
@@ -9912,7 +9977,6 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 			raw1 = raw1,
 			raw2 = raw2,
 		}
-		sync.barrier_init(&st.ready, 2)
 
 		audio_engine_set_config_change_callback(
 			eng1,
@@ -9921,7 +9985,9 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 				_ = restarted
 				s := (^Cross_Destroy)(ud)
 				sync.atomic_add_explicit(&s.hits1, 1, .Relaxed)
-				sync.barrier_wait(&s.ready)
+				if !test_rendezvous_wait(&s.ready) {
+					return
+				}
 				audio_engine_destroy(s.eng2)
 			},
 			&st,
@@ -9933,7 +9999,9 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 				_ = restarted
 				s := (^Cross_Destroy)(ud)
 				sync.atomic_add_explicit(&s.hits2, 1, .Relaxed)
-				sync.barrier_wait(&s.ready)
+				if !test_rendezvous_wait(&s.ready) {
+					return
+				}
 				audio_engine_destroy(s.eng1)
 			},
 			&st,
@@ -9954,10 +10022,21 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 			)
 		})
 		testing.expect(t, t1 != nil && t2 != nil)
-		thread.join(t1)
-		thread.destroy(t1)
-		thread.join(t2)
-		thread.destroy(t2)
+		if t1 == nil || t2 == nil {
+			test_rendezvous_cancel(&st.ready)
+		}
+		if t1 != nil {
+			thread.join(t1)
+			thread.destroy(t1)
+		}
+		if t2 != nil {
+			thread.join(t2)
+			thread.destroy(t2)
+		}
+		testing.expect(t, !st.ready.failed)
+		if st.ready.failed {
+			return
+		}
 
 		testing.expect(t, eng1.raw == nil)
 		testing.expect(t, eng2.raw == nil)
@@ -9979,8 +10058,10 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 
 		eng1, ok1 := audio_engine_from_scene(sc1)
 		testing.expect(t, ok1)
+		defer audio_engine_destroy(&eng1)
 		eng2, ok2 := audio_engine_from_scene(sc2)
 		testing.expect(t, ok2)
+		defer audio_engine_destroy(&eng2)
 
 		raw1 := eng1.raw
 		raw1->retain()
@@ -9990,7 +10071,7 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 		defer raw2->release()
 
 		Shared_Destroy :: struct {
-			ready: sync.Barrier,
+			ready: Test_Rendezvous,
 			eng1:  ^Audio_Engine,
 			eng2:  ^Audio_Engine,
 			raw1:  ^AV.AudioEngine,
@@ -10004,7 +10085,6 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 			raw1 = raw1,
 			raw2 = raw2,
 		}
-		sync.barrier_init(&st.ready, 2)
 
 		audio_engine_set_config_change_callback(
 			eng1,
@@ -10013,7 +10093,9 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 				_ = restarted
 				s := (^Shared_Destroy)(ud)
 				sync.atomic_add_explicit(&s.hits1, 1, .Relaxed)
-				sync.barrier_wait(&s.ready)
+				if !test_rendezvous_wait(&s.ready) {
+					return
+				}
 				audio_engine_destroy(s.eng2)
 			},
 			&st,
@@ -10025,7 +10107,9 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 				_ = restarted
 				s := (^Shared_Destroy)(ud)
 				sync.atomic_add_explicit(&s.hits2, 1, .Relaxed)
-				sync.barrier_wait(&s.ready)
+				if !test_rendezvous_wait(&s.ready) {
+					return
+				}
 				audio_engine_destroy(s.eng1)
 			},
 			&st,
@@ -10046,10 +10130,21 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 			)
 		})
 		testing.expect(t, t1 != nil && t2 != nil)
-		thread.join(t1)
-		thread.destroy(t1)
-		thread.join(t2)
-		thread.destroy(t2)
+		if t1 == nil || t2 == nil {
+			test_rendezvous_cancel(&st.ready)
+		}
+		if t1 != nil {
+			thread.join(t1)
+			thread.destroy(t1)
+		}
+		if t2 != nil {
+			thread.join(t2)
+			thread.destroy(t2)
+		}
+		testing.expect(t, !st.ready.failed)
+		if st.ready.failed {
+			return
+		}
 
 		testing.expect(t, eng1.raw == nil)
 		testing.expect(t, eng2.raw == nil)
