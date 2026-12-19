@@ -8199,6 +8199,71 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		"500-segment dense 90-deg turn performed quadratic clip worklist visits: %d",
 		w2.out_clip_visits,
 	)
+
+	// 3. A width-2 trail along 40 long tangents to a circle of radius 1.5 leaves an uncovered
+	// 40-sided regular polygon of inradius 0.5 (area = 40 * 0.25 * tan(PI/40) ~= 0.7870). A final
+	// diameter crossing must fill the entire 40-gon without truncating vertices at 32.
+	{
+		N_TANGENTS :: 40
+		circle_pts: [N_TANGENTS * 2 + 2]Vec2
+		idx := 0
+		for k in 0 ..< N_TANGENTS {
+			ang := f64(k) * (math.TAU / f64(N_TANGENTS))
+			nx := math.cos(ang)
+			ny := math.sin(ang)
+			tx := -ny
+			ty := nx
+			cx := nx * 1.5
+			cy := ny * 1.5
+			p0 := Vec2{cx - tx * 20.0, cy - ty * 20.0}
+			p1 := Vec2{cx + tx * 20.0, cy + ty * 20.0}
+			if k % 2 == 0 {
+				circle_pts[idx] = p0
+				circle_pts[idx + 1] = p1
+			} else {
+				circle_pts[idx] = p1
+				circle_pts[idx + 1] = p0
+			}
+			idx += 2
+		}
+		// Step cleanly outside to (-20, 0) and cross the diameter to (20, 0).
+		circle_pts[idx] = {-20.0, 0.0}
+		circle_pts[idx + 1] = {20.0, 0.0}
+
+		// Measure the prefix vertex count before the final diameter pass so we sum ONLY the
+		// triangles emitted by the diameter crossing inside the 40-gon hole (r <= 1.0; the
+		// tangents completely cover the surrounding annulus 0.50..2.50).
+		ov_pre: Overlay
+		ov_pre.vertices = diag_verts
+		overlay_ribbon(&ov_pre, circle_pts[:idx + 1], 2.0, COLOR_WHITE)
+		vtx_before := ov_pre.vertex_count
+
+		ov_c: Overlay
+		ov_c.vertices = diag_verts
+		overlay_ribbon(&ov_c, circle_pts[:], 2.0, COLOR_WHITE)
+		testing.expect(t, ov_c.vertex_count > vtx_before && ov_c.vertex_count % 3 == 0)
+
+		inner_area := 0.0
+		for i := vtx_before; i + 2 < ov_c.vertex_count; i += 3 {
+			a := Vec2{f64(diag_verts[i + 0].pos.x), f64(diag_verts[i + 0].pos.y)}
+			b := Vec2{f64(diag_verts[i + 1].pos.x), f64(diag_verts[i + 1].pos.y)}
+			c := Vec2{f64(diag_verts[i + 2].pos.x), f64(diag_verts[i + 2].pos.y)}
+			mx := (a.x + b.x + c.x) / 3.0
+			my := (a.y + b.y + c.y) / 3.0
+			if mx * mx + my * my <= 1.0 {
+				cross := (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+				inner_area += 0.5 * math.abs(cross)
+			}
+		}
+		expected_area := f64(N_TANGENTS) * 0.25 * math.tan(math.PI / f64(N_TANGENTS))
+		testing.expectf(
+			t,
+			math.abs(inner_area - expected_area) < 1e-3,
+			"40-sided clipped ribbon hole lost area due to 32-vertex cap: got %f, want %f",
+			inner_area,
+			expected_area,
+		)
+	}
 }
 
 @(test)

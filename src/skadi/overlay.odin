@@ -1268,6 +1268,53 @@ overlay_ribbon_tapered_impl :: proc(
 			}
 		}
 
+		// Keeps every queued polygon at <= 15 vertices by splitting along a convex diagonal
+		// before pushing, so subsequent half-plane clips (<= 7 edges per sub) never hit [32].
+		push_or_emit_poly :: proc(
+			ov: ^Overlay,
+			poly: ^Clip_Poly,
+			next_idx: int,
+			subs: []Convex_Sub,
+			work: ^[dynamic]Clip_Work,
+			eps: Ribbon_Eps,
+		) {
+			if poly.n < 3 {
+				return
+			}
+			if next_idx >= len(subs) ||
+			   !aabb_overlaps(poly.aabb, subs[next_idx].suffix_aabb, eps) {
+				emit_clip_poly(ov, poly)
+				return
+			}
+			if poly.n >= 16 {
+				mid := poly.n / 2
+				h1: Clip_Poly
+				h1.n = mid + 1
+				for i in 0 ..= mid {
+					h1.p[i] = poly.p[i]
+					h1.c[i] = poly.c[i]
+				}
+				h1.aabb = poly_aabb(h1.p[:h1.n])
+				push_or_emit_poly(ov, &h1, next_idx, subs, work, eps)
+
+				h2: Clip_Poly
+				h2.p[0] = poly.p[0]
+				h2.c[0] = poly.c[0]
+				h2.n = 1
+				for i in mid ..< poly.n {
+					h2.p[h2.n] = poly.p[i]
+					h2.c[h2.n] = poly.c[i]
+					h2.n += 1
+				}
+				h2.aabb = poly_aabb(h2.p[:h2.n])
+				push_or_emit_poly(ov, &h2, next_idx, subs, work, eps)
+				return
+			}
+			if _, err := append(work, Clip_Work{poly = poly^, sub_idx = next_idx}); err != nil {
+				emit_clip_poly(ov, poly)
+			}
+		}
+
 		clear(work)
 		init_poly: Clip_Poly
 		init_poly.n = min(len(init_p), len(init_poly.p))
@@ -1276,10 +1323,7 @@ overlay_ribbon_tapered_impl :: proc(
 			init_poly.c[i] = init_c[i]
 		}
 		init_poly.aabb = poly_aabb(init_poly.p[:init_poly.n])
-		if _, init_err := append(work, Clip_Work{poly = init_poly, sub_idx = 0}); init_err != nil {
-			emit_clip_poly(ov, &init_poly)
-			return
-		}
+		push_or_emit_poly(ov, &init_poly, 0, subs, work, eps)
 
 		rem: Clip_Poly
 		ext: Clip_Poly
@@ -1330,13 +1374,7 @@ overlay_ribbon_tapered_impl :: proc(
 					)
 					if ext.n >= 3 {
 						ext.aabb = poly_aabb(ext.p[:ext.n])
-						if si + 1 >= len(subs) ||
-						   !aabb_overlaps(ext.aabb, subs[si + 1].suffix_aabb, eps) {
-							emit_clip_poly(ov, &ext)
-						} else if _, err := append(work, Clip_Work{poly = ext, sub_idx = si + 1});
-						   err != nil {
-							emit_clip_poly(ov, &ext)
-						}
+						push_or_emit_poly(ov, &ext, si + 1, subs, work, eps)
 					}
 					nxt.n = clip_poly_halfplane(
 						rem.p[:rem.n],
