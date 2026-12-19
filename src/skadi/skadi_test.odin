@@ -8153,32 +8153,56 @@ test_audio_engine_shared_destroy_of_idle_owner_does_not_wait_on_active_other_own
 	testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 0)
 }
 
-@(test)
-test_audio_engine_cancelled_pending_registration_wakes_during_active_callback :: proc(
-	t: ^testing.T,
-) {
+@(private = "file")
+Pending_Reg_Cancel_Result :: struct {
+	ok_setup:      bool,
+	timed_out:     bool,
+	worker_joined: bool,
+	eng_b_cleared: bool,
+	a_calls:       int,
+	b_calls:       int,
+}
+
+@(private = "file")
+run_pending_registration_cancel_case :: proc(
+	wait_budget: time.Duration,
+	worker_gate: ^sync.Sema = nil,
+	abort_worker: ^bool = nil,
+	delivery_exited: ^bool = nil,
+	post_second_notification := true,
+) -> Pending_Reg_Cancel_Result {
 	scoped_autoreleasepool()
 
 	sc := scene_create({320, 240})
 	defer scene_destroy(&sc)
 
 	eng_a, ok_a := audio_engine_from_scene(sc)
-	testing.expect(t, ok_a)
 	defer audio_engine_destroy(&eng_a)
 
 	eng_b, ok_b := audio_engine_from_scene(sc)
-	testing.expect(t, ok_b)
+	defer audio_engine_destroy(&eng_b)
+	if !ok_a || !ok_b {
+		return {}
+	}
 
 	State :: struct {
-		eng_b:         ^Audio_Engine,
-		eng_b_val:     Audio_Engine,
-		a_calls:       int,
-		b_calls:       int,
-		worker_joined: bool,
+		eng_b:          ^Audio_Engine,
+		eng_b_val:      Audio_Engine,
+		wait_budget:    time.Duration,
+		worker_gate:    ^sync.Sema,
+		abort_worker:   ^bool,
+		pending_thread: ^thread.Thread,
+		timed_out:      bool,
+		a_calls:        int,
+		b_calls:        int,
+		worker_joined:  bool,
 	}
 	st := State {
-		eng_b     = &eng_b,
-		eng_b_val = eng_b,
+		eng_b        = &eng_b,
+		eng_b_val    = eng_b,
+		wait_budget  = wait_budget,
+		worker_gate  = worker_gate,
+		abort_worker = abort_worker,
 	}
 
 	// While A's callback is executing, spawn a worker registering B, wait until it is pending,
@@ -8194,6 +8218,13 @@ test_audio_engine_cancelled_pending_registration_wakes_during_active_callback ::
 			}
 			t_reg := thread.create_and_start_with_poly_data(s, proc(st_b: ^State) {
 					scoped_autoreleasepool()
+					if st_b.worker_gate != nil {
+						sync.sema_wait(st_b.worker_gate)
+					}
+					if st_b.abort_worker != nil &&
+					   sync.atomic_load_explicit(st_b.abort_worker, .Acquire) {
+						return
+					}
 					audio_engine_set_config_change_callback(
 						st_b.eng_b_val,
 						proc(e2: Audio_Engine, r2: bool, ud2: rawptr) {
@@ -8209,8 +8240,15 @@ test_audio_engine_cancelled_pending_registration_wakes_during_active_callback ::
 			}
 			deadline := time.tick_now()
 			for audio_engine_config_observer_pending_setters(e.raw) == 0 &&
-			    time.tick_since(deadline) < time.Second {
+			    time.tick_since(deadline) < s.wait_budget {
 				time.sleep(time.Millisecond)
+			}
+			// On timeout, return from delivery before joining so a delayed worker calling
+			// audio_engine_set_config_change_callback cannot deadlock waiting for A to finish.
+			if audio_engine_config_observer_pending_setters(e.raw) == 0 {
+				s.pending_thread = t_reg
+				sync.atomic_store_explicit(&s.timed_out, true, .Release)
+				return
 			}
 			audio_engine_destroy(s.eng_b)
 			thread.join(t_reg)
@@ -8224,17 +8262,95 @@ test_audio_engine_cancelled_pending_registration_wakes_during_active_callback ::
 		AV.AudioEngineConfigurationChangeNotification,
 		eng_a.raw,
 	)
+	if delivery_exited != nil {
+		sync.atomic_store_explicit(delivery_exited, true, .Release)
+	}
 
-	testing.expect(t, sync.atomic_load_explicit(&st.worker_joined, .Acquire))
-	testing.expect(t, eng_b.raw == nil)
+	if st.pending_thread != nil {
+		thread.join(st.pending_thread)
+		thread.destroy(st.pending_thread)
+		audio_engine_destroy(&eng_b)
+	}
 
+	timed_out := sync.atomic_load_explicit(&st.timed_out, .Acquire)
+	if post_second_notification && !timed_out {
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			eng_a.raw,
+		)
+	}
+
+	return Pending_Reg_Cancel_Result {
+		ok_setup = true,
+		timed_out = timed_out,
+		worker_joined = sync.atomic_load_explicit(&st.worker_joined, .Acquire),
+		eng_b_cleared = eng_b.raw == nil,
+		a_calls = sync.atomic_load_explicit(&st.a_calls, .Acquire),
+		b_calls = sync.atomic_load_explicit(&st.b_calls, .Acquire),
+	}
+}
+
+@(test)
+test_audio_engine_cancelled_pending_registration_wakes_during_active_callback :: proc(
+	t: ^testing.T,
+) {
+	res := run_pending_registration_cancel_case(time.Second)
+	testing.expect(t, res.ok_setup)
+	testing.expect(t, !res.timed_out)
+	testing.expect(t, res.worker_joined)
+	testing.expect(t, res.eng_b_cleared)
 	// A's callback must still be active and B's cancelled registration must never fire.
-	NS.NotificationCenter.defaultCenter()->postNotificationName(
-		AV.AudioEngineConfigurationChangeNotification,
-		eng_a.raw,
-	)
-	testing.expect_value(t, sync.atomic_load_explicit(&st.a_calls, .Acquire), 2)
-	testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 0)
+	testing.expect_value(t, res.a_calls, 2)
+	testing.expect_value(t, res.b_calls, 0)
+}
+
+@(test)
+test_audio_engine_cancelled_pending_registration_timeout_does_not_deadlock :: proc(t: ^testing.T) {
+	Run_Ctx :: struct {
+		worker_gate:     sync.Sema,
+		abort_worker:    bool,
+		delivery_exited: bool,
+		res:             Pending_Reg_Cancel_Result,
+	}
+	ctx: Run_Ctx
+
+	t_run := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Run_Ctx) {
+		c.res = run_pending_registration_cancel_case(
+			10 * time.Millisecond,
+			&c.worker_gate,
+			&c.abort_worker,
+			&c.delivery_exited,
+			post_second_notification = false,
+		)
+	})
+	testing.expect(t, t_run != nil)
+	if t_run == nil {
+		return
+	}
+
+	// Keep the registration worker delayed past wait_budget. On timeout, A's callback must return
+	// from delivery before joining the worker; blocking on join inside delivery would deadlock
+	// once the delayed worker calls audio_engine_set_config_change_callback.
+	wait_start := time.tick_now()
+	for !sync.atomic_load_explicit(&ctx.delivery_exited, .Acquire) &&
+	    time.tick_since(wait_start) < 200 * time.Millisecond {
+		time.sleep(time.Millisecond)
+	}
+	exited_delivery := sync.atomic_load_explicit(&ctx.delivery_exited, .Acquire)
+	if !exited_delivery {
+		// Unblock the delayed worker cleanly on failure so the test runner does not hang.
+		sync.atomic_store_explicit(&ctx.abort_worker, true, .Release)
+	}
+	sync.sema_post(&ctx.worker_gate)
+	thread.join(t_run)
+	thread.destroy(t_run)
+
+	testing.expect(t, exited_delivery)
+	testing.expect(t, ctx.res.ok_setup)
+	testing.expect(t, ctx.res.timed_out)
+	testing.expect(t, !ctx.res.worker_joined)
+	testing.expect(t, ctx.res.eng_b_cleared)
+	testing.expect_value(t, ctx.res.a_calls, 1)
 }
 
 @(test)
