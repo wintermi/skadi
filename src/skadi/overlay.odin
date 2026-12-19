@@ -65,8 +65,8 @@ Overlay :: struct {
 	current_has_scissor: bool,
 	current_scissor:     Rect,
 	bounds:              Rect,
-	proj_row0:           [4]f32,
-	proj_row1:           [4]f32,
+	proj_row0:           [4]f64,
+	proj_row1:           [4]f64,
 	proj_valid:          bool,
 	allocator:           runtime.Allocator,
 }
@@ -333,7 +333,7 @@ overlay_acquire_slot :: proc(ov: ^Overlay) -> bool {
 }
 
 @(private = "file")
-overlay_proj_from_rect :: proc(bounds: Rect) -> (row0, row1: [4]f32, ok: bool) {
+overlay_proj_from_rect :: proc(bounds: Rect) -> (row0, row1: [4]f64, ok: bool) {
 	if !is_finite(bounds.x) ||
 	   !is_finite(bounds.y) ||
 	   !is_positive_finite(bounds.width) ||
@@ -342,8 +342,8 @@ overlay_proj_from_rect :: proc(bounds: Rect) -> (row0, row1: [4]f32, ok: bool) {
 	}
 	inv_w := 2.0 / bounds.width
 	inv_h := 2.0 / bounds.height
-	row0 = {f32(inv_w), 0, f32(-1.0 - bounds.x * inv_w), 0}
-	row1 = {0, f32(inv_h), f32(-1.0 - bounds.y * inv_h), 0}
+	row0 = {inv_w, 0, -1.0 - bounds.x * inv_w, 0}
+	row1 = {0, inv_h, -1.0 - bounds.y * inv_h, 0}
 	return row0, row1, true
 }
 
@@ -430,7 +430,7 @@ overlay_proj_from_camera :: proc(
 	scene: Scene,
 	viewport_size := Size{},
 ) -> (
-	row0, row1: [4]f32,
+	row0, row1: [4]f64,
 	bounds: Rect,
 	ok: bool,
 ) {
@@ -488,8 +488,8 @@ overlay_proj_from_camera :: proc(
 		width  = half_w * 2.0,
 		height = half_h * 2.0,
 	}
-	row0 = {f32(m00), f32(m01), f32(tx), 0}
-	row1 = {f32(m10), f32(m11), f32(ty), 0}
+	row0 = {m00, m01, tx, 0}
+	row1 = {m10, m11, ty, 0}
 	return row0, row1, bounds, true
 }
 
@@ -931,8 +931,18 @@ overlay_encode :: proc(
 	}
 
 	u := Overlay_Uniforms {
-		row0 = ov.proj_row0,
-		row1 = ov.proj_row1,
+		row0 = {
+			f32(ov.proj_row0[0]),
+			f32(ov.proj_row0[1]),
+			f32(ov.proj_row0[2]),
+			f32(ov.proj_row0[3]),
+		},
+		row1 = {
+			f32(ov.proj_row1[0]),
+			f32(ov.proj_row1[1]),
+			f32(ov.proj_row1[2]),
+			f32(ov.proj_row1[3]),
+		},
 	}
 	enc->setVertexBuffer(slot.buf, 0, 0)
 	enc->setVertexBytes(&u, size_of(u), 1)
@@ -993,8 +1003,8 @@ overlay_scissor_to_metal :: proc(
 	min_y := max(f64)
 	max_y := -max(f64)
 	for p in corners {
-		ndc_x := f64(ov.proj_row0[0]) * p.x + f64(ov.proj_row0[1]) * p.y + f64(ov.proj_row0[2])
-		ndc_y := f64(ov.proj_row1[0]) * p.x + f64(ov.proj_row1[1]) * p.y + f64(ov.proj_row1[2])
+		ndc_x := ov.proj_row0[0] * p.x + ov.proj_row0[1] * p.y + ov.proj_row0[2]
+		ndc_y := ov.proj_row1[0] * p.x + ov.proj_row1[1] * p.y + ov.proj_row1[2]
 		fb_x := (ndc_x * 0.5 + 0.5) * f64(tex_w)
 		fb_y := (0.5 - ndc_y * 0.5) * f64(tex_h)
 		min_x = min(min_x, fb_x)
@@ -1003,10 +1013,12 @@ overlay_scissor_to_metal :: proc(
 		max_y = max(max_y, fb_y)
 	}
 
-	x0 := clamp(int(math.floor(min_x)), 0, tex_w)
-	y0 := clamp(int(math.floor(min_y)), 0, tex_h)
-	x1 := clamp(int(math.ceil(max_x)), 0, tex_w)
-	y1 := clamp(int(math.ceil(max_y)), 0, tex_h)
+	// Snap tiny floating-point drift on pixel-aligned edges before rounding outward.
+	EPS :: 1e-6
+	x0 := clamp(int(math.floor(min_x + EPS)), 0, tex_w)
+	y0 := clamp(int(math.floor(min_y + EPS)), 0, tex_h)
+	x1 := clamp(int(math.ceil(max_x - EPS)), 0, tex_w)
+	y1 := clamp(int(math.ceil(max_y - EPS)), 0, tex_h)
 	if x1 <= x0 || y1 <= y0 {
 		return {}, false
 	}

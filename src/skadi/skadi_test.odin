@@ -5793,6 +5793,24 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
+	// Pixel-aligned scissor rects must not expand due to non-binary projection scale precision.
+	proj_ov: Overlay
+	overlay_set_bounds(&proj_ov, {0, 0, 100, 100})
+	sr100, vis100 := overlay_scissor_to_metal(&proj_ov, {10, 10, 20, 20}, 100, 100)
+	testing.expect(t, vis100)
+	testing.expect_value(t, sr100, MTL.ScissorRect{x = 10, y = 70, width = 20, height = 20})
+
+	overlay_set_bounds(&proj_ov, {0, 0, 300, 300})
+	sr300, vis300 := overlay_scissor_to_metal(&proj_ov, {100, 100, 100, 100}, 300, 300)
+	testing.expect(t, vis300)
+	testing.expect_value(t, sr300, MTL.ScissorRect{x = 100, y = 100, width = 100, height = 100})
+
+	// Genuine fractional coordinates still round outward conservatively.
+	overlay_set_bounds(&proj_ov, {0, 0, 100, 100})
+	sr_frac, vis_frac := overlay_scissor_to_metal(&proj_ov, {10.25, 10.25, 20.5, 20.5}, 100, 100)
+	testing.expect(t, vis_frac)
+	testing.expect_value(t, sr_frac, MTL.ScissorRect{x = 10, y = 69, width = 21, height = 21})
+
 	device, has_metal := test_metal_device(t)
 	if !has_metal {
 		return
