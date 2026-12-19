@@ -8268,7 +8268,7 @@ test_audio_engine_config_change_serializes_with_pause_and_stop :: proc(t: ^testi
 
 	Notify_Ctx :: struct {
 		raw:   ^AV.AudioEngine,
-		ready: sync.Barrier,
+		ready: Test_Rendezvous,
 	}
 
 	// Race recovery against explicit stop and pause across multiple iterations.
@@ -8280,18 +8280,26 @@ test_audio_engine_config_change_serializes_with_pause_and_stop :: proc(t: ^testi
 		ctx := Notify_Ctx {
 			raw = eng.raw,
 		}
-		sync.barrier_init(&ctx.ready, 2)
 		th := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Notify_Ctx) {
 			scoped_autoreleasepool()
-			sync.barrier_wait(&c.ready)
+			if !test_rendezvous_wait(&c.ready) {
+				return
+			}
 			NS.NotificationCenter.defaultCenter()->postNotificationName(
 				AV.AudioEngineConfigurationChangeNotification,
 				c.raw,
 			)
 		})
-		testing.expect(t, th != nil)
+		if !testing.expect(t, th != nil) {
+			return
+		}
 
-		sync.barrier_wait(&ctx.ready)
+		if !testing.expect(t, test_rendezvous_wait(&ctx.ready)) {
+			test_rendezvous_cancel(&ctx.ready)
+			thread.join(th)
+			thread.destroy(th)
+			return
+		}
 		if iter % 2 == 0 {
 			audio_engine_stop(eng)
 		} else {
@@ -8390,30 +8398,39 @@ test_audio_engine_concurrent_callbacks_clear_and_replace_no_deadlock :: proc(t: 
 
 	Post_Ctx :: struct {
 		raw:   ^AV.AudioEngine,
-		ready: sync.Barrier,
+		ready: Test_Rendezvous,
 	}
 
-	post_pair :: proc(t: ^testing.T, raw: ^AV.AudioEngine) {
+	post_pair :: proc(t: ^testing.T, raw: ^AV.AudioEngine) -> bool {
 		ctx := Post_Ctx {
 			raw = raw,
 		}
-		sync.barrier_init(&ctx.ready, 2)
 		th := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Post_Ctx) {
 			scoped_autoreleasepool()
-			sync.barrier_wait(&c.ready)
+			if !test_rendezvous_wait(&c.ready) {
+				return
+			}
 			NS.NotificationCenter.defaultCenter()->postNotificationName(
 				AV.AudioEngineConfigurationChangeNotification,
 				c.raw,
 			)
 		})
-		testing.expect(t, th != nil)
-		sync.barrier_wait(&ctx.ready)
+		if !testing.expect(t, th != nil) {
+			return false
+		}
+		if !testing.expect(t, test_rendezvous_wait(&ctx.ready)) {
+			test_rendezvous_cancel(&ctx.ready)
+			thread.join(th)
+			thread.destroy(th)
+			return false
+		}
 		NS.NotificationCenter.defaultCenter()->postNotificationName(
 			AV.AudioEngineConfigurationChangeNotification,
 			raw,
 		)
 		thread.join(th)
 		thread.destroy(th)
+		return true
 	}
 
 	// 1. Two concurrent notifications whose callback clears itself must serialize cleanly
@@ -8429,7 +8446,9 @@ test_audio_engine_concurrent_callbacks_clear_and_replace_no_deadlock :: proc(t: 
 		},
 		&clear_calls,
 	)
-	post_pair(t, eng.raw)
+	if !post_pair(t, eng.raw) {
+		return
+	}
 	testing.expect_value(t, sync.atomic_load_explicit(&clear_calls, .Acquire), 1)
 
 	// 2. Two concurrent notifications whose callback replaces itself must also complete
@@ -8459,7 +8478,9 @@ test_audio_engine_concurrent_callbacks_clear_and_replace_no_deadlock :: proc(t: 
 		},
 		&rep_state,
 	)
-	post_pair(t, eng.raw)
+	if !post_pair(t, eng.raw) {
+		return
+	}
 	testing.expect_value(t, sync.atomic_load_explicit(&rep_state.first_calls, .Acquire), 1)
 	testing.expect_value(t, sync.atomic_load_explicit(&rep_state.second_calls, .Acquire), 1)
 }
