@@ -5903,6 +5903,37 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	rr_corner := at_yup(px[:], 48, 4)
 	testing.expect(t, rr_center[0] > 200 && rr_center[2] > 200)
 	testing.expect(t, rr_corner[0] < 10 && rr_corner[2] < 10)
+
+	// 5. Rounded ribbon caps must emit outward semicircles without double-blending over the body.
+	cmd2 := queue->commandBuffer()
+	testing.expect(t, cmd2 != nil)
+	enc2 := cmd2->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	cap_pts := [2]Vec2{{16, 32}, {48, 32}}
+	half_white := color_rgba(1, 1, 1, 0.5)
+	overlay_ribbon_tapered(ov, cap_pts[:], 16, 16, half_white, half_white, round_caps = true)
+	testing.expect(t, overlay_encode(ov, cmd2, out_tex))
+	cmd2->commit()
+	cmd2->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	body_mid := at_yup(px[:], 32, 32)
+	near_start := at_yup(px[:], 18, 32)
+	near_end := at_yup(px[:], 46, 32)
+	cap_start := at_yup(px[:], 11, 32)
+	cap_end := at_yup(px[:], 53, 32)
+	outside_left := at_yup(px[:], 4, 32)
+	outside_right := at_yup(px[:], 60, 32)
+
+	testing.expect(t, body_mid[0] >= 122 && body_mid[0] <= 134)
+	testing.expect(t, near_start[0] >= 122 && near_start[0] <= 134)
+	testing.expect(t, near_end[0] >= 122 && near_end[0] <= 134)
+	testing.expect(t, cap_start[0] >= 122 && cap_start[0] <= 134)
+	testing.expect(t, cap_end[0] >= 122 && cap_end[0] <= 134)
+	testing.expect(t, outside_left[0] < 5 && outside_right[0] < 5)
 }
 
 @(test)

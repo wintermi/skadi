@@ -830,9 +830,38 @@ overlay_ribbon_tapered :: proc(
 		run.count += 3
 	}
 
+	emit_semicircle :: proc(
+		ov: ^Overlay,
+		center: Vec2,
+		radius: f64,
+		start_angle: f64,
+		p_start, p_end: Vec2,
+		col: Color,
+		segments := 6,
+	) {
+		if segments < 2 {
+			return
+		}
+		step := math.PI / f64(segments)
+		prev :=
+			center +
+			Vec2{math.cos(start_angle + step) * radius, math.sin(start_angle + step) * radius}
+		for k in 2 ..= segments {
+			cur := p_end
+			if k < segments {
+				ang := start_angle + f64(k) * step
+				cur = center + Vec2{math.cos(ang) * radius, math.sin(ang) * radius}
+			}
+			overlay_triangle(ov, p_start, prev, cur, col)
+			prev = cur
+		}
+	}
+
 	prev_l, prev_r: Vec2
 	prev_col: Color
 	first_pt, last_pt: Vec2
+	first_l, first_r, last_l, last_r: Vec2
+	first_dir, last_dir: Vec2
 	first_half, last_half: f64
 	first_col, last_col: Color
 	has_prev := false
@@ -854,11 +883,15 @@ overlay_ribbon_tapered :: proc(
 		t := f64(i) / denom
 		half := (start_width + (end_width - start_width) * t) * 0.5
 		col := lerp_color(start_color, end_color, t)
-		n := Vec2{-tangent.y / len_t * half, tangent.x / len_t * half}
+		dir := Vec2{tangent.x / len_t, tangent.y / len_t}
+		n := Vec2{-dir.y * half, dir.x * half}
 		cur_l := points[i] - n
 		cur_r := points[i] + n
 		if !has_prev {
 			first_pt = points[i]
+			first_l = cur_l
+			first_r = cur_r
+			first_dir = dir
 			first_half = half
 			first_col = col
 		} else {
@@ -868,6 +901,9 @@ overlay_ribbon_tapered :: proc(
 		prev_l, prev_r = cur_l, cur_r
 		prev_col = col
 		last_pt = points[i]
+		last_l = cur_l
+		last_r = cur_r
+		last_dir = dir
 		last_half = half
 		last_col = col
 		has_prev = true
@@ -875,10 +911,26 @@ overlay_ribbon_tapered :: proc(
 
 	if round_caps && has_prev {
 		if first_half > 0 {
-			overlay_circle(ov, first_pt, first_half, first_col, 12)
+			emit_semicircle(
+				ov,
+				first_pt,
+				first_half,
+				math.atan2(first_dir.y, first_dir.x) + math.PI * 0.5,
+				first_r,
+				first_l,
+				first_col,
+			)
 		}
 		if last_half > 0 {
-			overlay_circle(ov, last_pt, last_half, last_col, 12)
+			emit_semicircle(
+				ov,
+				last_pt,
+				last_half,
+				math.atan2(last_dir.y, last_dir.x) - math.PI * 0.5,
+				last_l,
+				last_r,
+				last_col,
+			)
 		}
 	}
 }
