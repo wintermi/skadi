@@ -860,9 +860,13 @@ overlay_ribbon_tapered_impl :: proc(
 	start_color, end_color: Color,
 	round_caps := false,
 	out_pair_checks: ^int = nil,
+	out_clip_visits: ^int = nil,
 ) {
 	if out_pair_checks != nil {
 		out_pair_checks^ = 0
+	}
+	if out_clip_visits != nil {
+		out_clip_visits^ = 0
 	}
 	if ov == nil ||
 	   ov.vertex_count + 3 > len(ov.vertices) ||
@@ -1014,9 +1018,10 @@ overlay_ribbon_tapered_impl :: proc(
 		root_n: int,
 	}
 	Convex_Sub :: struct {
-		poly: []Vec2,
-		aabb: AABB,
-		cw:   bool,
+		poly:        []Vec2,
+		aabb:        AABB,
+		suffix_aabb: AABB,
+		cw:          bool,
 	}
 	obb_from_pts :: proc(pts: []Vec2, dir: Vec2) -> OBB {
 		dlen := math.sqrt(dir.x * dir.x + dir.y * dir.y)
@@ -1143,6 +1148,10 @@ overlay_ribbon_tapered_impl :: proc(
 		n:    int,
 		aabb: AABB,
 	}
+	Clip_Work :: struct {
+		poly:    Clip_Poly,
+		sub_idx: int,
+	}
 	separated_by_edges :: proc(a: []Vec2, a_cw: bool, b: []Vec2, eps: Ribbon_Eps) -> bool {
 		an := len(a)
 		for i in 0 ..< an {
@@ -1210,22 +1219,56 @@ overlay_ribbon_tapered_impl :: proc(
 		}
 		return non_degen >= 3 && signed2 < -1e-9 * max_scale * max_scale
 	}
-	// Iteratively subtracts each convex polygon in `subs` from a convex polygon edge-by-edge using
-	// ping-pong worklists (O(1) stack depth regardless of sample count).
+	// Iteratively subtracts each convex polygon in `subs` from a convex polygon using a
+	// depth-first worklist with suffix-AABB pruning (O(1) stack depth and avoids quadratic
+	// copying of finished pieces across remaining subtractors).
 	emit_poly_subtract_list :: proc(
 		ov: ^Overlay,
 		init_p: []Vec2,
 		init_c: []Color,
 		init_cw: bool,
 		subs: []Convex_Sub,
-		cur_polys: ^[dynamic]Clip_Poly,
-		next_polys: ^[dynamic]Clip_Poly,
+		work: ^[dynamic]Clip_Work,
 		eps: Ribbon_Eps,
+		clip_visits: ^int,
 	) {
 		if len(init_p) < 3 {
 			return
 		}
-		clear(cur_polys)
+		if len(subs) == 0 {
+			for i in 1 ..< len(init_p) - 1 {
+				emit_tri_colored(
+					ov,
+					init_p[0],
+					init_p[i],
+					init_p[i + 1],
+					init_c[0],
+					init_c[i],
+					init_c[i + 1],
+				)
+			}
+			return
+		}
+		subs[len(subs) - 1].suffix_aabb = subs[len(subs) - 1].aabb
+		for i := len(subs) - 2; i >= 0; i -= 1 {
+			subs[i].suffix_aabb = aabb_union(subs[i].aabb, subs[i + 1].suffix_aabb)
+		}
+
+		emit_clip_poly :: proc(ov: ^Overlay, poly: ^Clip_Poly) {
+			for i in 1 ..< poly.n - 1 {
+				emit_tri_colored(
+					ov,
+					poly.p[0],
+					poly.p[i],
+					poly.p[i + 1],
+					poly.c[0],
+					poly.c[i],
+					poly.c[i + 1],
+				)
+			}
+		}
+
+		clear(work)
 		init_poly: Clip_Poly
 		init_poly.n = min(len(init_p), len(init_poly.p))
 		for i in 0 ..< init_poly.n {
@@ -1233,18 +1276,8 @@ overlay_ribbon_tapered_impl :: proc(
 			init_poly.c[i] = init_c[i]
 		}
 		init_poly.aabb = poly_aabb(init_poly.p[:init_poly.n])
-		if _, init_err := append(cur_polys, init_poly); init_err != nil {
-			for i in 1 ..< init_poly.n - 1 {
-				emit_tri_colored(
-					ov,
-					init_poly.p[0],
-					init_poly.p[i],
-					init_poly.p[i + 1],
-					init_poly.c[0],
-					init_poly.c[i],
-					init_poly.c[i + 1],
-				)
-			}
+		if _, init_err := append(work, Clip_Work{poly = init_poly, sub_idx = 0}); init_err != nil {
+			emit_clip_poly(ov, &init_poly)
 			return
 		}
 
@@ -1252,27 +1285,27 @@ overlay_ribbon_tapered_impl :: proc(
 		ext: Clip_Poly
 		nxt: Clip_Poly
 
-		for sub in subs {
-			if len(cur_polys^) == 0 {
+		for len(work^) > 0 {
+			if ov.vertex_count + 3 > len(ov.vertices) {
 				break
 			}
-			if len(sub.poly) < 3 {
-				continue
-			}
-			clear(next_polys)
-			sub_n := len(sub.poly)
-			alloc_failed := false
-			for pi in 0 ..< len(cur_polys^) {
-				poly := &cur_polys^[pi]
-				if !aabb_overlaps(poly.aabb, sub.aabb, eps) ||
-				   convex_disjoint(poly.p[:poly.n], init_cw, sub.poly, sub.cw, eps) {
-					if _, err := append(next_polys, poly^); err != nil {
-						alloc_failed = true
-						break
-					}
+			item := pop(work)
+			split := false
+			for si := item.sub_idx; si < len(subs); si += 1 {
+				sub := &subs[si]
+				if clip_visits != nil {
+					clip_visits^ += 1
+				}
+				if !aabb_overlaps(item.poly.aabb, sub.suffix_aabb, eps) {
+					break
+				}
+				if len(sub.poly) < 3 ||
+				   !aabb_overlaps(item.poly.aabb, sub.aabb, eps) ||
+				   convex_disjoint(item.poly.p[:item.poly.n], init_cw, sub.poly, sub.cw, eps) {
 					continue
 				}
-				rem = poly^
+				rem = item.poly
+				sub_n := len(sub.poly)
 				for e in 0 ..< sub_n {
 					if rem.n < 3 {
 						break
@@ -1297,9 +1330,12 @@ overlay_ribbon_tapered_impl :: proc(
 					)
 					if ext.n >= 3 {
 						ext.aabb = poly_aabb(ext.p[:ext.n])
-						if _, err := append(next_polys, ext); err != nil {
-							alloc_failed = true
-							break
+						if si + 1 >= len(subs) ||
+						   !aabb_overlaps(ext.aabb, subs[si + 1].suffix_aabb, eps) {
+							emit_clip_poly(ov, &ext)
+						} else if _, err := append(work, Clip_Work{poly = ext, sub_idx = si + 1});
+						   err != nil {
+							emit_clip_poly(ov, &ext)
 						}
 					}
 					nxt.n = clip_poly_halfplane(
@@ -1317,29 +1353,11 @@ overlay_ribbon_tapered_impl :: proc(
 						rem.c[i] = nxt.c[i]
 					}
 				}
-				if alloc_failed {
-					break
-				}
-			}
-			// Preserve the last complete valid partition in `cur_polys` if growth fails.
-			if alloc_failed {
+				split = true
 				break
 			}
-			cur_polys^, next_polys^ = next_polys^, cur_polys^
-		}
-
-		for pi in 0 ..< len(cur_polys^) {
-			poly := &cur_polys^[pi]
-			for i in 1 ..< poly.n - 1 {
-				emit_tri_colored(
-					ov,
-					poly.p[0],
-					poly.p[i],
-					poly.p[i + 1],
-					poly.c[0],
-					poly.c[i],
-					poly.c[i + 1],
-				)
+			if !split {
+				emit_clip_poly(ov, &item.poly)
 			}
 		}
 	}
@@ -1358,9 +1376,9 @@ overlay_ribbon_tapered_impl :: proc(
 		forest: ^OBB_Forest,
 		subs_buf: []Convex_Sub,
 		sub_leaf_ids: []int,
-		cur_polys: ^[dynamic]Clip_Poly,
-		next_polys: ^[dynamic]Clip_Poly,
+		clip_work: ^[dynamic]Clip_Work,
 		pair_checks: ^int,
+		clip_visits: ^int,
 		eps: Ribbon_Eps,
 	) -> bool {
 		pb := poly_aabb(pts)
@@ -1425,9 +1443,9 @@ overlay_ribbon_tapered_impl :: proc(
 				cols,
 				true,
 				subs_buf[:sub_n],
-				cur_polys,
-				next_polys,
+				clip_work,
 				eps,
+				clip_visits,
 			)
 		}
 		// Skip indexing polygons that emitted no visible triangles (fully covered or degenerate)
@@ -1532,9 +1550,9 @@ overlay_ribbon_tapered_impl :: proc(
 		start_angle: f64,
 		p_start, p_end: Vec2,
 		col: Color,
-		cur_polys: ^[dynamic]Clip_Poly,
-		next_polys: ^[dynamic]Clip_Poly,
+		clip_work: ^[dynamic]Clip_Work,
 		eps: Ribbon_Eps,
+		clip_visits: ^int,
 		subs: []Convex_Sub = nil,
 		out_poly: []Vec2 = nil,
 		segments := 6,
@@ -1565,7 +1583,7 @@ overlay_ribbon_tapered_impl :: proc(
 			if len(subs) > 0 {
 				tp := [3]Vec2{p_start, prev, cur}
 				tc := [3]Color{col, col, col}
-				emit_poly_subtract_list(ov, tp[:], tc[:], false, subs, cur_polys, next_polys, eps)
+				emit_poly_subtract_list(ov, tp[:], tc[:], false, subs, clip_work, eps, clip_visits)
 			} else {
 				overlay_triangle(ov, p_start, prev, cur, col)
 			}
@@ -1713,10 +1731,8 @@ overlay_ribbon_tapered_impl :: proc(
 		delete(heap_nodes)
 	}
 
-	cur_polys: [dynamic]Clip_Poly
-	next_polys: [dynamic]Clip_Poly
-	defer delete(cur_polys)
-	defer delete(next_polys)
+	clip_work: [dynamic]Clip_Work
+	defer delete(clip_work)
 
 	just_split := false
 	prev_indexed := false
@@ -1842,9 +1858,9 @@ overlay_ribbon_tapered_impl :: proc(
 								&forest,
 								subs_buf,
 								sub_leaf_ids,
-								&cur_polys,
-								&next_polys,
+								&clip_work,
 								out_pair_checks,
+								out_clip_visits,
 								eps,
 							)
 						}
@@ -1877,9 +1893,9 @@ overlay_ribbon_tapered_impl :: proc(
 									&forest,
 									subs_buf,
 									sub_leaf_ids,
-									&cur_polys,
-									&next_polys,
+									&clip_work,
 									out_pair_checks,
+									out_clip_visits,
 									eps,
 								)
 							}
@@ -1958,9 +1974,9 @@ overlay_ribbon_tapered_impl :: proc(
 						&forest,
 						subs_buf,
 						sub_leaf_ids,
-						&cur_polys,
-						&next_polys,
+						&clip_work,
 						out_pair_checks,
+						out_clip_visits,
 						eps,
 					)
 				}
@@ -2016,9 +2032,9 @@ overlay_ribbon_tapered_impl :: proc(
 				first_r,
 				first_l,
 				first_col,
-				&cur_polys,
-				&next_polys,
+				&clip_work,
 				eps,
+				out_clip_visits,
 				subs = subs_buf[:sub_n],
 				out_poly = start_cap_poly[:],
 			)
@@ -2063,9 +2079,9 @@ overlay_ribbon_tapered_impl :: proc(
 				last_l,
 				last_r,
 				last_col,
-				&cur_polys,
-				&next_polys,
+				&clip_work,
 				eps,
+				out_clip_visits,
 				subs = subs_buf[:sub_n],
 			)
 		}

@@ -7858,12 +7858,13 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	// Run on a worker thread (512 KB stack on macOS) so unbounded per-sample recursion in
 	// ribbon clipping would immediately overflow the stack.
 	Work :: struct {
-		pts:        []Vec2,
-		verts:      []Overlay_Vertex,
-		width:      f64,
-		end_width:  f64,
-		out_vtxs:   int,
-		out_checks: int,
+		pts:             []Vec2,
+		verts:           []Overlay_Vertex,
+		width:           f64,
+		end_width:       f64,
+		out_vtxs:        int,
+		out_checks:      int,
+		out_clip_visits: int,
 	}
 	run_ribbon :: proc(w: ^Work) {
 		ov: Overlay
@@ -7878,6 +7879,7 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 			COLOR_BLUE,
 			round_caps = false,
 			out_pair_checks = &w.out_checks,
+			out_clip_visits = &w.out_clip_visits,
 		)
 		w.out_vtxs = ov.vertex_count
 	}
@@ -8191,6 +8193,12 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		thread.destroy(t2)
 	}
 	testing.expect(t, w2.out_vtxs > 500 * 6 && w2.out_vtxs % 3 == 0)
+	testing.expectf(
+		t,
+		w2.out_clip_visits <= 5000,
+		"500-segment dense 90-deg turn performed quadratic clip worklist visits: %d",
+		w2.out_clip_visits,
+	)
 }
 
 @(test)
