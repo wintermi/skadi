@@ -1476,7 +1476,10 @@ overlay_ribbon_tapered_impl :: proc(
 	denom := f64(distinct_count - 1)
 
 	can_clip := true
-	max_polys := max(1, 2 * distinct_count)
+	// Each indexed polygon emits at least one 3-vertex triangle, so remaining vertex capacity
+	// strictly bounds the number of indexed polygons regardless of input point count.
+	remaining_tris := (len(ov.vertices) - ov.vertex_count) / 3
+	max_polys := max(1, min(2 * distinct_count, remaining_tris))
 	stack_polys: [128]Emitted_Poly
 	heap_polys: []Emitted_Poly
 	emitted_polys := stack_polys[:]

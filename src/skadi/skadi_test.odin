@@ -7273,15 +7273,61 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		w1.out_checks,
 	)
 
-	// 1b. Early-stop once the vertex buffer is full instead of continuing clipping work.
+	// 1b. Early-stop once the vertex buffer is full AND bound scratch capacity by remaining
+	// vertices so a 2,500-point trail into a 12-vertex buffer does zero heap allocations.
+	Alloc_Counter :: struct {
+		backing: runtime.Allocator,
+		calls:   int,
+	}
+	counter := Alloc_Counter {
+		backing = context.allocator,
+	}
+	counting_alloc := runtime.Allocator {
+		procedure = proc(
+			allocator_data: rawptr,
+			mode: runtime.Allocator_Mode,
+			size, alignment: int,
+			old_memory: rawptr,
+			old_size: int,
+			loc := #caller_location,
+		) -> (
+			[]byte,
+			runtime.Allocator_Error,
+		) {
+			c := (^Alloc_Counter)(allocator_data)
+			#partial switch mode {
+			case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+				c.calls += 1
+			}
+			return c.backing.procedure(
+				c.backing.data,
+				mode,
+				size,
+				alignment,
+				old_memory,
+				old_size,
+				loc,
+			)
+		},
+		data = &counter,
+	}
 	tiny_verts: [12]Overlay_Vertex
 	w_full := Work {
 		pts   = diag_pts,
 		verts = tiny_verts[:],
 		width = 40.0,
 	}
+	prev_alloc := context.allocator
+	context.allocator = counting_alloc
 	run_ribbon(&w_full)
+	context.allocator = prev_alloc
 	testing.expect_value(t, w_full.out_vtxs, 12)
+	testing.expectf(
+		t,
+		counter.calls == 0,
+		"12-vertex ribbon unexpectedly made %d heap allocations",
+		counter.calls,
+	)
 	testing.expectf(
 		t,
 		w_full.out_checks <= 8,
