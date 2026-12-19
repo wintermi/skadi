@@ -6353,6 +6353,17 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect(t, rib_start[2] > 180 && rib_start[0] < 80)
 	testing.expect(t, rib_end[0] > 180 && rib_end[1] > 180 && rib_end[2] < 80)
 
+	// Ellipse centered at (10, 10) with rx=5, ry=3 is cyan inside its horizontal span and
+	// black outside its curved boundary (including inside its bounding-box corner at (14, 12)).
+	ell_center := at_yup(px[:], 10, 10)
+	ell_horiz := at_yup(px[:], 13, 10)
+	ell_above := at_yup(px[:], 10, 14)
+	ell_corner := at_yup(px[:], 14, 12)
+	testing.expect(t, ell_center[0] < 15 && ell_center[1] > 200 && ell_center[2] > 200)
+	testing.expect(t, ell_horiz[0] < 15 && ell_horiz[1] > 200 && ell_horiz[2] > 200)
+	testing.expect(t, ell_above[0] < 10 && ell_above[1] < 10 && ell_above[2] < 10)
+	testing.expect(t, ell_corner[0] < 10 && ell_corner[1] < 10 && ell_corner[2] < 10)
+
 	// Rounded rect center (54, 10) is magenta, while clipped corner (48, 4) remains black.
 	rr_center := at_yup(px[:], 54, 10)
 	rr_corner := at_yup(px[:], 48, 4)
