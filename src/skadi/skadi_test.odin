@@ -5935,6 +5935,37 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		)
 	}
 
+	// Direct sprite_set_color / sprite_set_color_blend_factor overrides on a pooled lit sprite
+	// must also be reconciled on reuse so leftover sprite alpha does not leak into v_color_mix.a.
+	sprite_set_color(sp8, color_rgba(1, 0, 0, 0.2))
+	sprite_set_color_blend_factor(sp8, 1.0)
+
+	sprite_pool_begin_frame(pool)
+	sp9, ok9 := sprite_pool_emit(pool, p7)
+	testing.expect(t, ok9)
+	sprite_pool_end_frame(pool)
+
+	restored_opaque_px := render_center(ren, queue, out_tex, 0.052, blue_bg)
+	testing.expectf(
+		t,
+		restored_opaque_px[0] > 240 && restored_opaque_px[1] > 240 && restored_opaque_px[2] > 240,
+		"direct sprite color/blend override leaked into reused lit pool slot: got %v",
+		restored_opaque_px,
+	)
+	testing.expectf(
+		t,
+		math.abs(sprite_color_blend_factor(sp9)) < 1e-5,
+		"reused lit pool slot kept stale color_blend_factor: got %f",
+		sprite_color_blend_factor(sp9),
+	)
+	live_c := sprite_color(sp9)
+	testing.expectf(
+		t,
+		live_c.r > 0.99 && live_c.g > 0.99 && live_c.b > 0.99 && live_c.a > 0.99,
+		"reused lit pool slot kept stale sprite color: got %v",
+		live_c,
+	)
+
 	// Unlit pool slots that never used Lighting_2D must preserve custom shader attributes
 	// (such as a custom shader using `a_tint` directly as an RGBA multiplier).
 	unlit_pool, unlit_pool_ok := sprite_pool_create(1)

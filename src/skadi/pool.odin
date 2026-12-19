@@ -7,6 +7,7 @@
 package skadi
 
 import "base:runtime"
+import "core:math"
 import NS "vendor:darwin/AppKit"
 
 import SK "../spritekit"
@@ -207,14 +208,21 @@ sprite_pool_emit :: proc(
 	// Lighting_2D applies tint RGB and alpha via `a_tint` while SpriteKit folds `color.a`
 	// (weighted by `color_blend`) into `v_color_mix.a`; keep the sprite color opaque so tint
 	// alpha is not applied twice, while `node_set_alpha` still flows through `v_color_mix.a`.
-	sprite_color := COLOR_WHITE if params.lighting_2d else params.color
+	sprite_color_target := COLOR_WHITE if params.lighting_2d else params.color
 	sprite_color_blend := 0.0 if params.lighting_2d else params.color_blend
-	if !slot.color_valid || sprite_color != slot.color {
-		sprite_set_color(sp, sprite_color)
-		slot.color = sprite_color
+	live_color := sprite_color(sp)
+	color_mismatch :=
+		math.abs(live_color.r - sprite_color_target.r) > 1e-5 ||
+		math.abs(live_color.g - sprite_color_target.g) > 1e-5 ||
+		math.abs(live_color.b - sprite_color_target.b) > 1e-5 ||
+		math.abs(live_color.a - sprite_color_target.a) > 1e-5
+	if !slot.color_valid || sprite_color_target != slot.color || color_mismatch {
+		sprite_set_color(sp, sprite_color_target)
+		slot.color = sprite_color_target
 		slot.color_valid = true
 	}
-	if sprite_color_blend != slot.color_blend {
+	live_blend := sprite_color_blend_factor(sp)
+	if sprite_color_blend != slot.color_blend || math.abs(live_blend - sprite_color_blend) > 1e-5 {
 		sprite_set_color_blend_factor(sp, sprite_color_blend)
 		slot.color_blend = sprite_color_blend
 	}
