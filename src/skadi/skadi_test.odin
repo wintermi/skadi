@@ -7490,6 +7490,28 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	overlay_arc(&filled_ov24, {0, 0}, 0, 10, 0, math.PI, COLOR_WHITE, segments = 8)
 	testing.expect_value(t, filled_ov24.vertex_count, 12)
 
+	// Full-turn overlay_arc with segments=13 must emit exactly 13 quads (78 vertices) and close
+	// back to start_angle within a 78-vertex budget, without f64 ceil rounding 13*TAU/TAU up to 14.
+	full_v96: [96]Overlay_Vertex
+	full_ov96: Overlay
+	full_ov96.vertices = full_v96[:]
+	overlay_arc(&full_ov96, {0, 0}, 5, 10, 0, math.TAU, COLOR_WHITE, segments = 13)
+	testing.expect_value(t, full_ov96.vertex_count, 78)
+
+	full_v78: [78]Overlay_Vertex
+	full_ov78: Overlay
+	full_ov78.vertices = full_v78[:]
+	overlay_arc(&full_ov78, {0, 0}, 5, 10, 0, math.TAU, COLOR_WHITE, segments = 13)
+	testing.expect_value(t, full_ov78.vertex_count, 78)
+	closed_outer := false
+	for i in 72 ..< 78 {
+		p := full_v78[i].pos
+		if math.abs(f64(p.x) - 10.0) < 1e-4 && math.abs(f64(p.y)) < 1e-4 {
+			closed_outer = true
+		}
+	}
+	testing.expect(t, closed_outer, "full-turn segments=13 arc failed to close in 78 vertices")
+
 	// Fully rounded rectangle (10x10, radius 5, 1 segment/corner) has 4 distinct corners
 	// (4 triangles = 12 verts) and must skip coincident corner/closing edges.
 	rr_v12: [12]Overlay_Vertex
