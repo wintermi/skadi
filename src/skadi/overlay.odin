@@ -913,36 +913,61 @@ overlay_ribbon_tapered :: proc(
 		}
 		return out_n
 	}
-	// Subtracts the convex CW quad `sub_quad` from a 3- or 4-vertex convex polygon edge-by-edge,
-	// emitting only the non-overlapping exterior pieces.
-	emit_poly_subtract_quad :: proc(
+	// Subtracts up to two convex polygons (`sub_poly`, optional `sub2_poly`) from a convex polygon
+	// edge-by-edge, emitting only the non-overlapping exterior pieces.
+	emit_poly_subtract_convex :: proc(
 		ov: ^Overlay,
 		init_p: []Vec2,
 		init_c: []Color,
-		sub_quad: [4]Vec2,
+		sub_poly: []Vec2,
+		sub_cw: bool,
+		sub2_poly: []Vec2 = nil,
+		sub2_cw := false,
 	) {
-		rem_p: [8]Vec2
-		rem_c: [8]Color
-		rem_n := min(len(init_p), 8)
+		if len(sub_poly) < 3 {
+			if len(sub2_poly) >= 3 {
+				emit_poly_subtract_convex(ov, init_p, init_c, sub2_poly, sub2_cw)
+				return
+			}
+			for i in 1 ..< len(init_p) - 1 {
+				if math.abs(tri_cross(init_p[0], init_p[i], init_p[i + 1])) > 1e-9 {
+					emit_tri_colored(
+						ov,
+						init_p[0],
+						init_p[i],
+						init_p[i + 1],
+						init_c[0],
+						init_c[i],
+						init_c[i + 1],
+					)
+				}
+			}
+			return
+		}
+		rem_p: [24]Vec2
+		rem_c: [24]Color
+		rem_n := min(len(init_p), len(rem_p))
 		for i in 0 ..< rem_n {
 			rem_p[i] = init_p[i]
 			rem_c[i] = init_c[i]
 		}
 
-		for e in 0 ..< 4 {
+		sub_n := len(sub_poly)
+		for e in 0 ..< sub_n {
 			if rem_n < 3 {
 				break
 			}
-			ea := sub_quad[e]
-			eb := sub_quad[(e + 1) % 4]
+			ea := sub_poly[e]
+			eb := sub_poly[(e + 1) % sub_n]
 			edge := eb - ea
 			elen := math.sqrt(edge.x * edge.x + edge.y * edge.y)
 			if elen <= 1e-6 {
 				continue
 			}
-			out_n := Vec2{-edge.y / elen, edge.x / elen}
-			ext_p: [8]Vec2
-			ext_c: [8]Color
+			out_n :=
+				Vec2{-edge.y / elen, edge.x / elen} if sub_cw else Vec2{edge.y / elen, -edge.x / elen}
+			ext_p: [24]Vec2
+			ext_c: [24]Color
 			ext_n := clip_poly_halfplane(
 				rem_p[:rem_n],
 				rem_c[:rem_n],
@@ -951,21 +976,27 @@ overlay_ribbon_tapered :: proc(
 				ext_p[:],
 				ext_c[:],
 			)
-			for i in 1 ..< ext_n - 1 {
-				if math.abs(tri_cross(ext_p[0], ext_p[i], ext_p[i + 1])) > 1e-9 {
-					emit_tri_colored(
-						ov,
-						ext_p[0],
-						ext_p[i],
-						ext_p[i + 1],
-						ext_c[0],
-						ext_c[i],
-						ext_c[i + 1],
-					)
+			if ext_n >= 3 {
+				if len(sub2_poly) >= 3 {
+					emit_poly_subtract_convex(ov, ext_p[:ext_n], ext_c[:ext_n], sub2_poly, sub2_cw)
+				} else {
+					for i in 1 ..< ext_n - 1 {
+						if math.abs(tri_cross(ext_p[0], ext_p[i], ext_p[i + 1])) > 1e-9 {
+							emit_tri_colored(
+								ov,
+								ext_p[0],
+								ext_p[i],
+								ext_p[i + 1],
+								ext_c[0],
+								ext_c[i],
+								ext_c[i + 1],
+							)
+						}
+					}
 				}
 			}
-			next_p: [8]Vec2
-			next_c: [8]Color
+			next_p: [24]Vec2
+			next_c: [24]Color
 			rem_n = clip_poly_halfplane(
 				rem_p[:rem_n],
 				rem_c[:rem_n],
@@ -994,7 +1025,8 @@ overlay_ribbon_tapered :: proc(
 		}
 		qp := [4]Vec2{p0, p1, p2, p3}
 		qc := [4]Color{c0, c1, c2, c3}
-		emit_poly_subtract_quad(ov, qp[:], qc[:], sub_quad)
+		sq := sub_quad
+		emit_poly_subtract_convex(ov, qp[:], qc[:], sq[:], true)
 	}
 
 	emit_semicircle :: proc(
@@ -1004,32 +1036,47 @@ overlay_ribbon_tapered :: proc(
 		start_angle: f64,
 		p_start, p_end: Vec2,
 		col: Color,
-		has_sub := false,
-		sub_quad := [4]Vec2{},
+		sub_poly: []Vec2 = nil,
+		sub_cw := true,
+		sub2_poly: []Vec2 = nil,
+		sub2_cw := false,
+		out_poly: []Vec2 = nil,
 		segments := 6,
-	) {
+	) -> int {
 		if segments < 2 {
-			return
+			return 0
 		}
 		step := math.PI / f64(segments)
 		prev :=
 			center +
 			Vec2{math.cos(start_angle + step) * radius, math.sin(start_angle + step) * radius}
+		out_n := 0
+		if len(out_poly) >= segments + 1 {
+			out_poly[0] = p_start
+			out_poly[1] = prev
+			out_n = 2
+		}
+		has_sub := len(sub_poly) >= 3 || len(sub2_poly) >= 3
 		for k in 2 ..= segments {
 			cur := p_end
 			if k < segments {
 				ang := start_angle + f64(k) * step
 				cur = center + Vec2{math.cos(ang) * radius, math.sin(ang) * radius}
 			}
+			if out_n > 0 {
+				out_poly[out_n] = cur
+				out_n += 1
+			}
 			if has_sub {
 				tp := [3]Vec2{p_start, prev, cur}
 				tc := [3]Color{col, col, col}
-				emit_poly_subtract_quad(ov, tp[:], tc[:], sub_quad)
+				emit_poly_subtract_convex(ov, tp[:], tc[:], sub_poly, sub_cw, sub2_poly, sub2_cw)
 			} else {
 				overlay_triangle(ov, p_start, prev, cur, col)
 			}
 			prev = cur
 		}
+		return out_n
 	}
 
 	next_distinct :: proc(
@@ -1268,8 +1315,11 @@ overlay_ribbon_tapered :: proc(
 	}
 
 	if round_caps && has_prev {
+		start_cap_poly: [8]Vec2
+		start_cap_n := 0
 		if first_half > 0 {
-			emit_semicircle(
+			first_sub: []Vec2 = first_adj_quad[:] if has_first_adj else nil
+			start_cap_n = emit_semicircle(
 				ov,
 				first_pt,
 				first_half,
@@ -1277,11 +1327,20 @@ overlay_ribbon_tapered :: proc(
 				first_r,
 				first_l,
 				first_col,
-				has_first_adj,
-				first_adj_quad,
+				sub_poly = first_sub,
+				sub_cw = true,
+				out_poly = start_cap_poly[:],
 			)
 		}
 		if last_half > 0 {
+			last_sub: []Vec2 = last_adj_quad[:] if has_last_adj else nil
+			cap_d := last_pt - first_pt
+			cap_r := first_half + last_half
+			cap_overlap :=
+				seg_count >= 2 &&
+				start_cap_n >= 3 &&
+				cap_d.x * cap_d.x + cap_d.y * cap_d.y < cap_r * cap_r
+			cap_sub: []Vec2 = start_cap_poly[:start_cap_n] if cap_overlap else nil
 			emit_semicircle(
 				ov,
 				last_pt,
@@ -1290,8 +1349,10 @@ overlay_ribbon_tapered :: proc(
 				last_l,
 				last_r,
 				last_col,
-				has_last_adj,
-				last_adj_quad,
+				sub_poly = last_sub,
+				sub_cw = true,
+				sub2_poly = cap_sub,
+				sub2_cw = false,
 			)
 		}
 	}

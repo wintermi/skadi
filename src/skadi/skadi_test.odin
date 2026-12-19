@@ -6140,6 +6140,93 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect(t, start_cap_overlap[0] >= 122 && start_cap_overlap[0] <= 134)
 	testing.expect(t, start_cap_outer[0] >= 122 && start_cap_outer[0] <= 134)
 
+	// 5e. When both legs are short, the start and end round caps overlap outside both segment
+	// quads (e.g. at pixel (29,35)) and must not double-blend in either traversal order.
+	both_short_pts := [3]Vec2{{30, 32}, {32, 32}, {32, 34}}
+	cmd2f := queue->commandBuffer()
+	testing.expect(t, cmd2f != nil)
+	enc2f := cmd2f->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2f->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, both_short_pts[:], 8, 8, half_white, half_white, round_caps = true)
+	testing.expect(t, overlay_encode(ov, cmd2f, out_tex))
+	cmd2f->commit()
+	cmd2f->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	caps_overlap := at_yup(px[:], 29, 35)
+	caps_start_outer := at_yup(px[:], 27, 32)
+	caps_end_outer := at_yup(px[:], 32, 36)
+	caps_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > caps_max {
+				caps_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		caps_overlap[0] >= 122 && caps_overlap[0] <= 134,
+		"overlapping caps double-blended at (29,35): got %d",
+		caps_overlap[0],
+	)
+	testing.expectf(t, caps_max <= 134, "short-legs ribbon double-blended: max=%d", caps_max)
+	testing.expect(t, caps_start_outer[0] >= 122 && caps_start_outer[0] <= 134)
+	testing.expect(t, caps_end_outer[0] >= 122 && caps_end_outer[0] <= 134)
+
+	rev_both_short_pts := [3]Vec2{{32, 34}, {32, 32}, {30, 32}}
+	cmd2g := queue->commandBuffer()
+	testing.expect(t, cmd2g != nil)
+	enc2g := cmd2g->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2g->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(
+		ov,
+		rev_both_short_pts[:],
+		8,
+		8,
+		half_white,
+		half_white,
+		round_caps = true,
+	)
+	testing.expect(t, overlay_encode(ov, cmd2g, out_tex))
+	cmd2g->commit()
+	cmd2g->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	rev_caps_overlap := at_yup(px[:], 29, 35)
+	rev_caps_start_outer := at_yup(px[:], 32, 36)
+	rev_caps_end_outer := at_yup(px[:], 27, 32)
+	rev_caps_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > rev_caps_max {
+				rev_caps_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		rev_caps_overlap[0] >= 122 && rev_caps_overlap[0] <= 134,
+		"reversed overlapping caps double-blended at (29,35): got %d",
+		rev_caps_overlap[0],
+	)
+	testing.expectf(
+		t,
+		rev_caps_max <= 134,
+		"reversed short-legs ribbon double-blended: max=%d",
+		rev_caps_max,
+	)
+	testing.expect(t, rev_caps_start_outer[0] >= 122 && rev_caps_start_outer[0] <= 134)
+	testing.expect(t, rev_caps_end_outer[0] >= 122 && rev_caps_end_outer[0] <= 134)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
