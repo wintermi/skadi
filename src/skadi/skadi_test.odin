@@ -7042,6 +7042,30 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		overlay_ribbon_pair_checks_last,
 	)
 
+	// 1d. Bent trail changing from +X to a dense 2,500-sample diagonal must re-align monotone
+	// pruning to the new travel direction and avoid quadratic pair checks.
+	bent_pts := make([]Vec2, 2503)
+	defer delete(bent_pts)
+	bent_pts[0] = {-100.0, 0.0}
+	bent_pts[1] = {0.0, 0.0}
+	bent_pts[2] = {100.0, 100.0}
+	for i in 1 ..= 2500 {
+		bent_pts[2 + i] = {100.0 + f64(i) * 0.005, 100.0 + f64(i) * 0.005}
+	}
+	w_bent := Work {
+		pts   = bent_pts,
+		verts = diag_verts,
+		width = 40.0,
+	}
+	run_ribbon(&w_bent)
+	testing.expect_value(t, w_bent.out_vtxs, 2502 * 6)
+	testing.expectf(
+		t,
+		overlay_ribbon_pair_checks_last <= 10000,
+		"bent diagonal trail performed quadratic pair checks: %d",
+		overlay_ribbon_pair_checks_last,
+	)
+
 	// 2. 500-sample dense incoming leg feeding into a 90-degree split turn so hundreds of
 	// segments genuinely overlap the outgoing quad and exercise the iterative clipping worklist.
 	turn_pts := make([]Vec2, 502)

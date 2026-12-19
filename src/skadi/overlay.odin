@@ -924,11 +924,17 @@ overlay_ribbon_tapered :: proc(
 		min_x, max_x, min_y, max_y: f64,
 	}
 	Emitted_Poly :: struct {
-		q:           [4]Vec2,
-		n:           int,
+		q:              [4]Vec2,
+		n:              int,
+		aabb:           AABB,
+		run_prefix_max: f64,
+	}
+	Mono_Run :: struct {
+		start:       int,
+		end:         int,
+		dir:         Vec2,
 		aabb:        AABB,
 		prefix_aabb: AABB,
-		prefix_max:  f64,
 	}
 	Convex_Sub :: struct {
 		poly: []Vec2,
@@ -1109,43 +1115,52 @@ overlay_ribbon_tapered :: proc(
 	}
 	// Emits a CW convex polygon (3-vert bevel triangle or 4-vert body quad) clipped against
 	// every earlier emitted polygon in `clip_floor ..< limit` that intersects it.
-	// Scans backwards using `prefix_aabb` and `prefix_max` (along `mono_dir`) so monotone trails
-	// prune disjoint history in O(1) per segment instead of O(N).
+	// Groups history into piecewise-monotone runs (`Mono_Run`) so trails that bend into a new
+	// travel direction prune non-overlapping runs via `prefix_aabb`/`aabb` and prune within each
+	// run along that run's own direction `run.dir` in O(1).
 	emit_poly :: proc(
 		ov: ^Overlay,
 		pts: []Vec2,
 		cols: []Color,
 		emitted: []Emitted_Poly,
-		clip_floor: int,
 		limit: int,
-		mono_dir: Vec2,
+		seg_dir: Vec2,
+		runs: []Mono_Run,
+		run_floor: int,
+		run_n: ^int,
 		subs_buf: []Convex_Sub,
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
 	) -> Emitted_Poly {
 		pb := poly_aabb(pts)
-		poly_min_proj := pts[0].x * mono_dir.x + pts[0].y * mono_dir.y
-		poly_max_proj := poly_min_proj
-		for i in 1 ..< len(pts) {
-			pr := pts[i].x * mono_dir.x + pts[i].y * mono_dir.y
-			poly_min_proj = min(poly_min_proj, pr)
-			poly_max_proj = max(poly_max_proj, pr)
-		}
 		sub_n := 0
-		for i := limit - 1; i >= clip_floor; i -= 1 {
-			overlay_ribbon_pair_checks_last += 1
-			if emitted[i].prefix_max <= poly_min_proj + 1e-7 ||
-			   !aabb_overlaps(pb, emitted[i].prefix_aabb) {
+		for r := run_n^ - 1; r >= run_floor; r -= 1 {
+			run := runs[r]
+			if !aabb_overlaps(pb, run.prefix_aabb) {
 				break
 			}
-			if aabb_overlaps(pb, emitted[i].aabb) &&
-			   !convex_disjoint(pts, true, emitted[i].q[:emitted[i].n], true) {
-				subs_buf[sub_n] = Convex_Sub {
-					poly = emitted[i].q[:emitted[i].n],
-					aabb = emitted[i].aabb,
-					cw   = true,
+			hi := min(limit, run.end)
+			if hi <= run.start || !aabb_overlaps(pb, run.aabb) {
+				continue
+			}
+			q_min_proj := pts[0].x * run.dir.x + pts[0].y * run.dir.y
+			for i in 1 ..< len(pts) {
+				q_min_proj = min(q_min_proj, pts[i].x * run.dir.x + pts[i].y * run.dir.y)
+			}
+			for i := hi - 1; i >= run.start; i -= 1 {
+				overlay_ribbon_pair_checks_last += 1
+				if emitted[i].run_prefix_max <= q_min_proj + 1e-7 {
+					break
 				}
-				sub_n += 1
+				if aabb_overlaps(pb, emitted[i].aabb) &&
+				   !convex_disjoint(pts, true, emitted[i].q[:emitted[i].n], true) {
+					subs_buf[sub_n] = Convex_Sub {
+						poly = emitted[i].q[:emitted[i].n],
+						aabb = emitted[i].aabb,
+						cw   = true,
+					}
+					sub_n += 1
+				}
 			}
 		}
 		if sub_n == 0 {
@@ -1155,18 +1170,40 @@ overlay_ribbon_tapered :: proc(
 		} else {
 			emit_poly_subtract_list(ov, pts, cols, true, subs_buf[:sub_n], cur_polys, next_polys)
 		}
-		prefix_aabb := pb
-		prefix_max := poly_max_proj
-		if len(emitted) > clip_floor {
-			prev := emitted[len(emitted) - 1]
-			prefix_aabb = aabb_union(prev.prefix_aabb, pb)
-			prefix_max = max(prev.prefix_max, poly_max_proj)
+
+		emitted_idx := len(emitted)
+		start_new :=
+			run_n^ == run_floor ||
+			seg_dir.x * runs[run_n^ - 1].dir.x + seg_dir.y * runs[run_n^ - 1].dir.y < 0.85
+		run_dir := seg_dir if start_new else runs[run_n^ - 1].dir
+		poly_max_proj := pts[0].x * run_dir.x + pts[0].y * run_dir.y
+		for i in 1 ..< len(pts) {
+			poly_max_proj = max(poly_max_proj, pts[i].x * run_dir.x + pts[i].y * run_dir.y)
 		}
+		run_prefix_max := poly_max_proj
+		if start_new {
+			prefix_aabb :=
+				pb if run_n^ == run_floor else aabb_union(runs[run_n^ - 1].prefix_aabb, pb)
+			runs[run_n^] = Mono_Run {
+				start       = emitted_idx,
+				end         = emitted_idx + 1,
+				dir         = seg_dir,
+				aabb        = pb,
+				prefix_aabb = prefix_aabb,
+			}
+			run_n^ += 1
+		} else {
+			cur := &runs[run_n^ - 1]
+			cur.end = emitted_idx + 1
+			cur.aabb = aabb_union(cur.aabb, pb)
+			cur.prefix_aabb = aabb_union(cur.prefix_aabb, pb)
+			run_prefix_max = max(emitted[emitted_idx - 1].run_prefix_max, poly_max_proj)
+		}
+
 		ep := Emitted_Poly {
-			n           = len(pts),
-			aabb        = pb,
-			prefix_aabb = prefix_aabb,
-			prefix_max  = prefix_max,
+			n              = len(pts),
+			aabb           = pb,
+			run_prefix_max = run_prefix_max,
 		}
 		for i in 0 ..< len(pts) {
 			ep.q[i] = pts[i]
@@ -1291,6 +1328,19 @@ overlay_ribbon_tapered :: proc(
 		delete(heap_subs)
 	}
 
+	stack_runs: [128]Mono_Run
+	heap_runs: []Mono_Run
+	runs := stack_runs[:]
+	if max_polys > len(stack_runs) {
+		heap_runs = make([]Mono_Run, max_polys)
+		runs = heap_runs
+	}
+	defer if heap_runs != nil {
+		delete(heap_runs)
+	}
+	run_n := 0
+	run_floor := 0
+
 	cur_polys: [dynamic]Clip_Poly
 	next_polys: [dynamic]Clip_Poly
 	defer delete(cur_polys)
@@ -1298,7 +1348,6 @@ overlay_ribbon_tapered :: proc(
 
 	clip_floor := 0
 	just_split := false
-	mono_dir: Vec2
 
 	p_prev: Vec2
 	p_cur := points[0]
@@ -1393,9 +1442,11 @@ overlay_ribbon_tapered :: proc(
 							qp[:],
 							qc[:],
 							emitted_polys[:emitted_n],
-							clip_floor,
 							limit,
-							mono_dir,
+							in_dir,
+							runs,
+							run_floor,
+							&run_n,
 							subs_buf,
 							&cur_polys,
 							&next_polys,
@@ -1419,9 +1470,11 @@ overlay_ribbon_tapered :: proc(
 								bp[:],
 								bc[:],
 								emitted_polys[:emitted_n],
-								clip_floor,
 								emitted_n,
-								mono_dir,
+								in_dir,
+								runs,
+								run_floor,
+								&run_n,
 								subs_buf,
 								&cur_polys,
 								&next_polys,
@@ -1431,7 +1484,7 @@ overlay_ribbon_tapered :: proc(
 						just_split = true
 					} else if is_foldback {
 						clip_floor = emitted_n
-						mono_dir = out_dir
+						run_floor = run_n
 						just_split = false
 					}
 					if !has_prev {
@@ -1439,7 +1492,6 @@ overlay_ribbon_tapered :: proc(
 						first_l = out_l
 						first_r = out_r
 						first_dir = out_dir
-						mono_dir = out_dir
 						first_half = half
 						first_col = col
 					}
@@ -1477,11 +1529,13 @@ overlay_ribbon_tapered :: proc(
 				first_l = cur_l
 				first_r = cur_r
 				first_dir = dir
-				mono_dir = dir
 				first_half = half
 				first_col = col
 			} else {
 				limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
+				seg_d := p_cur - p_prev
+				seg_len := math.sqrt(seg_d.x * seg_d.x + seg_d.y * seg_d.y)
+				seg_dir := Vec2{seg_d.x / seg_len, seg_d.y / seg_len} if seg_len > 1e-6 else dir
 				qp := [4]Vec2{prev_l, prev_r, cur_r, cur_l}
 				qc := [4]Color{prev_col, prev_col, col, col}
 				emitted_polys[emitted_n] = emit_poly(
@@ -1489,9 +1543,11 @@ overlay_ribbon_tapered :: proc(
 					qp[:],
 					qc[:],
 					emitted_polys[:emitted_n],
-					clip_floor,
 					limit,
-					mono_dir,
+					seg_dir,
+					runs,
+					run_floor,
+					&run_n,
 					subs_buf,
 					&cur_polys,
 					&next_polys,
@@ -1562,18 +1618,25 @@ overlay_ribbon_tapered :: proc(
 				max_y = last_pt.y + last_half,
 			}
 			sub_n := 0
-			for i := emitted_n - 2; i >= 0; i -= 1 {
-				if i >= clip_floor && !aabb_overlaps(cap_aabb, emitted_polys[i].prefix_aabb) {
-					i = clip_floor
+			for r := run_n - 1; r >= 0; r -= 1 {
+				run := runs[r]
+				if r >= run_floor && !aabb_overlaps(cap_aabb, run.prefix_aabb) {
+					r = run_floor
 					continue
 				}
-				if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
-					subs_buf[sub_n] = Convex_Sub {
-						poly = emitted_polys[i].q[:emitted_polys[i].n],
-						aabb = emitted_polys[i].aabb,
-						cw   = true,
+				if !aabb_overlaps(cap_aabb, run.aabb) {
+					continue
+				}
+				hi := min(emitted_n - 1, run.end)
+				for i := hi - 1; i >= run.start; i -= 1 {
+					if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
+						subs_buf[sub_n] = Convex_Sub {
+							poly = emitted_polys[i].q[:emitted_polys[i].n],
+							aabb = emitted_polys[i].aabb,
+							cw   = true,
+						}
+						sub_n += 1
 					}
-					sub_n += 1
 				}
 			}
 			cap_d := last_pt - first_pt
