@@ -6573,6 +6573,92 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		rev_col_max,
 	)
 
+	// 5j. Densely subdivided incoming legs (>3 quads before a split) must still clip the outgoing
+	// leg cleanly in both directions (pixel (26,13)).
+	dense_in_pts := [6]Vec2{{10, 10}, {27, 10}, {28, 10}, {29, 10}, {30, 10}, {30, 30}}
+	rev_dense_in_pts := [6]Vec2{{30, 30}, {30, 10}, {29, 10}, {28, 10}, {27, 10}, {10, 10}}
+	dense_in_cases := [2][]Vec2{dense_in_pts[:], rev_dense_in_pts[:]}
+	for pts, ci in dense_in_cases {
+		cmd_di := queue->commandBuffer()
+		testing.expect(t, cmd_di != nil)
+		enc_di := cmd_di->renderCommandEncoderWithDescriptor(clear_pass)
+		enc_di->endEncoding()
+
+		overlay_begin(ov, {64, 64})
+		overlay_set_blend_mode(ov, .Alpha)
+		overlay_ribbon_tapered(ov, pts, 10, 10, half_white, half_white, round_caps = false)
+		testing.expect(t, overlay_encode(ov, cmd_di, out_tex))
+		cmd_di->commit()
+		cmd_di->waitUntilCompleted()
+
+		out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+		p_ov := at_yup(px[:], 26, 13)
+		p_max: u8 = 0
+		for y in 0 ..< 64 {
+			for x in 0 ..< 64 {
+				v := at_yup(px[:], x, y)[0]
+				if v > p_max {
+					p_max = v
+				}
+			}
+		}
+		testing.expectf(
+			t,
+			p_ov[0] >= 122 && p_ov[0] <= 134,
+			"dense incoming leg[%d] double-blended at (26,13): got %d",
+			ci,
+			p_ov[0],
+		)
+		testing.expectf(
+			t,
+			p_max <= 134,
+			"dense incoming leg[%d] double-blended: max=%d",
+			ci,
+			p_max,
+		)
+	}
+
+	// 5k. Round caps must clip against all intersecting nearby segments, not just the 2 nearest
+	// quads (pixel (28,35) in both directions).
+	dense_cap_pts := [5]Vec2{{30, 32}, {32, 32}, {32, 33}, {32, 34}, {32, 50}}
+	rev_dense_cap_pts := [5]Vec2{{32, 50}, {32, 34}, {32, 33}, {32, 32}, {30, 32}}
+	dense_cap_cases := [2][]Vec2{dense_cap_pts[:], rev_dense_cap_pts[:]}
+	for pts, ci in dense_cap_cases {
+		cmd_dc := queue->commandBuffer()
+		testing.expect(t, cmd_dc != nil)
+		enc_dc := cmd_dc->renderCommandEncoderWithDescriptor(clear_pass)
+		enc_dc->endEncoding()
+
+		overlay_begin(ov, {64, 64})
+		overlay_set_blend_mode(ov, .Alpha)
+		overlay_ribbon_tapered(ov, pts, 10, 10, half_white, half_white, round_caps = true)
+		testing.expect(t, overlay_encode(ov, cmd_dc, out_tex))
+		cmd_dc->commit()
+		cmd_dc->waitUntilCompleted()
+
+		out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+		p_ov := at_yup(px[:], 28, 35)
+		p_cap := at_yup(px[:], 26, 32)
+		p_max: u8 = 0
+		for y in 0 ..< 64 {
+			for x in 0 ..< 64 {
+				v := at_yup(px[:], x, y)[0]
+				if v > p_max {
+					p_max = v
+				}
+			}
+		}
+		testing.expectf(
+			t,
+			p_ov[0] >= 122 && p_ov[0] <= 134,
+			"dense cap[%d] double-blended at (28,35): got %d",
+			ci,
+			p_ov[0],
+		)
+		testing.expectf(t, p_max <= 134, "dense cap[%d] double-blended: max=%d", ci, p_max)
+		testing.expect(t, p_cap[0] >= 122 && p_cap[0] <= 134)
+	}
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
