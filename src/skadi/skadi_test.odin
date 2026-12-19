@@ -9732,6 +9732,7 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 			cond:          sync.Cond,
 			entered:       bool,
 			release:       bool,
+			destroy_in_cb: bool,
 			pending_calls: int,
 			eng_a:         ^Audio_Engine,
 			eng_a_val:     Audio_Engine,
@@ -9752,9 +9753,12 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 				for !s.release {
 					sync.cond_wait(&s.cond, &s.lock)
 				}
+				should_destroy := s.destroy_in_cb
 				sync.mutex_unlock(&s.lock)
 				audio_engine_set_config_change_callback(e, nil)
-				audio_engine_destroy(s.eng_a)
+				if should_destroy {
+					audio_engine_destroy(s.eng_a)
+				}
 			},
 			&sst,
 		)
@@ -9785,16 +9789,28 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 				s,
 			)
 		})
-		testing.expect(t, t_sreg != nil)
+		if !testing.expect(t, t_sreg != nil) {
+			test_release_cond_and_join(&sst.lock, &sst.cond, &sst.release, t_snotify)
+			audio_engine_destroy(&eng_a)
+			return
+		}
 
 		s_deadline := time.tick_now()
 		for audio_engine_config_observer_pending_setters(eng_a.raw) == 0 &&
 		    time.tick_since(s_deadline) < time.Second {
 			time.sleep(time.Millisecond)
 		}
-		testing.expect_value(t, audio_engine_config_observer_pending_setters(eng_a.raw), 1)
+		if !testing.expect_value(t, audio_engine_config_observer_pending_setters(eng_a.raw), 1) {
+			// Keep eng_a alive until t_sreg exits so a delayed worker cannot touch a freed engine.
+			test_release_cond_and_join(&sst.lock, &sst.cond, &sst.release, t_snotify)
+			thread.join(t_sreg)
+			thread.destroy(t_sreg)
+			audio_engine_destroy(&eng_a)
+			return
+		}
 
 		sync.mutex_lock(&sst.lock)
+		sst.destroy_in_cb = true
 		sst.release = true
 		sync.cond_broadcast(&sst.cond)
 		sync.mutex_unlock(&sst.lock)
