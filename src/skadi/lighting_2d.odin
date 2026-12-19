@@ -318,12 +318,13 @@ lighting_2d_set_light_height :: proc(l: ^Lighting_2D, height: f32) {
 	uniform_set_float(l.u_light_height, height)
 }
 
+// Updates the encoding scale applied on the next `lighting_2d_upload` so `u_max_radius` stays
+// synchronized with the radii already packed in the light data texture.
 lighting_2d_set_max_radius :: proc(l: ^Lighting_2D, max_radius: f32) {
 	if l == nil || !is_positive_finite(f64(max_radius)) {
 		return
 	}
 	l.config.max_radius = max_radius
-	uniform_set_float(l.u_max_radius, max_radius)
 }
 
 @(private)

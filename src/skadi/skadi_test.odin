@@ -5697,7 +5697,9 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	testing.expect(t, l.config.max_radius == cfg.max_radius)
 	lighting_2d_set_max_radius(l, 2048.0)
 	testing.expect(t, l.config.max_radius == 2048.0)
+	testing.expect_value(t, uniform_float(l.u_max_radius), cfg.max_radius)
 	testing.expect(t, lighting_2d_upload(l, {64, 64}))
+	testing.expect_value(t, uniform_float(l.u_max_radius), 2048.0)
 
 	pool, pool_ok := sprite_pool_create(2)
 	testing.expect(t, pool_ok)
