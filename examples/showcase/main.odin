@@ -205,6 +205,24 @@ render_audio :: proc(out: [][2]f32, sample_rate: f64, user_data: rawptr) {
 	}
 }
 
+showcase_start_audio :: proc(
+	d: ^Showcase,
+	eng: skadi.Audio_Engine,
+	start_fn: proc(eng: skadi.Audio_Engine) -> bool = skadi.audio_engine_start,
+) {
+	sync.mutex_lock(&d.route_lock)
+	before_routes := d.route_changes
+	sync.mutex_unlock(&d.route_lock)
+
+	skadi.audio_engine_set_config_change_callback(eng, on_audio_config_change, d)
+	started := start_fn(eng)
+	sync.mutex_lock(&d.route_lock)
+	if d.route_changes == before_routes {
+		d.audio_ready = started
+	}
+	sync.mutex_unlock(&d.route_lock)
+}
+
 on_audio_config_change :: proc(eng: skadi.Audio_Engine, restarted: bool, user_data: rawptr) {
 	d := (^Showcase)(user_data)
 	sync.mutex_lock(&d.route_lock)
@@ -575,11 +593,7 @@ on_ready :: proc(app: ^skadi.App) {
 		   stream_ok {
 			demo.audio_stream = stream
 			skadi.audio_stream_set_muted(stream, demo.audio_muted)
-			started := skadi.audio_engine_start(eng)
-			sync.mutex_lock(&demo.route_lock)
-			demo.audio_ready = started
-			sync.mutex_unlock(&demo.route_lock)
-			skadi.audio_engine_set_config_change_callback(eng, on_audio_config_change, &demo)
+			showcase_start_audio(&demo, eng)
 		}
 	}
 
