@@ -44,6 +44,7 @@ Pool_Slot :: struct {
 	sprite:                Sprite,
 	texture:               ^SK.Texture,
 	shader:                ^SK.Shader,
+	native_color:          ^SK.Color,
 	blend_mode:            Blend_Mode,
 	anchor:                Vec2,
 	color:                 Color,
@@ -56,12 +57,13 @@ Pool_Slot :: struct {
 // (particles, sparks, rain, trails, projectiles, glints). Add `sprite_pool_root(pool)` to your
 // scene/layer, then call begin_frame -> emit... -> end_frame each update.
 Sprite_Pool :: struct {
-	root:        Node,
-	slots:       []Pool_Slot,
-	active:      int,
-	prev_active: int,
-	default_tex: Texture,
-	allocator:   runtime.Allocator,
+	root:              Node,
+	slots:             []Pool_Slot,
+	active:            int,
+	prev_active:       int,
+	default_tex:       Texture,
+	allocator:         runtime.Allocator,
+	color_write_count: int,
 }
 
 sprite_pool_create :: proc(
@@ -106,8 +108,6 @@ sprite_pool_create :: proc(
 			anchor      = {0.5, 0.5},
 			color       = COLOR_WHITE,
 			color_blend = 0.0,
-			// SKSpriteNode(texture:) starts with clear color {1,1,1,0}, so force first sync.
-			color_valid = default_texture.raw == nil,
 		}
 	}
 
@@ -123,6 +123,10 @@ sprite_pool_destroy :: proc(pool_ptr: ^^Sprite_Pool) {
 
 	node_remove_from_parent(p.root)
 	for &slot in p.slots {
+		if slot.native_color != nil {
+			slot.native_color->release()
+			slot.native_color = nil
+		}
 		node_destroy(&slot.sprite)
 	}
 	delete(p.slots, p.allocator)
@@ -210,16 +214,17 @@ sprite_pool_emit :: proc(
 	// alpha is not applied twice, while `node_set_alpha` still flows through `v_color_mix.a`.
 	sprite_color_target := COLOR_WHITE if params.lighting_2d else params.color
 	sprite_color_blend := 0.0 if params.lighting_2d else params.color_blend
-	live_color := sprite_color(sp)
-	color_mismatch :=
-		math.abs(live_color.r - sprite_color_target.r) > 1e-5 ||
-		math.abs(live_color.g - sprite_color_target.g) > 1e-5 ||
-		math.abs(live_color.b - sprite_color_target.b) > 1e-5 ||
-		math.abs(live_color.a - sprite_color_target.a) > 1e-5
-	if !slot.color_valid || sprite_color_target != slot.color || color_mismatch {
-		sprite_set_color(sp, sprite_color_target)
-		slot.color = sprite_color_target
-		slot.color_valid = true
+	if !slot.color_valid || sprite_color_target != slot.color {
+		pool_slot_set_color(slot, sprite_color_target)
+		pool.color_write_count += 1
+	} else {
+		scoped_autoreleasepool()
+		live_ns := sprite_raw(sp)->color()
+		if live_ns != slot.native_color &&
+		   (live_ns == nil || slot.native_color == nil || !live_ns->isEqual(slot.native_color)) {
+			pool_slot_set_color(slot, sprite_color_target)
+			pool.color_write_count += 1
+		}
 	}
 	live_blend := sprite_color_blend_factor(sp)
 	if sprite_color_blend != slot.color_blend || math.abs(live_blend - sprite_color_blend) > 1e-5 {
@@ -265,6 +270,25 @@ sprite_pool_emit :: proc(
 
 	node_set_hidden(sp, false)
 	return sp, true
+}
+
+@(private = "file")
+pool_slot_set_color :: proc(slot: ^Pool_Slot, color: Color) {
+	scoped_autoreleasepool()
+	sp_raw := sprite_raw(slot.sprite)
+	sp_raw->setColor(color_to_ns(color))
+	live_ns := sp_raw->color()
+	if live_ns != slot.native_color {
+		if live_ns != nil {
+			live_ns->retain()
+		}
+		if slot.native_color != nil {
+			slot.native_color->release()
+		}
+		slot.native_color = live_ns
+	}
+	slot.color = color
+	slot.color_valid = true
 }
 
 // Hides any sprites that were visible on the previous frame but not emitted this frame.

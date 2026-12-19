@@ -12745,6 +12745,72 @@ test_sprite_pool_release_unused_textures_detaches_hidden_slots_only :: proc(t: ^
 }
 
 @(test)
+test_sprite_pool_steady_state_avoids_color_conversion :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	tex, tex_ok := texture_create_rgba8([]u8{255, 255, 255, 255}, 1, 1)
+	testing.expect(t, tex_ok)
+	defer texture_destroy(&tex)
+
+	pool, ok := sprite_pool_create(2, tex)
+	testing.expect(t, ok)
+	defer sprite_pool_destroy(&pool)
+
+	p_unlit := SPRITE_EMIT_DEFAULT
+	p_unlit.color = Color{0.25, 0.5, 0.75, 1.0}
+	p_unlit.color_blend = 0.5
+
+	p_lit := SPRITE_EMIT_DEFAULT
+	p_lit.color = Color{1.0, 0.2, 0.3, 0.5}
+	p_lit.color_blend = 1.0
+	p_lit.lighting_2d = true
+
+	// Frame 1: initial emits sync each slot once.
+	sprite_pool_begin_frame(pool)
+	sp0, ok0 := sprite_pool_emit(pool, p_unlit)
+	sp1, ok1 := sprite_pool_emit(pool, p_lit)
+	sprite_pool_end_frame(pool)
+	testing.expect(t, ok0 && ok1)
+	testing.expect_value(t, pool.color_write_count, 2)
+
+	// Frame 2: steady-state emits match the cached native color with zero writes.
+	sprite_pool_begin_frame(pool)
+	_, _ = sprite_pool_emit(pool, p_unlit)
+	_, _ = sprite_pool_emit(pool, p_lit)
+	sprite_pool_end_frame(pool)
+	testing.expect_value(t, pool.color_write_count, 2)
+
+	// Frame 3: changing params.color writes only the changed slot.
+	p_unlit.color = Color{0.8, 0.6, 0.4, 1.0}
+	sprite_pool_begin_frame(pool)
+	_, _ = sprite_pool_emit(pool, p_unlit)
+	_, _ = sprite_pool_emit(pool, p_lit)
+	sprite_pool_end_frame(pool)
+	testing.expect_value(t, pool.color_write_count, 3)
+
+	// Direct overrides (including a non-sRGB grayscale NSColor) must be detected and reconciled.
+	sprite_set_color(sp0, Color{0.1, 0.9, 0.2, 0.4})
+	sprite_raw(sp1)->setColor(NS.Color.blackColor())
+	sprite_pool_begin_frame(pool)
+	_, _ = sprite_pool_emit(pool, p_unlit)
+	_, _ = sprite_pool_emit(pool, p_lit)
+	sprite_pool_end_frame(pool)
+	testing.expect_value(t, pool.color_write_count, 5)
+
+	c0 := sprite_color(sp0)
+	testing.expect(t, math.abs(c0.r - 0.8) < 1e-4 && math.abs(c0.a - 1.0) < 1e-4)
+	c1 := sprite_color(sp1)
+	testing.expect(t, math.abs(c1.r - 1.0) < 1e-4 && math.abs(c1.a - 1.0) < 1e-4)
+
+	// Frame 5: back in steady state after reconciliation, no further color writes occur.
+	sprite_pool_begin_frame(pool)
+	_, _ = sprite_pool_emit(pool, p_unlit)
+	_, _ = sprite_pool_emit(pool, p_lit)
+	sprite_pool_end_frame(pool)
+	testing.expect_value(t, pool.color_write_count, 5)
+}
+
+@(test)
 test_gamepad_raw_stick_preserves_unrescaled_axes_under_deadzone :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
