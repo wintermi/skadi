@@ -6696,11 +6696,12 @@ test_shape_path_in_place_updates_and_stroke_styles :: proc(t: ^testing.T) {
 	f2 := node_frame(sh)
 	testing.expect(t, f2.width > 90 && f2.height > 90)
 
-	// In-place polygon update via shape_set_points.
+	// In-place polygon update via shape_set_points must replace the radius-50 circle geometry.
 	tri := [3]Vec2{{0, 0}, {30, 0}, {15, 40}}
 	shape_set_points(sh, tri[:], closed = true)
 	f3 := node_frame(sh)
-	testing.expect(t, f3.width >= 29 && f3.height >= 39)
+	testing.expect(t, f3.width >= 29 && f3.width <= 35)
+	testing.expect(t, f3.height >= 39 && f3.height <= 45)
 
 	// Stroke cap/join/miter setters.
 	shape_set_line_cap(sh, .Round)
@@ -6711,10 +6712,14 @@ test_shape_path_in_place_updates_and_stroke_styles :: proc(t: ^testing.T) {
 	testing.expect_value(t, shape_line_join(sh), Line_Join.Bevel)
 	testing.expect(t, math.abs(f64(shape_raw(sh)->miterLimit()) - 4.0) < 1e-4)
 
-	// Polygon constructor and explicit Shape_Path roundtrip.
+	// Polygon constructor must match the in-place shape_set_points frame.
 	poly := shape_create_polygon(tri[:])
 	defer node_destroy(&poly)
-	testing.expect(t, node_frame(poly).height >= 39)
+	poly_frame := node_frame(poly)
+	testing.expect(t, math.abs(f3.x - poly_frame.x) < 1e-3)
+	testing.expect(t, math.abs(f3.y - poly_frame.y) < 1e-3)
+	testing.expect(t, math.abs(f3.width - poly_frame.width) < 1e-3)
+	testing.expect(t, math.abs(f3.height - poly_frame.height) < 1e-3)
 }
 
 @(test)
