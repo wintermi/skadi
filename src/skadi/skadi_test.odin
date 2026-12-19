@@ -10847,3 +10847,79 @@ test_overlay_ribbon_tapered_handles_allocator_failure :: proc(t: ^testing.T) {
 	// 3 body quads (18 verts) + 2 bevels (6 verts) + 2 6-segment caps (30 verts) >= 54 verts.
 	testing.expect(t, ov2.vertex_count >= 54 && ov2.vertex_count % 3 == 0)
 }
+
+@(test)
+test_audio_engine_config_change_skips_restart_without_output_hardware :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Format validation rejects zero/non-finite sample rates and zero channels.
+	testing.expect(t, !audio_output_format_is_available(0, 2))
+	testing.expect(t, !audio_output_format_is_available(-48000, 2))
+	testing.expect(t, !audio_output_format_is_available(math.nan_f64(), 2))
+	testing.expect(t, !audio_output_format_is_available(math.inf_f64(1), 2))
+	testing.expect(t, !audio_output_format_is_available(48000, 0))
+	testing.expect(t, audio_output_format_is_available(48000, 2))
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	stream, sok := audio_stream_create(eng, proc(out: [][2]f32, sample_rate: f64, ud: rawptr) {
+		_ = sample_rate
+		_ = ud
+		for &s in out {
+			s = {0, 0}
+		}
+	})
+	testing.expect(t, sok)
+	defer audio_stream_destroy(&stream, eng)
+
+	if !audio_engine_start(eng) {
+		log.warn("SKIP: live audio output unavailable for hardware-availability recovery test")
+		return
+	}
+	testing.expect(t, audio_engine_has_output_hardware(eng.raw))
+
+	Capture :: struct {
+		calls:     int,
+		restarted: bool,
+	}
+	cap: Capture
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			c := (^Capture)(ud)
+			c.calls += 1
+			c.restarted = restarted
+		},
+		&cap,
+	)
+
+	// Simulate route loss stopping the engine while no output hardware is available.
+	eng.raw->stop()
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	audio_engine_output_hardware_available_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return false
+	}
+	defer {
+		audio_engine_output_hardware_available_hook = nil
+	}
+
+	testing.expect(t, !audio_engine_start(eng))
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	audio_engine_config_observer_deliver_for_test(eng.raw)
+	testing.expect_value(t, cap.calls, 1)
+	testing.expect(t, !cap.restarted)
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	// Once output hardware returns, a subsequent route change must retry and restart playback
+	// because want_active remained true.
+	audio_engine_output_hardware_available_hook = nil
+	audio_engine_config_observer_deliver_for_test(eng.raw)
+	testing.expect_value(t, cap.calls, 2)
+	testing.expect(t, cap.restarted)
+	testing.expect(t, audio_engine_is_running(eng))
+}

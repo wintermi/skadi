@@ -107,14 +107,21 @@ audio_engine_start :: proc(eng: Audio_Engine) -> bool {
 			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
 			sync.mutex_lock(&ivars.state_lock)
 			defer sync.mutex_unlock(&ivars.state_lock)
+			offline := eng.raw->isInManualRenderingMode()
+			if !offline && !audio_engine_has_output_hardware(eng.raw) {
+				return false
+			}
 			eng.raw->prepare()
 			ok, err := eng.raw->startAndReturnError()
 			if ok && err == nil {
-				ivars.want_active = !eng.raw->isInManualRenderingMode()
+				ivars.want_active = !offline
 				return true
 			}
 			return false
 		}
+	}
+	if !eng.raw->isInManualRenderingMode() && !audio_engine_has_output_hardware(eng.raw) {
+		return false
 	}
 	eng.raw->prepare()
 	ok, err := eng.raw->startAndReturnError()
@@ -1509,6 +1516,33 @@ audio_config_observer_before_release_hook: proc(raw: ^AV.AudioEngine)
 @(private)
 audio_config_observer_after_owner_drain_hook: proc(raw: ^AV.AudioEngine)
 
+@(private)
+audio_engine_output_hardware_available_hook: proc(raw: ^AV.AudioEngine) -> bool
+
+@(private)
+audio_output_format_is_available :: proc(sample_rate: f64, channels: u32) -> bool {
+	return is_positive_finite(sample_rate) && channels > 0
+}
+
+@(private)
+audio_engine_has_output_hardware :: proc(raw: ^AV.AudioEngine) -> bool {
+	if audio_engine_output_hardware_available_hook != nil {
+		return audio_engine_output_hardware_available_hook(raw)
+	}
+	if raw == nil {
+		return false
+	}
+	out_node := raw->outputNode()
+	if out_node == nil {
+		return false
+	}
+	fmt := out_node->outputFormatForBus(0)
+	if fmt == nil {
+		return false
+	}
+	return audio_output_format_is_available(f64(fmt->sampleRate()), u32(fmt->channelCount()))
+}
+
 @(private = "file")
 audio_engine_get_config_observer_locked :: proc(raw: ^AV.AudioEngine) -> ^NS.Object {
 	if raw == nil {
@@ -2022,7 +2056,10 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		restarted := false
 		if !shared {
 			sync.mutex_lock(&ivars.state_lock)
-			if ivars.want_active && !eng_raw->isInManualRenderingMode() && !eng_raw->isRunning() {
+			if ivars.want_active &&
+			   !eng_raw->isInManualRenderingMode() &&
+			   !eng_raw->isRunning() &&
+			   audio_engine_has_output_hardware(eng_raw) {
 				eng_raw->prepare()
 				ok, err := eng_raw->startAndReturnError()
 				restarted = ok && err == nil
