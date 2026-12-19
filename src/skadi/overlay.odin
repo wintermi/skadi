@@ -42,6 +42,14 @@ Overlay_Uniforms :: struct {
 }
 
 @(private = "file")
+Overlay_Clip_Uniforms :: struct {
+	// Scene-space clip bounds (min_x, min_y, max_x, max_y) used when projection is rotated/skewed.
+	clip_rect: [4]f32,
+	use_clip:  u32,
+	_pad:      [3]u32,
+}
+
+@(private = "file")
 Overlay_Buffer_Slot :: struct {
 	buf:         ^MTL.Buffer,
 	primary_cmd: ^MTL.CommandBuffer,
@@ -87,9 +95,16 @@ struct OverlayUniforms {
 	float4 row1;
 };
 
+struct OverlayClipUniforms {
+	float4 clip_rect;
+	uint   use_clip;
+	uint3  _pad;
+};
+
 struct OverlayOut {
 	float4 position [[position]];
 	float4 color;
+	float2 scene_pos;
 };
 
 vertex OverlayOut overlay_vs(
@@ -105,10 +120,20 @@ vertex OverlayOut overlay_vs(
 	OverlayOut out;
 	out.position = float4(ndc, 0.0, 1.0);
 	out.color = v.color;
+	out.scene_pos = v.pos;
 	return out;
 }
 
-fragment float4 overlay_fs(OverlayOut in [[stage_in]]) {
+fragment float4 overlay_fs(
+	OverlayOut in [[stage_in]],
+	constant OverlayClipUniforms& clip [[buffer(0)]]
+) {
+	if (clip.use_clip != 0u) {
+		if (in.scene_pos.x < clip.clip_rect.x || in.scene_pos.x > clip.clip_rect.z ||
+		    in.scene_pos.y < clip.clip_rect.y || in.scene_pos.y > clip.clip_rect.w) {
+			discard_fragment();
+		}
+	}
 	return in.color;
 }
 `
@@ -999,20 +1024,35 @@ overlay_encode :: proc(
 	enc->setVertexBuffer(slot.buf, 0, 0)
 	enc->setVertexBytes(&u, size_of(u), 1)
 
+	axis_aligned := overlay_proj_is_axis_aligned(ov)
+
 	for i in 0 ..< ov.run_count {
 		r := ov.runs[i]
 		if r.count <= 0 {
 			continue
 		}
+		clip_u: Overlay_Clip_Uniforms
 		if r.has_scissor {
 			sr, visible := overlay_scissor_to_metal(ov, r.scissor, tex_w, tex_h)
 			if !visible {
 				continue
 			}
 			enc->setScissorRect(sr)
+			if !axis_aligned {
+				clip_u = Overlay_Clip_Uniforms {
+					clip_rect = {
+						f32(r.scissor.x),
+						f32(r.scissor.y),
+						f32(r.scissor.x + r.scissor.width),
+						f32(r.scissor.y + r.scissor.height),
+					},
+					use_clip  = 1,
+				}
+			}
 		} else {
 			enc->setScissorRect(full_scissor)
 		}
+		enc->setFragmentBytes(&clip_u, size_of(clip_u), 0)
 		switch r.blend {
 		case .Alpha:
 			enc->setRenderPipelineState(ov.pso_alpha)
@@ -1023,6 +1063,15 @@ overlay_encode :: proc(
 	}
 
 	return true
+}
+
+@(private = "file")
+overlay_proj_is_axis_aligned :: proc(ov: ^Overlay) -> bool {
+	EPS :: 1e-12
+	return(
+		(math.abs(ov.proj_row0[1]) <= EPS && math.abs(ov.proj_row1[0]) <= EPS) ||
+		(math.abs(ov.proj_row0[0]) <= EPS && math.abs(ov.proj_row1[1]) <= EPS) \
+	)
 }
 
 @(private)

@@ -5934,6 +5934,46 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect(t, cap_start[0] >= 122 && cap_start[0] <= 134)
 	testing.expect(t, cap_end[0] >= 122 && cap_end[0] <= 134)
 	testing.expect(t, outside_left[0] < 5 && outside_right[0] < 5)
+
+	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
+	rot_sc := scene_create({64, 64})
+	defer scene_destroy(&rot_sc)
+	rot_cam := camera_create()
+	defer node_destroy(&rot_cam)
+	node_set_rotation(rot_cam, math.PI * 0.25)
+	node_add_child(rot_sc, rot_cam)
+
+	cmd3 := queue->commandBuffer()
+	testing.expect(t, cmd3 != nil)
+	enc3 := cmd3->renderCommandEncoderWithDescriptor(clear_pass)
+	enc3->endEncoding()
+
+	testing.expect(t, overlay_begin_camera(ov, rot_cam, rot_sc, {64, 64}))
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_set_scissor(ov, {-16, -16, 32, 32})
+	overlay_rect(ov, {-64, -64, 128, 128}, COLOR_RED)
+	testing.expect(t, overlay_encode(ov, cmd3, out_tex))
+	cmd3->commit()
+	cmd3->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	rot_center := at_yup(px[:], 32, 32)
+	rot_in_diamond := at_yup(px[:], 32 + 18, 32)
+	testing.expect(t, rot_center[0] > 220 && rot_center[1] < 10)
+	testing.expect(t, rot_in_diamond[0] > 220 && rot_in_diamond[1] < 10)
+
+	// The four corners at (32 +/- 16, 32 +/- 16) lie inside the projected AABB (~22.6 px half-extent)
+	// but outside the 45-degree-rotated scene clip rectangle [-16..16]^2.
+	corners := [4][2]int {
+		{32 + 16, 32 + 16},
+		{32 - 16, 32 + 16},
+		{32 + 16, 32 - 16},
+		{32 - 16, 32 - 16},
+	}
+	for c in corners {
+		corner_px := at_yup(px[:], c[0], c[1])
+		testing.expect(t, corner_px[0] < 10 && corner_px[1] < 10 && corner_px[2] < 10)
+	}
 }
 
 @(test)
