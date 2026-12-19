@@ -6818,6 +6818,7 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 	{
 		eng_a, ok_a := audio_engine_from_scene(sc)
 		testing.expect(t, ok_a)
+		owner_a := eng_a.owner_id
 		raw_ref := eng_a.raw
 		raw_ref->retain()
 		defer raw_ref->release()
@@ -6889,8 +6890,13 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
 		})
 		testing.expect(t, t_destroy != nil)
-		time.sleep(20 * time.Millisecond)
 
+		deadline := time.tick_now()
+		for !audio_engine_config_observer_owner_is_destroying(raw_ref, owner_a) &&
+		    time.tick_since(deadline) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, audio_engine_config_observer_owner_is_destroying(raw_ref, owner_a))
 		testing.expect(t, !sync.atomic_load_explicit(&st.destroy_done, .Acquire))
 
 		sync.mutex_lock(&st.lock)
@@ -6920,6 +6926,7 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 	{
 		eng_a, ok_a := audio_engine_from_scene(sc)
 		testing.expect(t, ok_a)
+		owner_a := eng_a.owner_id
 		eng_b, ok_b := audio_engine_from_scene(sc)
 		testing.expect(t, ok_b)
 		defer audio_engine_destroy(&eng_b)
@@ -6999,8 +7006,13 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
 		})
 		testing.expect(t, t_destroy != nil)
-		time.sleep(20 * time.Millisecond)
 
+		deadline := time.tick_now()
+		for !audio_engine_config_observer_owner_is_destroying(eng_b.raw, owner_a) &&
+		    time.tick_since(deadline) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, audio_engine_config_observer_owner_is_destroying(eng_b.raw, owner_a))
 		testing.expect(t, !sync.atomic_load_explicit(&st.destroy_done, .Acquire))
 
 		sync.mutex_lock(&st.lock)

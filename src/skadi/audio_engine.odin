@@ -1540,6 +1540,27 @@ audio_engine_detach_config_observer_for_owner :: proc(
 }
 
 @(private)
+audio_engine_config_observer_owner_is_destroying :: proc(
+	raw: ^AV.AudioEngine,
+	owner_id: u64,
+) -> bool {
+	if raw == nil || owner_id == 0 {
+		return false
+	}
+	scoped_autoreleasepool()
+	sync.mutex_lock(&audio_config_observer_mutex)
+	defer sync.mutex_unlock(&audio_config_observer_mutex)
+	existing := audio_engine_get_config_observer_locked(raw)
+	if existing == nil {
+		return false
+	}
+	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
+	sync.mutex_lock(&ivars.lock)
+	defer sync.mutex_unlock(&ivars.lock)
+	return audio_config_observer_owner_is_destroyed_locked(ivars, owner_id)
+}
+
+@(private)
 audio_engine_config_observer_is_closing :: proc(raw: ^AV.AudioEngine) -> bool {
 	if raw == nil {
 		return false
