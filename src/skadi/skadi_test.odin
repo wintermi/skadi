@@ -7533,6 +7533,107 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 		testing.expect_value(t, sync.atomic_load_explicit(&sst.pending_calls, .Acquire), 0)
 		testing.expect_value(t, sync.atomic_load_explicit(&sst.b_calls, .Acquire), 1)
 	}
+
+	// Scene-owned shared handle with no successor: eng_a's callback clears itself and destroys
+	// eng_a while another thread is waiting to replace eng_a. The observer stays discoverable
+	// until the cancelled waiter unlinks and detaches it, leaving no callback installed.
+	{
+		sc := scene_create({320, 240})
+		defer scene_destroy(&sc)
+
+		eng_a, ok_a := audio_engine_from_scene(sc)
+		testing.expect(t, ok_a)
+		solo_raw := eng_a.raw
+		solo_raw->retain()
+		defer solo_raw->release()
+
+		Solo_Shared_State :: struct {
+			lock:          sync.Mutex,
+			cond:          sync.Cond,
+			entered:       bool,
+			release:       bool,
+			pending_calls: int,
+			eng_a:         ^Audio_Engine,
+			eng_a_val:     Audio_Engine,
+			raw:           ^AV.AudioEngine,
+		}
+		sst := Solo_Shared_State {
+			eng_a     = &eng_a,
+			eng_a_val = eng_a,
+			raw       = solo_raw,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = restarted
+				s := (^Solo_Shared_State)(ud)
+				sync.mutex_lock(&s.lock)
+				s.entered = true
+				sync.cond_broadcast(&s.cond)
+				for !s.release {
+					sync.cond_wait(&s.cond, &s.lock)
+				}
+				sync.mutex_unlock(&s.lock)
+				audio_engine_set_config_change_callback(e, nil)
+				audio_engine_destroy(s.eng_a)
+			},
+			&sst,
+		)
+
+		t_snotify := thread.create_and_start_with_poly_data(&sst, proc(s: ^Solo_Shared_State) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw,
+			)
+		})
+		testing.expect(t, t_snotify != nil)
+
+		sync.mutex_lock(&sst.lock)
+		for !sst.entered {
+			sync.cond_wait(&sst.cond, &sst.lock)
+		}
+		sync.mutex_unlock(&sst.lock)
+
+		t_sreg := thread.create_and_start_with_poly_data(&sst, proc(s: ^Solo_Shared_State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(
+				s.eng_a_val,
+				proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+					_ = e
+					_ = restarted
+					sync.atomic_add_explicit(&(^Solo_Shared_State)(ud).pending_calls, 1, .Relaxed)
+				},
+				s,
+			)
+		})
+		testing.expect(t, t_sreg != nil)
+
+		s_deadline := time.tick_now()
+		for audio_engine_config_observer_pending_setters(solo_raw) == 0 &&
+		    time.tick_since(s_deadline) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect_value(t, audio_engine_config_observer_pending_setters(solo_raw), 1)
+
+		sync.mutex_lock(&sst.lock)
+		sst.release = true
+		sync.cond_broadcast(&sst.cond)
+		sync.mutex_unlock(&sst.lock)
+
+		thread.join(t_snotify)
+		thread.destroy(t_snotify)
+		thread.join(t_sreg)
+		thread.destroy(t_sreg)
+
+		testing.expect(t, eng_a.raw == nil)
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			solo_raw,
+		)
+		testing.expect_value(t, sync.atomic_load_explicit(&sst.pending_calls, .Acquire), 0)
+	}
 }
 
 @(test)

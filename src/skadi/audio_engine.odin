@@ -229,24 +229,82 @@ audio_engine_set_config_change_callback :: proc(
 				sync.mutex_unlock(&ivars.lock)
 				sync.mutex_unlock(&audio_config_observer_mutex)
 
-				sync.mutex_lock(&ivars.lock)
-				for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
-					sync.cond_wait(&ivars.cond, &ivars.lock)
-				}
-				if pending.prev != nil {
-					pending.prev.next = pending.next
-				} else {
-					ivars.pending_setters_head = pending.next
-				}
-				if pending.next != nil {
-					pending.next.prev = pending.prev
-				}
-				ivars.pending_setters -= 1
-				cancelled := ivars.closing || pending.cancelled
-				sync.mutex_unlock(&ivars.lock)
-				existing->release()
-				if cancelled {
-					return
+				for {
+					sync.mutex_lock(&ivars.lock)
+					for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+						sync.cond_wait(&ivars.cond, &ivars.lock)
+					}
+					sync.mutex_unlock(&ivars.lock)
+
+					remove_obs := false
+					sync.mutex_lock(&audio_config_observer_mutex)
+					sync.mutex_lock(&ivars.lock)
+					if ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+						sync.mutex_unlock(&ivars.lock)
+						sync.mutex_unlock(&audio_config_observer_mutex)
+						continue
+					}
+					// Keep `pending` linked until both locks are held so teardown can cancel this
+					// registration right up until publication or abandonment.
+					if pending.prev != nil {
+						pending.prev.next = pending.next
+					} else {
+						ivars.pending_setters_head = pending.next
+					}
+					if pending.next != nil {
+						pending.next.prev = pending.prev
+					}
+					ivars.pending_setters -= 1
+
+					if ivars.closing ||
+					   pending.cancelled ||
+					   (eng.shared &&
+							   audio_config_observer_owner_is_destroyed_locked(
+								   ivars,
+								   eng.owner_id,
+							   )) {
+						if ivars.shared &&
+						   !ivars.closing &&
+						   ivars.delivery_depth == 0 &&
+						   ivars.pending_setters == 0 &&
+						   ivars.callback == nil &&
+						   ivars.engine != nil {
+							det_raw := ivars.engine
+							ivars.engine = nil
+							if audio_engine_get_config_observer_locked(det_raw) == existing {
+								ObjC.objc_setAssociatedObject(
+									det_raw,
+									&audio_config_observer_key,
+									nil,
+									.Assign,
+								)
+								remove_obs = true
+							}
+						}
+						sync.mutex_unlock(&ivars.lock)
+						sync.mutex_unlock(&audio_config_observer_mutex)
+						if remove_obs {
+							NS.NotificationCenter.defaultCenter()->removeObserver(existing)
+						}
+						existing->release()
+						return
+					}
+
+					if ivars.engine != nil &&
+					   audio_engine_get_config_observer_locked(eng.raw) == existing {
+						ivars.callback = cb
+						ivars.user_data = user_data
+						ivars.ctx = callback_context_capture(cb_context)
+						ivars.callback_owner = eng.owner_id
+						sync.mutex_unlock(&ivars.lock)
+						sync.mutex_unlock(&audio_config_observer_mutex)
+						existing->release()
+						return
+					}
+					sync.mutex_unlock(&ivars.lock)
+					sync.mutex_unlock(&audio_config_observer_mutex)
+					existing->release()
+					break
 				}
 				continue
 			}
@@ -1529,10 +1587,9 @@ audio_engine_detach_config_observer_for_owner :: proc(
 				ivars.callback = nil
 				ivars.user_data = nil
 				ivars.callback_owner = 0
-				// Keep the observer associated while a delivery is active so another thread
-				// destroying the owning handle can still discover and drain it; the outermost
-				// frame detaches once delivery finishes if no new callback was registered.
-				if ivars.delivery_depth == 0 {
+				// Keep the observer associated while a delivery or pending setter is active so
+				// teardown can still discover, cancel, and drain it before detachment.
+				if ivars.delivery_depth == 0 && ivars.pending_setters == 0 {
 					ivars.engine = nil
 					detach_now = true
 				}
@@ -1727,10 +1784,11 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 			audio_config_active_frame = frame.prev
 			remove_obs := false
 			// Detach on the outermost delivery frame when closing or when a shared engine
-			// finishes with no callback left registered.
+			// finishes with no callback and no pending setters waiting to publish or cancel.
 			sync.mutex_lock(&audio_config_observer_mutex)
 			sync.mutex_lock(&ivars.lock)
-			if ivars.delivery_depth == 1 && (ivars.closing || (shared && ivars.callback == nil)) {
+			if ivars.delivery_depth == 1 &&
+			   (ivars.closing || (shared && ivars.callback == nil && ivars.pending_setters == 0)) {
 				ivars.engine = nil
 				if audio_engine_get_config_observer_locked(eng_raw) == obs_obj {
 					ObjC.objc_setAssociatedObject(
