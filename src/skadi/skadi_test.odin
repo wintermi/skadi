@@ -10473,3 +10473,33 @@ test_lighting_2d_packed_texture_handles_temp_alloc_failure :: proc(t: ^testing.T
 	testing.expect(t, sheet.raw == nil)
 	testing.expect(t, sub.raw == nil)
 }
+
+@(test)
+test_overlay_ribbon_tapered_handles_allocator_failure :: proc(t: ^testing.T) {
+	// 1. >64 distinct points triggers heap scratch allocation; OOM must degrade cleanly to
+	// unclipped emission without panicking.
+	pts_70: [70]Vec2
+	for i in 0 ..< len(pts_70) {
+		pts_70[i] = {f64(i) * 4.0, 10.0}
+	}
+	verts_70: [1024]Overlay_Vertex
+	ov1: Overlay
+	ov1.vertices = verts_70[:]
+
+	prev_alloc := context.allocator
+	context.allocator = test_oom_allocator()
+	defer context.allocator = prev_alloc
+
+	overlay_ribbon_tapered(&ov1, pts_70[:], 8.0, 8.0, COLOR_RED, COLOR_BLUE, round_caps = true)
+	testing.expect(t, ov1.vertex_count >= 69 * 6)
+
+	// 2. Overlapping turn inside the stack scratch threshold triggers worklist appends; OOM in
+	// worklist growth must preserve the polygon rather than silently omitting it.
+	turn_pts := [4]Vec2{{10, 10}, {30, 10}, {30, 12}, {14, 12}}
+	verts_turn: [256]Overlay_Vertex
+	ov2: Overlay
+	ov2.vertices = verts_turn[:]
+	overlay_ribbon_tapered(&ov2, turn_pts[:], 10.0, 10.0, COLOR_RED, COLOR_BLUE, round_caps = true)
+	// 3 body quads (18 verts) + 2 bevels (6 verts) + 2 6-segment caps (30 verts) >= 54 verts.
+	testing.expect(t, ov2.vertex_count >= 54 && ov2.vertex_count % 3 == 0)
+}

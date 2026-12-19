@@ -1050,7 +1050,22 @@ overlay_ribbon_tapered_impl :: proc(
 			init_poly.c[i] = init_c[i]
 		}
 		init_poly.aabb = poly_aabb(init_poly.p[:init_poly.n])
-		append(cur_polys, init_poly)
+		if _, init_err := append(cur_polys, init_poly); init_err != nil {
+			for i in 1 ..< init_poly.n - 1 {
+				if math.abs(tri_cross(init_poly.p[0], init_poly.p[i], init_poly.p[i + 1])) > 1e-9 {
+					emit_tri_colored(
+						ov,
+						init_poly.p[0],
+						init_poly.p[i],
+						init_poly.p[i + 1],
+						init_poly.c[0],
+						init_poly.c[i],
+						init_poly.c[i + 1],
+					)
+				}
+			}
+			return
+		}
 
 		rem: Clip_Poly
 		ext: Clip_Poly
@@ -1065,11 +1080,15 @@ overlay_ribbon_tapered_impl :: proc(
 			}
 			clear(next_polys)
 			sub_n := len(sub.poly)
+			alloc_failed := false
 			for pi in 0 ..< len(cur_polys^) {
 				poly := &cur_polys^[pi]
 				if !aabb_overlaps(poly.aabb, sub.aabb) ||
 				   convex_disjoint(poly.p[:poly.n], init_cw, sub.poly, sub.cw) {
-					append(next_polys, poly^)
+					if _, err := append(next_polys, poly^); err != nil {
+						alloc_failed = true
+						break
+					}
 					continue
 				}
 				rem = poly^
@@ -1096,7 +1115,10 @@ overlay_ribbon_tapered_impl :: proc(
 					)
 					if ext.n >= 3 {
 						ext.aabb = poly_aabb(ext.p[:ext.n])
-						append(next_polys, ext)
+						if _, err := append(next_polys, ext); err != nil {
+							alloc_failed = true
+							break
+						}
 					}
 					nxt.n = clip_poly_halfplane(
 						rem.p[:rem.n],
@@ -1112,6 +1134,13 @@ overlay_ribbon_tapered_impl :: proc(
 						rem.c[i] = nxt.c[i]
 					}
 				}
+				if alloc_failed {
+					break
+				}
+			}
+			// Preserve the last complete valid partition in `cur_polys` if growth fails.
+			if alloc_failed {
+				break
 			}
 			cur_polys^, next_polys^ = next_polys^, cur_polys^
 		}
@@ -1327,13 +1356,19 @@ overlay_ribbon_tapered_impl :: proc(
 	has_prev := false
 	denom := f64(distinct_count - 1)
 
+	can_clip := true
 	max_polys := max(1, 2 * distinct_count)
 	stack_polys: [128]Emitted_Poly
 	heap_polys: []Emitted_Poly
 	emitted_polys := stack_polys[:]
 	if max_polys > len(stack_polys) {
-		heap_polys = make([]Emitted_Poly, max_polys)
-		emitted_polys = heap_polys
+		alloc_err: runtime.Allocator_Error
+		heap_polys, alloc_err = make([]Emitted_Poly, max_polys)
+		if alloc_err != nil || len(heap_polys) < max_polys {
+			can_clip = false
+		} else {
+			emitted_polys = heap_polys
+		}
 	}
 	defer if heap_polys != nil {
 		delete(heap_polys)
@@ -1343,9 +1378,14 @@ overlay_ribbon_tapered_impl :: proc(
 	stack_subs: [129]Convex_Sub
 	heap_subs: []Convex_Sub
 	subs_buf := stack_subs[:]
-	if max_polys + 1 > len(stack_subs) {
-		heap_subs = make([]Convex_Sub, max_polys + 1)
-		subs_buf = heap_subs
+	if can_clip && max_polys + 1 > len(stack_subs) {
+		alloc_err: runtime.Allocator_Error
+		heap_subs, alloc_err = make([]Convex_Sub, max_polys + 1)
+		if alloc_err != nil || len(heap_subs) < max_polys + 1 {
+			can_clip = false
+		} else {
+			subs_buf = heap_subs
+		}
 	}
 	defer if heap_subs != nil {
 		delete(heap_subs)
@@ -1354,9 +1394,14 @@ overlay_ribbon_tapered_impl :: proc(
 	stack_runs: [128]Mono_Run
 	heap_runs: []Mono_Run
 	runs := stack_runs[:]
-	if max_polys > len(stack_runs) {
-		heap_runs = make([]Mono_Run, max_polys)
-		runs = heap_runs
+	if can_clip && max_polys > len(stack_runs) {
+		alloc_err: runtime.Allocator_Error
+		heap_runs, alloc_err = make([]Mono_Run, max_polys)
+		if alloc_err != nil || len(heap_runs) < max_polys {
+			can_clip = false
+		} else {
+			runs = heap_runs
+		}
 	}
 	defer if heap_runs != nil {
 		delete(heap_runs)
@@ -1457,25 +1502,30 @@ overlay_ribbon_tapered_impl :: proc(
 					in_l := p_cur - in_n
 					in_r := p_cur + in_n
 					if has_prev {
-						limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
-						qp := [4]Vec2{prev_l, prev_r, in_r, in_l}
-						qc := [4]Color{prev_col, prev_col, col, col}
-						emitted_polys[emitted_n] = emit_poly(
-							ov,
-							qp[:],
-							qc[:],
-							emitted_polys[:emitted_n],
-							limit,
-							in_dir,
-							runs,
-							run_floor,
-							&run_n,
-							subs_buf,
-							&cur_polys,
-							&next_polys,
-							out_pair_checks,
-						)
-						emitted_n += 1
+						if !can_clip {
+							emit_tri_colored(ov, prev_l, prev_r, in_r, prev_col, prev_col, col)
+							emit_tri_colored(ov, prev_l, in_r, in_l, prev_col, col, col)
+						} else {
+							limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
+							qp := [4]Vec2{prev_l, prev_r, in_r, in_l}
+							qc := [4]Color{prev_col, prev_col, col, col}
+							emitted_polys[emitted_n] = emit_poly(
+								ov,
+								qp[:],
+								qc[:],
+								emitted_polys[:emitted_n],
+								limit,
+								in_dir,
+								runs,
+								run_floor,
+								&run_n,
+								subs_buf,
+								&cur_polys,
+								&next_polys,
+								out_pair_checks,
+							)
+							emitted_n += 1
+						}
 						just_split = false
 					}
 					out_n := Vec2{-out_dir.y * half, out_dir.x * half}
@@ -1488,23 +1538,27 @@ overlay_ribbon_tapered_impl :: proc(
 						if turn > 1e-9 || turn < -1e-9 {
 							bp :=
 								[3]Vec2{in_l, p_cur, out_l} if turn > 1e-9 else [3]Vec2{p_cur, in_r, out_r}
-							bc := [3]Color{col, col, col}
-							emitted_polys[emitted_n] = emit_poly(
-								ov,
-								bp[:],
-								bc[:],
-								emitted_polys[:emitted_n],
-								emitted_n,
-								in_dir,
-								runs,
-								run_floor,
-								&run_n,
-								subs_buf,
-								&cur_polys,
-								&next_polys,
-								out_pair_checks,
-							)
-							emitted_n += 1
+							if !can_clip {
+								emit_tri_colored(ov, bp[0], bp[1], bp[2], col, col, col)
+							} else {
+								bc := [3]Color{col, col, col}
+								emitted_polys[emitted_n] = emit_poly(
+									ov,
+									bp[:],
+									bc[:],
+									emitted_polys[:emitted_n],
+									emitted_n,
+									in_dir,
+									runs,
+									run_floor,
+									&run_n,
+									subs_buf,
+									&cur_polys,
+									&next_polys,
+									out_pair_checks,
+								)
+								emitted_n += 1
+							}
 						}
 						just_split = true
 					} else if is_foldback {
@@ -1557,28 +1611,34 @@ overlay_ribbon_tapered_impl :: proc(
 				first_half = half
 				first_col = col
 			} else {
-				limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
-				seg_d := p_cur - p_prev
-				seg_len := math.sqrt(seg_d.x * seg_d.x + seg_d.y * seg_d.y)
-				seg_dir := Vec2{seg_d.x / seg_len, seg_d.y / seg_len} if seg_len > 1e-6 else dir
-				qp := [4]Vec2{prev_l, prev_r, cur_r, cur_l}
-				qc := [4]Color{prev_col, prev_col, col, col}
-				emitted_polys[emitted_n] = emit_poly(
-					ov,
-					qp[:],
-					qc[:],
-					emitted_polys[:emitted_n],
-					limit,
-					seg_dir,
-					runs,
-					run_floor,
-					&run_n,
-					subs_buf,
-					&cur_polys,
-					&next_polys,
-					out_pair_checks,
-				)
-				emitted_n += 1
+				if !can_clip {
+					emit_tri_colored(ov, prev_l, prev_r, cur_r, prev_col, prev_col, col)
+					emit_tri_colored(ov, prev_l, cur_r, cur_l, prev_col, col, col)
+				} else {
+					limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
+					seg_d := p_cur - p_prev
+					seg_len := math.sqrt(seg_d.x * seg_d.x + seg_d.y * seg_d.y)
+					seg_dir :=
+						Vec2{seg_d.x / seg_len, seg_d.y / seg_len} if seg_len > 1e-6 else dir
+					qp := [4]Vec2{prev_l, prev_r, cur_r, cur_l}
+					qc := [4]Color{prev_col, prev_col, col, col}
+					emitted_polys[emitted_n] = emit_poly(
+						ov,
+						qp[:],
+						qc[:],
+						emitted_polys[:emitted_n],
+						limit,
+						seg_dir,
+						runs,
+						run_floor,
+						&run_n,
+						subs_buf,
+						&cur_polys,
+						&next_polys,
+						out_pair_checks,
+					)
+					emitted_n += 1
+				}
 				just_split = false
 			}
 			prev_l, prev_r = cur_l, cur_r
