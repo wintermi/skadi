@@ -83,7 +83,7 @@ make_packed_disc_texture :: proc(n: int) -> (sheet: skadi.Texture, sub: skadi.Te
 
 	opts := skadi.Texture_Options {
 		filter      = .Linear,
-		mipmaps     = true,
+		mipmaps     = false,
 		flipped     = false,
 		premultiply = true,
 	}

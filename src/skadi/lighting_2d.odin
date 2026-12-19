@@ -464,16 +464,26 @@ lighting_2d_set_sprite_tint :: proc(sp: Sprite, tint: Color) {
 	lighting_2d_set_sprite_vec4_attr(sp, "a_tint", lighting_2d_tint_delta_vec4(tint))
 }
 
+// Default options for packed albedo+normal sheets: disables mipmaps so lower mip levels never
+// average the albedo and normal halves together across the center seam.
+LIGHTING_2D_PACKED_TEXTURE_OPTIONS :: Texture_Options {
+	filter      = .Linear,
+	mipmaps     = false,
+	flipped     = true,
+	premultiply = true,
+}
+
 // Packs straight RGBA8 `albedo_rgba` (left half, premultiplied when `opts.premultiply` is true)
 // and straight RGBA8 `normal_rgba` (right half, un-premultiplied with opaque alpha so edge
 // normals never darken) into one 2*width x height sheet for Lighting_2D (`normal_uv_offset = {0.5, 0}`).
-// Returns the owning sheet and the albedo sub-texture (horizontally inset by `inset_px` for seamless tiling).
+// Returns the owning sheet and the albedo sub-texture (horizontally inset by `inset_px`, defaulting
+// to 0.5 px so linear filtering cannot sample across the albedo/normal seam).
 lighting_2d_create_packed_texture :: proc(
 	albedo_rgba: []u8,
 	normal_rgba: []u8,
 	width, height: int,
-	opts := TEXTURE_OPTIONS_PNG_DEFAULT,
-	inset_px: f64 = 0,
+	opts := LIGHTING_2D_PACKED_TEXTURE_OPTIONS,
+	inset_px: f64 = 0.5,
 ) -> (
 	sheet: Texture,
 	albedo_sub: Texture,

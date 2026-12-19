@@ -5845,6 +5845,61 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		semi_red_px[2] > 90 &&
 		semi_red_px[2] < 170,
 	)
+
+	// Default packed texture options (linear filtering, no mipmaps, 0.5 px inset) must not bleed
+	// opaque normal-map pixels into transparent albedo edges under magnification or minification.
+	node_remove_from_parent(direct)
+	clear_albedo: [8 * 8 * 4]u8
+	edge_sheet, edge_sub, edge_ok := lighting_2d_create_packed_texture(
+		clear_albedo[:],
+		normal_ref_px[:],
+		8,
+		8,
+	)
+	testing.expect(t, edge_ok)
+	defer texture_destroy(&edge_sheet)
+	defer texture_destroy(&edge_sub)
+
+	edge_sp := sprite_create_texture_sized(edge_sub, COLOR_WHITE, {16, 16})
+	defer node_destroy(&edge_sp)
+	node_set_position(edge_sp, {32, 32})
+	sprite_set_shader(edge_sp, lighting_2d_shader(l))
+	lighting_2d_set_sprite_tint(edge_sp, COLOR_WHITE)
+	node_add_child(sc, edge_sp)
+
+	render_pixel :: proc(
+		ren: Renderer,
+		queue: ^MTL.CommandQueue,
+		out_tex: ^MTL.Texture,
+		t_sec: f64,
+		x, y_up: int,
+	) -> [4]u8 {
+		renderer_update(ren, t_sec)
+		out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+		att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+		att->setTexture(out_tex)
+		att->setLoadAction(.Clear)
+		att->setStoreAction(.Store)
+		att->setClearColor(MTL.ClearColor{0, 0, 0, 1})
+		cmd := queue->commandBuffer()
+		renderer_render(ren, Rect{0, 0, 64, 64}, cmd, out_pass)
+		cmd->commit()
+		cmd->waitUntilCompleted()
+		px: [64 * 64 * 4]u8
+		out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+		row := 63 - y_up
+		ci := (row * 64 + x) * 4
+		return {px[ci + 0], px[ci + 1], px[ci + 2], px[ci + 3]}
+	}
+
+	// 16x16 magnified sprite spans x in [24..39]; rightmost fragment must stay completely clear.
+	mag_right := render_pixel(ren, queue, out_tex, 0.080, 39, 32)
+	testing.expect(t, mag_right[0] < 5 && mag_right[1] < 5 && mag_right[2] < 5)
+
+	// 4x4 minified sprite spans x in [30..33]; no mipmap bleed across the albedo/normal seam.
+	sprite_set_size(edge_sp, {4, 4})
+	min_right := render_pixel(ren, queue, out_tex, 0.088, 33, 32)
+	testing.expect(t, min_right[0] < 5 && min_right[1] < 5 && min_right[2] < 5)
 }
 
 @(test)
