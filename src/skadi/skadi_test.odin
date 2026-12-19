@@ -7103,6 +7103,57 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	)
 	testing.expectf(t, rt_max <= 134, "retraced ribbon double-blended: max=%d", rt_max)
 
+	// 5q. Widening oscillating ribbon (with round caps) retires subsumed earlier segments
+	// while preserving uniform single-layer alpha across the widened body and caps.
+	widen_gpu_pts: [10]Vec2
+	for i in 0 ..< len(widen_gpu_pts) {
+		widen_gpu_pts[i] = {16, 32} if i % 2 == 0 else {48, 32}
+	}
+	cmd_wg := queue->commandBuffer()
+	testing.expect(t, cmd_wg != nil)
+	enc_wg := cmd_wg->renderCommandEncoderWithDescriptor(clear_pass)
+	enc_wg->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, widen_gpu_pts[:], 4, 16, half_white, half_white, round_caps = true)
+	testing.expect(t, overlay_encode(ov, cmd_wg, out_tex))
+	cmd_wg->commit()
+	cmd_wg->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	wg_center := at_yup(px[:], 32, 32)
+	wg_wide := at_yup(px[:], 32, 38)
+	wg_cap := at_yup(px[:], 52, 32)
+	wg_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > wg_max {
+				wg_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		wg_center[0] >= 122 && wg_center[0] <= 134,
+		"widening oscillating center wrong opacity: got %d",
+		wg_center[0],
+	)
+	testing.expectf(
+		t,
+		wg_wide[0] >= 122 && wg_wide[0] <= 134,
+		"widening oscillating outer strip missing or double-blended: got %d",
+		wg_wide[0],
+	)
+	testing.expectf(
+		t,
+		wg_cap[0] >= 122 && wg_cap[0] <= 134,
+		"widening oscillating end cap wrong opacity: got %d",
+		wg_cap[0],
+	)
+	testing.expectf(t, wg_max <= 134, "widening oscillating ribbon double-blended: max=%d", wg_max)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
@@ -7451,17 +7502,19 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		pts:        []Vec2,
 		verts:      []Overlay_Vertex,
 		width:      f64,
+		end_width:  f64,
 		out_vtxs:   int,
 		out_checks: int,
 	}
 	run_ribbon :: proc(w: ^Work) {
 		ov: Overlay
 		ov.vertices = w.verts
+		ew := w.end_width if w.end_width > 0 else w.width
 		overlay_ribbon_tapered_impl(
 			&ov,
 			w.pts,
 			w.width,
-			w.width,
+			ew,
 			COLOR_RED,
 			COLOR_BLUE,
 			round_caps = false,
@@ -7735,6 +7788,28 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		w_osc.out_checks <= 20000,
 		"oscillating fully-clipped ribbon performed quadratic pair checks: %d",
 		w_osc.out_checks,
+	)
+
+	// 1h. Widening trail oscillating between two points must retire fully subsumed earlier
+	// segments from the overlap forest so pair checks stay O(N log N) instead of O(N^2).
+	widen_osc_pts := make([]Vec2, 1000)
+	defer delete(widen_osc_pts)
+	for i in 0 ..< len(widen_osc_pts) {
+		widen_osc_pts[i] = {0.0, 0.0} if i % 2 == 0 else {20.0, 0.0}
+	}
+	w_widen_osc := Work {
+		pts       = widen_osc_pts,
+		verts     = diag_verts,
+		width     = 2.0,
+		end_width = 12.0,
+	}
+	run_ribbon(&w_widen_osc)
+	testing.expect(t, w_widen_osc.out_vtxs > 6 && w_widen_osc.out_vtxs % 3 == 0)
+	testing.expectf(
+		t,
+		w_widen_osc.out_checks <= 25000,
+		"widening oscillating ribbon performed quadratic pair checks: %d",
+		w_widen_osc.out_checks,
 	)
 
 	// 2. 500-sample dense incoming leg feeding into a 90-degree split turn so hundreds of

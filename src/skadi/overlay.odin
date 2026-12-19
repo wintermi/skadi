@@ -961,9 +961,10 @@ overlay_ribbon_tapered_impl :: proc(
 		min_x, max_x, min_y, max_y: f64,
 	}
 	Emitted_Poly :: struct {
-		q:    [4]Vec2,
-		n:    int,
-		aabb: AABB,
+		q:       [4]Vec2,
+		n:       int,
+		aabb:    AABB,
+		retired: bool,
 	}
 	OBB :: struct {
 		center: Vec2,
@@ -972,13 +973,15 @@ overlay_ribbon_tapered_impl :: proc(
 		half_v: f64,
 	}
 	OBB_Node :: struct {
-		obb:    OBB,
-		aabb:   AABB,
-		start:  int, // inclusive index in emitted_polys
-		end:    int, // exclusive index in emitted_polys
-		left:   int, // -1 for leaf
-		right:  int,
-		height: int,
+		obb:        OBB,
+		aabb:       AABB,
+		start:      int, // inclusive index in emitted_polys
+		end:        int, // exclusive index in emitted_polys
+		left:       int, // -1 for leaf
+		right:      int,
+		parent:     int, // -1 for root
+		live_count: int, // non-retired leaves in this subtree
+		height:     int,
 	}
 	OBB_Forest :: struct {
 		nodes:  []OBB_Node,
@@ -1020,22 +1023,31 @@ overlay_ribbon_tapered_impl :: proc(
 		dlen := math.sqrt(dir.x * dir.x + dir.y * dir.y)
 		u := Vec2{dir.x / dlen, dir.y / dlen} if dlen > 1e-9 else Vec2{1, 0}
 		v := Vec2{-u.y, u.x}
-		first := emitted[start].q[0]
-		min_u := first.x * u.x + first.y * u.y
-		max_u := min_u
-		min_v := first.x * v.x + first.y * v.y
-		max_v := min_v
+		has_pt := false
+		min_u, max_u, min_v, max_v: f64
 		for idx in start ..< end {
 			ep := &emitted[idx]
+			if ep.retired {
+				continue
+			}
 			for j in 0 ..< ep.n {
 				p := ep.q[j]
 				pu := p.x * u.x + p.y * u.y
 				pv := p.x * v.x + p.y * v.y
-				min_u = min(min_u, pu)
-				max_u = max(max_u, pu)
-				min_v = min(min_v, pv)
-				max_v = max(max_v, pv)
+				if !has_pt {
+					min_u, max_u = pu, pu
+					min_v, max_v = pv, pv
+					has_pt = true
+				} else {
+					min_u = min(min_u, pu)
+					max_u = max(max_u, pu)
+					min_v = min(min_v, pv)
+					max_v = max(max_v, pv)
+				}
 			}
+		}
+		if !has_pt {
+			return {}
 		}
 		cu := 0.5 * (min_u + max_u)
 		cv := 0.5 * (min_v + max_v)
@@ -1136,6 +1148,35 @@ overlay_ribbon_tapered_impl :: proc(
 	}
 	convex_disjoint :: proc(a: []Vec2, a_cw: bool, b: []Vec2, b_cw: bool) -> bool {
 		return separated_by_edges(a, a_cw, b) || separated_by_edges(b, b_cw, a)
+	}
+	convex_contains_cw :: proc(outer, inner: []Vec2) -> bool {
+		on := len(outer)
+		if on < 3 || len(inner) == 0 {
+			return false
+		}
+		signed2 := 0.0
+		non_degen := 0
+		for i in 0 ..< on {
+			ea := outer[i]
+			eb := outer[(i + 1) % on]
+			signed2 += ea.x * eb.y - eb.x * ea.y
+			dx := eb.x - ea.x
+			dy := eb.y - ea.y
+			scale := math.abs(dx) + math.abs(dy)
+			if scale <= 1e-6 {
+				continue
+			}
+			non_degen += 1
+			ox := -dy
+			oy := dx
+			tol := 1e-7 * scale
+			for v in inner {
+				if (v.x - ea.x) * ox + (v.y - ea.y) * oy > tol {
+					return false
+				}
+			}
+		}
+		return non_degen >= 3 && signed2 < -1e-9
 	}
 	// Iteratively subtracts each convex polygon in `subs` from a convex polygon edge-by-edge using
 	// ping-pong worklists (O(1) stack depth regardless of sample count).
@@ -1281,6 +1322,7 @@ overlay_ribbon_tapered_impl :: proc(
 		seg_dir: Vec2,
 		forest: ^OBB_Forest,
 		subs_buf: []Convex_Sub,
+		sub_leaf_ids: []int,
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
 		pair_checks: ^int,
@@ -1292,7 +1334,8 @@ overlay_ribbon_tapered_impl :: proc(
 			dfs_stack: [32]int
 			for r := forest.root_n - 1; r >= 0; r -= 1 {
 				root_id := forest.roots[r]
-				if forest.nodes[root_id].start >= limit {
+				root := &forest.nodes[root_id]
+				if root.live_count == 0 || root.start >= limit {
 					continue
 				}
 				sp := 0
@@ -1310,19 +1353,23 @@ overlay_ribbon_tapered_impl :: proc(
 					}
 					if node.left < 0 {
 						ep := &emitted[node.start]
-						if !convex_disjoint(pts, true, ep.q[:ep.n], true) {
+						if !ep.retired && !convex_disjoint(pts, true, ep.q[:ep.n], true) {
 							subs_buf[sub_n] = Convex_Sub {
 								poly = ep.q[:ep.n],
 								aabb = ep.aabb,
 								cw   = true,
 							}
+							sub_leaf_ids[sub_n] = nid
 							sub_n += 1
 						}
 					} else {
 						// Push left then right so newer geometry is visited first.
-						dfs_stack[sp] = node.left
-						sp += 1
-						if forest.nodes[node.right].start < limit {
+						if forest.nodes[node.left].live_count > 0 {
+							dfs_stack[sp] = node.left
+							sp += 1
+						}
+						if forest.nodes[node.right].live_count > 0 &&
+						   forest.nodes[node.right].start < limit {
 							dfs_stack[sp] = node.right
 							sp += 1
 						}
@@ -1344,6 +1391,22 @@ overlay_ribbon_tapered_impl :: proc(
 			return false
 		}
 
+		// Retire any earlier overlapping polygon completely contained in this polygon:
+		// their union equals the new polygon alone, so keeping them alive only slows later queries.
+		if ov.vertex_count + 3 <= len(ov.vertices) {
+			for s in 0 ..< sub_n {
+				lid := sub_leaf_ids[s]
+				eidx := forest.nodes[lid].start
+				if !emitted[eidx].retired &&
+				   convex_contains_cw(pts, emitted[eidx].q[:emitted[eidx].n]) {
+					emitted[eidx].retired = true
+					for cur := lid; cur >= 0; cur = forest.nodes[cur].parent {
+						forest.nodes[cur].live_count -= 1
+					}
+				}
+			}
+		}
+
 		emitted_idx := emitted_n^
 		ep := Emitted_Poly {
 			n    = len(pts),
@@ -1357,13 +1420,15 @@ overlay_ribbon_tapered_impl :: proc(
 
 		leaf_id := forest.node_n
 		forest.nodes[leaf_id] = OBB_Node {
-			obb    = q_obb,
-			aabb   = pb,
-			start  = emitted_idx,
-			end    = emitted_idx + 1,
-			left   = -1,
-			right  = -1,
-			height = 0,
+			obb        = q_obb,
+			aabb       = pb,
+			start      = emitted_idx,
+			end        = emitted_idx + 1,
+			left       = -1,
+			right      = -1,
+			parent     = -1,
+			live_count = 1,
+			height     = 0,
 		}
 		forest.node_n += 1
 		forest.roots[forest.root_n] = leaf_id
@@ -1377,20 +1442,37 @@ overlay_ribbon_tapered_impl :: proc(
 			if l_node.height != r_node.height {
 				break
 			}
-			avg_dir := l_node.obb.dir + r_node.obb.dir
-			if avg_dir.x * avg_dir.x + avg_dir.y * avg_dir.y <= 1e-12 {
-				avg_dir = l_node.obb.dir
+			p_live := l_node.live_count + r_node.live_count
+			p_obb: OBB
+			p_aabb: AABB
+			if l_node.live_count == 0 {
+				p_obb = r_node.obb
+				p_aabb = r_node.aabb
+			} else if r_node.live_count == 0 {
+				p_obb = l_node.obb
+				p_aabb = l_node.aabb
+			} else {
+				avg_dir := l_node.obb.dir + r_node.obb.dir
+				if avg_dir.x * avg_dir.x + avg_dir.y * avg_dir.y <= 1e-12 {
+					avg_dir = l_node.obb.dir
+				}
+				p_obb = obb_from_range(emitted, l_node.start, r_node.end, avg_dir)
+				p_aabb = aabb_union(l_node.aabb, r_node.aabb)
 			}
 			p_id := forest.node_n
 			forest.nodes[p_id] = OBB_Node {
-				obb    = obb_from_range(emitted, l_node.start, r_node.end, avg_dir),
-				aabb   = aabb_union(l_node.aabb, r_node.aabb),
-				start  = l_node.start,
-				end    = r_node.end,
-				left   = l_id,
-				right  = r_id,
-				height = l_node.height + 1,
+				obb        = p_obb,
+				aabb       = p_aabb,
+				start      = l_node.start,
+				end        = r_node.end,
+				left       = l_id,
+				right      = r_id,
+				parent     = -1,
+				live_count = p_live,
+				height     = l_node.height + 1,
 			}
+			forest.nodes[l_id].parent = p_id
+			forest.nodes[r_id].parent = p_id
 			forest.node_n += 1
 			forest.roots[forest.root_n - 2] = p_id
 			forest.root_n -= 1
@@ -1529,6 +1611,22 @@ overlay_ribbon_tapered_impl :: proc(
 		delete(heap_subs)
 	}
 
+	stack_sub_leaves: [129]int
+	heap_sub_leaves: []int
+	sub_leaf_ids := stack_sub_leaves[:]
+	if can_clip && max_polys + 1 > len(stack_sub_leaves) {
+		alloc_err: runtime.Allocator_Error
+		heap_sub_leaves, alloc_err = make([]int, max_polys + 1)
+		if alloc_err != nil || len(heap_sub_leaves) < max_polys + 1 {
+			can_clip = false
+		} else {
+			sub_leaf_ids = heap_sub_leaves
+		}
+	}
+	defer if heap_sub_leaves != nil {
+		delete(heap_sub_leaves)
+	}
+
 	stack_nodes: [256]OBB_Node
 	heap_nodes: []OBB_Node
 	forest := OBB_Forest {
@@ -1660,6 +1758,7 @@ overlay_ribbon_tapered_impl :: proc(
 								in_dir,
 								&forest,
 								subs_buf,
+								sub_leaf_ids,
 								&cur_polys,
 								&next_polys,
 								out_pair_checks,
@@ -1693,6 +1792,7 @@ overlay_ribbon_tapered_impl :: proc(
 									in_dir,
 									&forest,
 									subs_buf,
+									sub_leaf_ids,
 									&cur_polys,
 									&next_polys,
 									out_pair_checks,
@@ -1772,6 +1872,7 @@ overlay_ribbon_tapered_impl :: proc(
 						seg_dir,
 						&forest,
 						subs_buf,
+						sub_leaf_ids,
 						&cur_polys,
 						&next_polys,
 						out_pair_checks,
@@ -1811,7 +1912,7 @@ overlay_ribbon_tapered_impl :: proc(
 			}
 			sub_n := 0
 			for i in 1 ..< emitted_n {
-				if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
+				if !emitted_polys[i].retired && aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
 					subs_buf[sub_n] = Convex_Sub {
 						poly = emitted_polys[i].q[:emitted_polys[i].n],
 						aabb = emitted_polys[i].aabb,
@@ -1844,7 +1945,7 @@ overlay_ribbon_tapered_impl :: proc(
 			sub_n := 0
 			end_cap_limit := max(0, emitted_n - 1) if prev_indexed else emitted_n
 			for i in 0 ..< end_cap_limit {
-				if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
+				if !emitted_polys[i].retired && aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
 					subs_buf[sub_n] = Convex_Sub {
 						poly = emitted_polys[i].q[:emitted_polys[i].n],
 						aabb = emitted_polys[i].aabb,
