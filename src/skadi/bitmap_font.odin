@@ -458,8 +458,53 @@ bitmap_font_emit_outlined :: proc(
 	z_position := 0.0,
 	outline_copies := 8,
 ) -> int {
-	if font == nil || pool == nil || !is_positive_finite(size) || len(text) == 0 {
+	return bitmap_font_emit_outlined_impl(
+		font,
+		pool,
+		text,
+		position,
+		size,
+		color,
+		outline_color,
+		outline_radius,
+		align,
+		tracking,
+		pixel_scale,
+		z_position,
+		outline_copies,
+		nil,
+	)
+}
+
+@(private)
+bitmap_font_emit_outlined_impl :: proc(
+	font: ^Bitmap_Font,
+	pool: ^Sprite_Pool,
+	text: string,
+	position: Vec2,
+	size: f64,
+	color: Color,
+	outline_color: Color,
+	outline_radius: f64,
+	align := Bitmap_Text_Align.Left,
+	tracking := 0.0,
+	pixel_scale := 1.0,
+	z_position := 0.0,
+	outline_copies := 8,
+	out_passes: ^int = nil,
+) -> int {
+	if out_passes != nil {
+		out_passes^ = 0
+	}
+	if font == nil ||
+	   pool == nil ||
+	   !is_positive_finite(size) ||
+	   len(text) == 0 ||
+	   pool.active >= len(pool.slots) {
 		return 0
+	}
+	if out_passes != nil {
+		out_passes^ += 1
 	}
 	total := bitmap_font_emit(
 		font,
@@ -473,11 +518,20 @@ bitmap_font_emit_outlined :: proc(
 		pixel_scale,
 		z_position,
 	)
-	if outline_copies > 0 && is_positive_finite(outline_radius) {
+	if total > 0 &&
+	   outline_copies > 0 &&
+	   is_positive_finite(outline_radius) &&
+	   pool.active < len(pool.slots) {
 		for i in 0 ..< outline_copies {
+			if pool.active >= len(pool.slots) {
+				break
+			}
+			if out_passes != nil {
+				out_passes^ += 1
+			}
 			ang := f64(i) * math.TAU / f64(outline_copies)
 			off := Vec2{math.cos(ang), math.sin(ang)} * outline_radius
-			total += bitmap_font_emit(
+			emitted := bitmap_font_emit(
 				font,
 				pool,
 				text,
@@ -489,6 +543,10 @@ bitmap_font_emit_outlined :: proc(
 				pixel_scale,
 				z_position - 0.001,
 			)
+			total += emitted
+			if emitted == 0 {
+				break
+			}
 		}
 	}
 	return total

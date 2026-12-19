@@ -10852,6 +10852,79 @@ test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, fg_count, 1)
 	testing.expect_value(t, outline_count, 7)
+
+	// Once the pool fills (or foreground emits nothing), outline copies must exit immediately
+	// instead of repeatedly re-measuring and scanning text for every remaining copy.
+	full_passes := 0
+	sprite_pool_begin_frame(tight)
+	testing.expect_value(
+		t,
+		bitmap_font_emit_outlined_impl(
+			font,
+			tight,
+			"ABCDE",
+			{100, 50},
+			16.0,
+			COLOR_YELLOW,
+			COLOR_BLACK,
+			2.0,
+			.Center,
+			z_position = 10.0,
+			outline_copies = 24,
+			out_passes = &full_passes,
+		),
+		10,
+	)
+	// Capacity 10 holds 5 foreground glyphs + 1 outline pass (5 glyphs); loop must stop after
+	// 2 passes rather than scanning all 25.
+	testing.expect_value(t, full_passes, 2)
+
+	// Emitting into an already-full pool must not scan any outline copies.
+	zero_passes := 0
+	testing.expect_value(
+		t,
+		bitmap_font_emit_outlined_impl(
+			font,
+			tight,
+			"ABCDE",
+			{100, 50},
+			16.0,
+			COLOR_YELLOW,
+			COLOR_BLACK,
+			2.0,
+			.Center,
+			z_position = 10.0,
+			outline_copies = 24,
+			out_passes = &zero_passes,
+		),
+		0,
+	)
+	testing.expect_value(t, zero_passes, 0)
+	sprite_pool_end_frame(tight)
+
+	// Whitespace-only text emits no foreground glyphs and must skip outline copies.
+	ws_passes := 0
+	sprite_pool_begin_frame(tight)
+	testing.expect_value(
+		t,
+		bitmap_font_emit_outlined_impl(
+			font,
+			tight,
+			"   ",
+			{100, 50},
+			16.0,
+			COLOR_YELLOW,
+			COLOR_BLACK,
+			2.0,
+			.Center,
+			z_position = 10.0,
+			outline_copies = 8,
+			out_passes = &ws_passes,
+		),
+		0,
+	)
+	testing.expect_value(t, ws_passes, 1)
+	sprite_pool_end_frame(tight)
 }
 
 @(test)
