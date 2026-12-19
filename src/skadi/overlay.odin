@@ -1956,8 +1956,8 @@ overlay_ribbon_tapered_impl :: proc(
 			}
 			cap_d := last_pt - first_pt
 			cap_r := first_half + last_half
-			if emitted_n >= 2 &&
-			   start_cap_n >= 3 &&
+			if start_cap_n >= 3 &&
+			   sub_n < len(subs_buf) &&
 			   cap_d.x * cap_d.x + cap_d.y * cap_d.y < cap_r * cap_r {
 				subs_buf[sub_n] = Convex_Sub {
 					poly = start_cap_poly[:start_cap_n],

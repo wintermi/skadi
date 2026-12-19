@@ -7154,6 +7154,47 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	)
 	testing.expectf(t, wg_max <= 134, "widening oscillating ribbon double-blended: max=%d", wg_max)
 
+	// 5r. Constant-width A->B->A retrace with round caps leaves emitted_n == 1 (return leg fully
+	// clipped), yet start and end caps coincide at A and must not double-blend.
+	aba_pts := [3]Vec2{{16, 32}, {48, 32}, {16, 32}}
+	cmd_aba := queue->commandBuffer()
+	testing.expect(t, cmd_aba != nil)
+	enc_aba := cmd_aba->renderCommandEncoderWithDescriptor(clear_pass)
+	enc_aba->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, aba_pts[:], 16, 16, half_white, half_white, round_caps = true)
+	testing.expect(t, overlay_encode(ov, cmd_aba, out_tex))
+	cmd_aba->commit()
+	cmd_aba->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	aba_cap := at_yup(px[:], 11, 32)
+	aba_body := at_yup(px[:], 32, 32)
+	aba_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > aba_max {
+				aba_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		aba_cap[0] >= 122 && aba_cap[0] <= 134,
+		"retraced A->B->A coincident cap double-blended at (11,32): got %d",
+		aba_cap[0],
+	)
+	testing.expectf(
+		t,
+		aba_body[0] >= 122 && aba_body[0] <= 134,
+		"retraced A->B->A body wrong opacity at (32,32): got %d",
+		aba_body[0],
+	)
+	testing.expectf(t, aba_max <= 134, "retraced A->B->A ribbon double-blended: max=%d", aba_max)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
