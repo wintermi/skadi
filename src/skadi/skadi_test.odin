@@ -6949,6 +6949,52 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		thread.destroy(t1)
 	}
 	testing.expect_value(t, w1.out_vtxs, 2499 * 6)
+	testing.expectf(
+		t,
+		overlay_ribbon_pair_checks_last <= len(diag_pts),
+		"2500-point diagonal trail performed quadratic pair checks: %d",
+		overlay_ribbon_pair_checks_last,
+	)
+
+	// 1b. Early-stop once the vertex buffer is full instead of continuing clipping work.
+	tiny_verts: [12]Overlay_Vertex
+	w_full := Work {
+		pts   = diag_pts,
+		verts = tiny_verts[:],
+		width = 40.0,
+	}
+	run_ribbon(&w_full)
+	testing.expect_value(t, w_full.out_vtxs, 12)
+	testing.expectf(
+		t,
+		overlay_ribbon_pair_checks_last <= 8,
+		"full vertex buffer kept scanning pairs: %d",
+		overlay_ribbon_pair_checks_last,
+	)
+
+	// 1c. L-shaped monotone trail (500 +X samples then 500 +Y samples) must stay linear via
+	// prefix_aabb pruning after clearing the bend.
+	l_pts := make([]Vec2, 1001)
+	defer delete(l_pts)
+	for i in 0 ..= 500 {
+		l_pts[i] = {f64(i) * 2.0, 0.0}
+	}
+	for i in 1 ..= 500 {
+		l_pts[500 + i] = {1000.0, f64(i) * 2.0}
+	}
+	w_l := Work {
+		pts   = l_pts,
+		verts = diag_verts,
+		width = 10.0,
+	}
+	run_ribbon(&w_l)
+	testing.expect(t, w_l.out_vtxs >= 1000 * 6)
+	testing.expectf(
+		t,
+		overlay_ribbon_pair_checks_last <= 5000,
+		"L-shaped trail performed quadratic pair checks: %d",
+		overlay_ribbon_pair_checks_last,
+	)
 
 	// 2. 500-sample dense incoming leg feeding into a 90-degree split turn so hundreds of
 	// segments genuinely overlap the outgoing quad and exercise the iterative clipping worklist.
