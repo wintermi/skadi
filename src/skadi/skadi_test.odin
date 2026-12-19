@@ -6110,11 +6110,21 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 	// 3. Reentrant destroy without an extra external retain must defer final AVAudioEngine
 	// deallocation off the notification handler and onto a background queue without leaking.
 	Dealloc_State :: struct {
+		ref_count:   i32,
 		notify_tid:  int,
 		in_callback: bool,
 		dealloc_cb:  bool,
 		same_thread: bool,
 		deallocated: bool,
+	}
+	dealloc_state_release :: proc "c" (s: ^Dealloc_State) {
+		if s == nil {
+			return
+		}
+		if sync.atomic_sub_explicit(&s.ref_count, 1, .Acq_Rel) == 1 {
+			context = runtime.default_context()
+			free(s, runtime.heap_allocator())
+		}
 	}
 	Dealloc_Probe_Ivars :: struct {
 		state: ^Dealloc_State,
@@ -6123,13 +6133,12 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 		on_dealloc :: proc "c" (self: ObjC.id, cmd: ObjC.SEL) {
 			context = runtime.default_context()
 			ivars := (^Dealloc_Probe_Ivars)(ObjC.object_getIndexedIvars(self))
-			if ivars.state != nil {
-				ivars.state.dealloc_cb = sync.atomic_load_explicit(
-					&ivars.state.in_callback,
-					.Acquire,
-				)
-				ivars.state.same_thread = sync.current_thread_id() == ivars.state.notify_tid
-				sync.atomic_store_explicit(&ivars.state.deallocated, true, .Release)
+			if s := ivars.state; s != nil {
+				ivars.state = nil
+				s.dealloc_cb = sync.atomic_load_explicit(&s.in_callback, .Acquire)
+				s.same_thread = sync.current_thread_id() == s.notify_tid
+				sync.atomic_store_explicit(&s.deallocated, true, .Release)
+				dealloc_state_release(s)
 			}
 			sup := ObjC.objc_super {
 				receiver    = self,
@@ -6160,15 +6169,23 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 	testing.expect(t, audio_engine_enable_offline(eng2, 48000, 2, 512))
 	testing.expect(t, audio_engine_start(eng2))
 
-	state := Dealloc_State {
-		notify_tid = sync.current_thread_id(),
-	}
+	// Share heap-backed state between the test and the probe so a delayed background release
+	// cannot touch a dead stack frame if the timeout expires first.
+	state, state_err := new(Dealloc_State, runtime.heap_allocator())
+	testing.expect(t, state_err == nil && state != nil)
+	state.ref_count = 1
+	state.notify_tid = sync.current_thread_id()
+	defer dealloc_state_release(state)
+
 	probe_key: u8
 	probe := (^NS.Object)(ObjC.class_createInstance(probe_class(), size_of(Dealloc_Probe_Ivars)))
 	testing.expect(t, probe != nil)
-	(^Dealloc_Probe_Ivars)(ObjC.object_getIndexedIvars(probe)).state = &state
-	ObjC.objc_setAssociatedObject(eng2.raw, &probe_key, probe, .Retain)
-	probe->release()
+	if probe != nil {
+		sync.atomic_add_explicit(&state.ref_count, 1, .Relaxed)
+		(^Dealloc_Probe_Ivars)(ObjC.object_getIndexedIvars(probe)).state = state
+		ObjC.objc_setAssociatedObject(eng2.raw, &probe_key, probe, .Retain)
+		probe->release()
+	}
 
 	Destroy_Capture :: struct {
 		calls:   int,
@@ -6177,7 +6194,7 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 	}
 	cap2 := Destroy_Capture {
 		eng_ptr = &eng2,
-		state   = &state,
+		state   = state,
 	}
 	audio_engine_set_config_change_callback(
 		eng2,
