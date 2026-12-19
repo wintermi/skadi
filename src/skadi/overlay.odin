@@ -794,13 +794,19 @@ overlay_rounded_rect :: proc(
 				prev = pt
 				has_first = true
 			} else {
-				overlay_triangle(ov, center, prev, pt, color)
-				prev = pt
+				d := pt - prev
+				if d.x * d.x + d.y * d.y > 1e-12 {
+					overlay_triangle(ov, center, prev, pt, color)
+					prev = pt
+				}
 			}
 		}
 	}
 	if has_first {
-		overlay_triangle(ov, center, prev, first, color)
+		d := first - prev
+		if d.x * d.x + d.y * d.y > 1e-12 {
+			overlay_triangle(ov, center, prev, first, color)
+		}
 	}
 }
 

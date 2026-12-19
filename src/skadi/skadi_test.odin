@@ -7316,6 +7316,50 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	filled_ov24.vertices = filled_v24[:]
 	overlay_arc(&filled_ov24, {0, 0}, 0, 10, 0, math.PI, COLOR_WHITE, segments = 8)
 	testing.expect_value(t, filled_ov24.vertex_count, 12)
+
+	// Fully rounded rectangle (10x10, radius 5, 1 segment/corner) has 4 distinct corners
+	// (4 triangles = 12 verts) and must skip coincident corner/closing edges.
+	rr_v12: [12]Overlay_Vertex
+	rr_ov12: Overlay
+	rr_ov12.vertices = rr_v12[:]
+	overlay_rounded_rect(&rr_ov12, {0, 0, 10, 10}, 5, COLOR_WHITE, corner_segments = 1)
+	testing.expect_value(t, rr_ov12.vertex_count, 12)
+	rr_min_x, rr_max_x := max(f64), min(f64)
+	rr_min_y, rr_max_y := max(f64), min(f64)
+	for i := 0; i + 2 < rr_ov12.vertex_count; i += 3 {
+		a := rr_v12[i + 0].pos
+		b := rr_v12[i + 1].pos
+		c := rr_v12[i + 2].pos
+		cross := f64(b.x - a.x) * f64(c.y - a.y) - f64(b.y - a.y) * f64(c.x - a.x)
+		testing.expectf(
+			t,
+			math.abs(cross) > 1e-4,
+			"overlay_rounded_rect emitted collapsed triangle at %d (cross=%f)",
+			i,
+			cross,
+		)
+		for p in ([3][2]f32{a, b, c}) {
+			rr_min_x = min(rr_min_x, f64(p.x))
+			rr_max_x = max(rr_max_x, f64(p.x))
+			rr_min_y = min(rr_min_y, f64(p.y))
+			rr_max_y = max(rr_max_y, f64(p.y))
+		}
+	}
+	testing.expectf(
+		t,
+		rr_min_x < 0.1 && rr_max_x > 9.9 && rr_min_y < 0.1 && rr_max_y > 9.9,
+		"fully rounded 10x10 rect truncated: x=[%f..%f] y=[%f..%f]",
+		rr_min_x,
+		rr_max_x,
+		rr_min_y,
+		rr_max_y,
+	)
+
+	rr_v24: [24]Overlay_Vertex
+	rr_ov24: Overlay
+	rr_ov24.vertices = rr_v24[:]
+	overlay_rounded_rect(&rr_ov24, {0, 0, 10, 10}, 5, COLOR_WHITE, corner_segments = 1)
+	testing.expect_value(t, rr_ov24.vertex_count, 12)
 }
 
 @(test)
