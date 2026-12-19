@@ -10585,8 +10585,13 @@ test_audio_engine_cancelled_external_replacement_drains_active_same_owner :: pro
 			return
 		}
 
-		// Give both cancelled replacements a moment to return prematurely if broken.
-		time.sleep(20 * time.Millisecond)
+		// Wait until both cancelled/post-closing replacements are blocked draining the callback.
+		d3 := time.tick_now()
+		for audio_engine_config_observer_draining_setters(raw_ref) < 2 &&
+		    time.tick_since(d3) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect_value(t, audio_engine_config_observer_draining_setters(raw_ref), 2)
 		testing.expect(
 			t,
 			!sync.atomic_load_explicit(&st.replace_done, .Acquire),
@@ -10608,6 +10613,7 @@ test_audio_engine_cancelled_external_replacement_drains_active_same_owner :: pro
 			t_early,
 		)
 
+		testing.expect_value(t, audio_engine_config_observer_draining_setters(raw_ref), 0)
 		testing.expect(t, sync.atomic_load_explicit(&st.cb_finished, .Acquire))
 		testing.expect(t, sync.atomic_load_explicit(&st.replace_done, .Acquire))
 		testing.expect(t, sync.atomic_load_explicit(&st.replace_saw_cb_finished, .Acquire))
@@ -10765,7 +10771,12 @@ test_audio_engine_cancelled_external_replacement_drains_active_same_owner :: pro
 			return
 		}
 
-		time.sleep(20 * time.Millisecond)
+		d3 := time.tick_now()
+		for audio_engine_config_observer_draining_setters(raw_ref) < 2 &&
+		    time.tick_since(d3) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect_value(t, audio_engine_config_observer_draining_setters(raw_ref), 2)
 		testing.expect(
 			t,
 			!sync.atomic_load_explicit(&st.replace_done, .Acquire),
@@ -10787,6 +10798,7 @@ test_audio_engine_cancelled_external_replacement_drains_active_same_owner :: pro
 			t_early,
 		)
 
+		testing.expect_value(t, audio_engine_config_observer_draining_setters(raw_ref), 0)
 		testing.expect(t, sync.atomic_load_explicit(&st.cb_finished, .Acquire))
 		testing.expect(t, sync.atomic_load_explicit(&st.replace_done, .Acquire))
 		testing.expect(t, sync.atomic_load_explicit(&st.replace_saw_cb_finished, .Acquire))

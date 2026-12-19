@@ -252,10 +252,12 @@ audio_engine_set_config_change_callback :: proc(
 					(audio_config_observer_has_active_owner_locked(ivars, eng.owner_id) if ivars.shared else (ivars.delivery_depth > 0))
 				if need_drain {
 					existing->retain()
+					ivars.draining_setters += 1
 					sync.mutex_unlock(&audio_config_observer_mutex)
 					for (audio_config_observer_has_active_owner_locked(ivars, eng.owner_id) if ivars.shared else (ivars.delivery_depth > 0)) {
 						sync.cond_wait(&ivars.cond, &ivars.lock)
 					}
+					ivars.draining_setters -= 1
 					sync.mutex_unlock(&ivars.lock)
 					existing->release()
 				} else {
@@ -356,11 +358,15 @@ audio_engine_set_config_change_callback :: proc(
 						// not match `has_active_owner` and return immediately without waiting.
 						need_drain :=
 							audio_config_observer_has_active_owner_locked(ivars, eng.owner_id) if ivars.shared else (ivars.delivery_depth > 0)
+						if need_drain {
+							ivars.draining_setters += 1
+						}
 						sync.mutex_unlock(&audio_config_observer_mutex)
 						if need_drain {
 							for (audio_config_observer_has_active_owner_locked(ivars, eng.owner_id) if ivars.shared else (ivars.delivery_depth > 0)) {
 								sync.cond_wait(&ivars.cond, &ivars.lock)
 							}
+							ivars.draining_setters -= 1
 						}
 						sync.mutex_unlock(&ivars.lock)
 						if remove_obs {
@@ -1461,6 +1467,7 @@ Audio_Config_Observer_Ivars :: struct {
 	delivery_tid:         int,
 	delivery_depth:       int,
 	pending_setters:      int,
+	draining_setters:     int,
 	pending_setters_head: ^Audio_Config_Pending_Setter,
 	active_frame:         ^Audio_Config_Active_Frame,
 	engine:               ^AV.AudioEngine,
@@ -1910,6 +1917,24 @@ audio_engine_config_observer_pending_setters :: proc(raw: ^AV.AudioEngine) -> in
 	sync.mutex_lock(&ivars.lock)
 	defer sync.mutex_unlock(&ivars.lock)
 	return ivars.pending_setters
+}
+
+@(private)
+audio_engine_config_observer_draining_setters :: proc(raw: ^AV.AudioEngine) -> int {
+	if raw == nil {
+		return 0
+	}
+	scoped_autoreleasepool()
+	sync.mutex_lock(&audio_config_observer_mutex)
+	defer sync.mutex_unlock(&audio_config_observer_mutex)
+	existing := audio_engine_get_config_observer_locked(raw)
+	if existing == nil {
+		return 0
+	}
+	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
+	sync.mutex_lock(&ivars.lock)
+	defer sync.mutex_unlock(&ivars.lock)
+	return ivars.draining_setters
 }
 
 @(private)
