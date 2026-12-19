@@ -6752,6 +6752,45 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		testing.expectf(t, p_max <= 134, "near-reversal[%d] double-blended: max=%d", ci, p_max)
 	}
 
+	// 5n. An exact foldback must exempt only the retraced segment while preserving earlier
+	// geometry so a subsequent leg crossing an earlier segment near (36,16) does not double-blend.
+	post_rev_pts := [5]Vec2{{4, 16}, {48, 16}, {48, 56}, {48, 36}, {28, 2}}
+	cmd_pr := queue->commandBuffer()
+	testing.expect(t, cmd_pr != nil)
+	enc_pr := cmd_pr->renderCommandEncoderWithDescriptor(clear_pass)
+	enc_pr->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, post_rev_pts[:], 8, 8, half_white, half_white, round_caps = false)
+	testing.expect(t, overlay_encode(ov, cmd_pr, out_tex))
+	cmd_pr->commit()
+	cmd_pr->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	pr_cross := at_yup(px[:], 36, 16)
+	pr_cross_max: u8 = 0
+	for y in 0 ..< 32 {
+		for x in 0 ..< 42 {
+			v := at_yup(px[:], x, y)[0]
+			if v > pr_cross_max {
+				pr_cross_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		pr_cross[0] >= 122 && pr_cross[0] <= 134,
+		"post-reversal crossing double-blended at (36,16): got %d",
+		pr_cross[0],
+	)
+	testing.expectf(
+		t,
+		pr_cross_max <= 134,
+		"post-reversal crossing region double-blended: max=%d",
+		pr_cross_max,
+	)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)

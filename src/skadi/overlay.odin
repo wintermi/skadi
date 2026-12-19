@@ -1163,7 +1163,7 @@ overlay_ribbon_tapered_impl :: proc(
 		}
 	}
 	// Emits a CW convex polygon (3-vert bevel triangle or 4-vert body quad) clipped against
-	// every earlier emitted polygon in `clip_floor ..< limit` that intersects it.
+	// every earlier emitted polygon in `0 ..< limit` that intersects it.
 	// Groups history into piecewise-monotone runs (`Mono_Run`) so trails that bend into a new
 	// travel direction prune non-overlapping runs via `prefix_aabb`/`aabb` and prune within each
 	// run along that run's own direction `run.dir` in O(1).
@@ -1175,7 +1175,6 @@ overlay_ribbon_tapered_impl :: proc(
 		limit: int,
 		seg_dir: Vec2,
 		runs: []Mono_Run,
-		run_floor: int,
 		run_n: ^int,
 		subs_buf: []Convex_Sub,
 		cur_polys: ^[dynamic]Clip_Poly,
@@ -1184,7 +1183,7 @@ overlay_ribbon_tapered_impl :: proc(
 	) -> Emitted_Poly {
 		pb := poly_aabb(pts)
 		sub_n := 0
-		for r := run_n^ - 1; r >= run_floor; r -= 1 {
+		for r := run_n^ - 1; r >= 0; r -= 1 {
 			run := runs[r]
 			if !aabb_overlaps(pb, run.prefix_aabb) {
 				break
@@ -1225,7 +1224,7 @@ overlay_ribbon_tapered_impl :: proc(
 
 		emitted_idx := len(emitted)
 		start_new :=
-			run_n^ == run_floor ||
+			run_n^ == 0 ||
 			seg_dir.x * runs[run_n^ - 1].dir.x + seg_dir.y * runs[run_n^ - 1].dir.y < 0.85
 		run_dir := seg_dir if start_new else runs[run_n^ - 1].dir
 		poly_max_proj := pts[0].x * run_dir.x + pts[0].y * run_dir.y
@@ -1234,8 +1233,7 @@ overlay_ribbon_tapered_impl :: proc(
 		}
 		run_prefix_max := poly_max_proj
 		if start_new {
-			prefix_aabb :=
-				pb if run_n^ == run_floor else aabb_union(runs[run_n^ - 1].prefix_aabb, pb)
+			prefix_aabb := pb if run_n^ == 0 else aabb_union(runs[run_n^ - 1].prefix_aabb, pb)
 			runs[run_n^] = Mono_Run {
 				start       = emitted_idx,
 				end         = emitted_idx + 1,
@@ -1407,14 +1405,12 @@ overlay_ribbon_tapered_impl :: proc(
 		delete(heap_runs)
 	}
 	run_n := 0
-	run_floor := 0
 
 	cur_polys: [dynamic]Clip_Poly
 	next_polys: [dynamic]Clip_Poly
 	defer delete(cur_polys)
 	defer delete(next_polys)
 
-	clip_floor := 0
 	just_split := false
 
 	p_prev: Vec2
@@ -1506,7 +1502,7 @@ overlay_ribbon_tapered_impl :: proc(
 							emit_tri_colored(ov, prev_l, prev_r, in_r, prev_col, prev_col, col)
 							emit_tri_colored(ov, prev_l, in_r, in_l, prev_col, col, col)
 						} else {
-							limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
+							limit := emitted_n if just_split else max(0, emitted_n - 1)
 							qp := [4]Vec2{prev_l, prev_r, in_r, in_l}
 							qc := [4]Color{prev_col, prev_col, col, col}
 							emitted_polys[emitted_n] = emit_poly(
@@ -1517,7 +1513,6 @@ overlay_ribbon_tapered_impl :: proc(
 								limit,
 								in_dir,
 								runs,
-								run_floor,
 								&run_n,
 								subs_buf,
 								&cur_polys,
@@ -1533,6 +1528,8 @@ overlay_ribbon_tapered_impl :: proc(
 					out_r := p_cur + out_n
 					// For non-foldback splits, fill the outside corner with a clipped bevel
 					// triangle and record it so later segments and caps clip against it too.
+					// Exact foldbacks leave `just_split = false` so only the immediately retraced
+					// segment is skipped while earlier segments remain active for crossings.
 					if has_prev && !is_foldback && half > 0 {
 						turn := in_dir.x * out_dir.y - in_dir.y * out_dir.x
 						if turn > 1e-9 || turn < -1e-9 {
@@ -1550,7 +1547,6 @@ overlay_ribbon_tapered_impl :: proc(
 									emitted_n,
 									in_dir,
 									runs,
-									run_floor,
 									&run_n,
 									subs_buf,
 									&cur_polys,
@@ -1562,8 +1558,6 @@ overlay_ribbon_tapered_impl :: proc(
 						}
 						just_split = true
 					} else if is_foldback {
-						clip_floor = emitted_n
-						run_floor = run_n
 						just_split = false
 					}
 					if !has_prev {
@@ -1615,7 +1609,7 @@ overlay_ribbon_tapered_impl :: proc(
 					emit_tri_colored(ov, prev_l, prev_r, cur_r, prev_col, prev_col, col)
 					emit_tri_colored(ov, prev_l, cur_r, cur_l, prev_col, col, col)
 				} else {
-					limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
+					limit := emitted_n if just_split else max(0, emitted_n - 1)
 					seg_d := p_cur - p_prev
 					seg_len := math.sqrt(seg_d.x * seg_d.x + seg_d.y * seg_d.y)
 					seg_dir :=
@@ -1630,7 +1624,6 @@ overlay_ribbon_tapered_impl :: proc(
 						limit,
 						seg_dir,
 						runs,
-						run_floor,
 						&run_n,
 						subs_buf,
 						&cur_polys,
@@ -1706,9 +1699,8 @@ overlay_ribbon_tapered_impl :: proc(
 			sub_n := 0
 			for r := run_n - 1; r >= 0; r -= 1 {
 				run := runs[r]
-				if r >= run_floor && !aabb_overlaps(cap_aabb, run.prefix_aabb) {
-					r = run_floor
-					continue
+				if !aabb_overlaps(cap_aabb, run.prefix_aabb) {
+					break
 				}
 				if !aabb_overlaps(cap_aabb, run.aabb) {
 					continue
