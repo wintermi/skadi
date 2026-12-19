@@ -9598,6 +9598,95 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 		testing.expect_value(t, sync.atomic_load_explicit(&st.a_calls, .Acquire), 1)
 		testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 1)
 	}
+
+	// Case 4: Shared handle A re-registers itself during an external clear's drain wait, and a
+	// second notification races right after the drain unlocks. Clearing A must happen atomically
+	// under ivars.lock before unlocking so no second delivery for A can commit.
+	{
+		sc := scene_create({320, 240})
+		defer scene_destroy(&sc)
+
+		eng_a, ok_a := audio_engine_from_scene(sc)
+		testing.expect(t, ok_a)
+		defer audio_engine_destroy(&eng_a)
+
+		State :: struct {
+			eng_a:   Audio_Engine,
+			cb:      Audio_Config_Change_Proc,
+			entered: sync.Sema,
+			proceed: sync.Sema,
+			calls:   int,
+		}
+		self_cb :: proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = restarted
+			s := (^State)(ud)
+			if sync.atomic_add_explicit(&s.calls, 1, .Acq_Rel) == 0 {
+				sync.sema_post(&s.entered)
+				sync.sema_wait(&s.proceed)
+				audio_engine_set_config_change_callback(e, s.cb, s)
+			}
+		}
+		st := State {
+			eng_a = eng_a,
+			cb    = self_cb,
+		}
+		audio_engine_set_config_change_callback(eng_a, self_cb, &st)
+
+		@(static) drain_hook_raw: ^AV.AudioEngine
+		drain_hook_raw = eng_a.raw
+		audio_config_observer_after_owner_drain_hook = proc(raw: ^AV.AudioEngine) {
+			if raw != drain_hook_raw {
+				return
+			}
+			audio_config_observer_after_owner_drain_hook = nil
+			t_race := thread.create_and_start_with_poly_data(raw, proc(r: ^AV.AudioEngine) {
+				scoped_autoreleasepool()
+				NS.NotificationCenter.defaultCenter()->postNotificationName(
+					AV.AudioEngineConfigurationChangeNotification,
+					r,
+				)
+			})
+			if t_race != nil {
+				thread.join(t_race)
+				thread.destroy(t_race)
+			}
+		}
+		defer {
+			audio_config_observer_after_owner_drain_hook = nil
+			drain_hook_raw = nil
+		}
+
+		t_cb := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.eng_a.raw,
+			)
+		})
+		testing.expect(t, t_cb != nil)
+		sync.sema_wait(&st.entered)
+
+		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(s.eng_a, nil)
+		})
+		testing.expect(t, t_clear != nil)
+
+		d := time.tick_now()
+		for audio_engine_config_observer_has_callback(eng_a.raw) &&
+		    time.tick_since(d) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, !audio_engine_config_observer_has_callback(eng_a.raw))
+
+		sync.sema_post(&st.proceed)
+		thread.join(t_cb)
+		thread.destroy(t_cb)
+		thread.join(t_clear)
+		thread.destroy(t_clear)
+
+		testing.expect_value(t, sync.atomic_load_explicit(&st.calls, .Acquire), 1)
+	}
 }
 
 @(test)

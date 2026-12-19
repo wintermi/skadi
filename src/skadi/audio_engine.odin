@@ -1506,6 +1506,9 @@ audio_engine_next_owner_id: u64
 @(private)
 audio_config_observer_before_release_hook: proc(raw: ^AV.AudioEngine)
 
+@(private)
+audio_config_observer_after_owner_drain_hook: proc(raw: ^AV.AudioEngine)
+
 @(private = "file")
 audio_engine_get_config_observer_locked :: proc(raw: ^AV.AudioEngine) -> ^NS.Object {
 	if raw == nil {
@@ -1657,38 +1660,48 @@ audio_engine_detach_config_observer_for_owner :: proc(
 	}
 
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
-	sync.mutex_lock(&ivars.lock)
 	if destroying || audio_config_active_frame == nil {
+		// Clear `owner_id` atomically while holding `ivars.lock` right after draining, so no new
+		// delivery for `owner_id` can start between exiting the wait and clearing the registration.
+		// Any handoff to a different owner is preserved.
+		cleared_owner := false
+		sync.mutex_lock(&ivars.lock)
 		for ivars.delivery_tid != cur_tid &&
 		    audio_config_observer_has_active_owner_locked(ivars, owner_id) {
 			sync.cond_wait(&ivars.cond, &ivars.lock)
 		}
-	}
-	sync.mutex_unlock(&ivars.lock)
-
-	// Re-clear this owner after draining so an in-flight callback cannot re-register the same
-	// owner during the wait; any handoff to a different owner is preserved.
-	if destroying || audio_config_active_frame == nil {
-		remove_obs := false
-		sync.mutex_lock(&audio_config_observer_mutex)
-		sync.mutex_lock(&ivars.lock)
 		if ivars.callback_owner == owner_id {
 			ivars.callback = nil
 			ivars.user_data = nil
 			ivars.callback_owner = 0
 			ivars.callback_gen += 1
-			if ivars.delivery_depth == 0 && ivars.pending_setters == 0 && ivars.engine != nil {
+			cleared_owner = true
+		}
+		sync.mutex_unlock(&ivars.lock)
+
+		if audio_config_observer_after_owner_drain_hook != nil {
+			audio_config_observer_after_owner_drain_hook(raw)
+		}
+
+		if cleared_owner {
+			remove_obs := false
+			sync.mutex_lock(&audio_config_observer_mutex)
+			sync.mutex_lock(&ivars.lock)
+			if ivars.callback == nil &&
+			   ivars.delivery_depth == 0 &&
+			   ivars.pending_setters == 0 &&
+			   ivars.engine != nil {
 				ivars.engine = nil
 				if audio_engine_get_config_observer_locked(raw) == obs {
 					ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
 					remove_obs = true
 				}
 			}
-		}
-		sync.mutex_unlock(&ivars.lock)
-		sync.mutex_unlock(&audio_config_observer_mutex)
-		if remove_obs {
-			NS.NotificationCenter.defaultCenter()->removeObserver(obs)
+			sync.mutex_unlock(&ivars.lock)
+			sync.mutex_unlock(&audio_config_observer_mutex)
+			if remove_obs {
+				NS.NotificationCenter.defaultCenter()->removeObserver(obs)
+			}
 		}
 	}
 	return false
