@@ -480,6 +480,15 @@ gamepad_left_stick :: proc(mgr: ^Gamepad_Manager, slot := 0) -> [2]f32 {
 	return mgr.slots[slot].left_stick
 }
 
+gamepad_left_stick_raw :: proc(mgr: ^Gamepad_Manager, slot := 0) -> [2]f32 {
+	if mgr == nil || slot < 0 || slot >= MAX_GAMEPADS {
+		return {}
+	}
+	sync.mutex_lock(&mgr.lock)
+	defer sync.mutex_unlock(&mgr.lock)
+	return mgr.slots[slot].left_stick_raw
+}
+
 gamepad_right_stick :: proc(mgr: ^Gamepad_Manager, slot := 0) -> [2]f32 {
 	if mgr == nil || slot < 0 || slot >= MAX_GAMEPADS {
 		return {}
@@ -487,6 +496,15 @@ gamepad_right_stick :: proc(mgr: ^Gamepad_Manager, slot := 0) -> [2]f32 {
 	sync.mutex_lock(&mgr.lock)
 	defer sync.mutex_unlock(&mgr.lock)
 	return mgr.slots[slot].right_stick
+}
+
+gamepad_right_stick_raw :: proc(mgr: ^Gamepad_Manager, slot := 0) -> [2]f32 {
+	if mgr == nil || slot < 0 || slot >= MAX_GAMEPADS {
+		return {}
+	}
+	sync.mutex_lock(&mgr.lock)
+	defer sync.mutex_unlock(&mgr.lock)
+	return mgr.slots[slot].right_stick_raw
 }
 
 gamepad_left_trigger :: proc(mgr: ^Gamepad_Manager, slot := 0) -> f32 {

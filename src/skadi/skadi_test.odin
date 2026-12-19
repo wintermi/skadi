@@ -7007,3 +7007,35 @@ test_sprite_pool_release_unused_textures_detaches_hidden_slots_only :: proc(t: ^
 	testing.expect(t, has_rebound && t_rebound.raw == tex_a.raw)
 	sprite_pool_end_frame(pool)
 }
+
+@(test)
+test_gamepad_raw_stick_preserves_unrescaled_axes_under_deadzone :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	mgr := gamepad_manager_create()
+	defer gamepad_manager_destroy(&mgr)
+	gamepad_manager_set_stick_config(mgr, Gamepad_Stick_Config{deadzone = 0.2, mode = .Axial})
+
+	snap := Gamepad_Snapshot {
+		connected   = true,
+		left_stick  = {0.15, -0.60},
+		right_stick = {-0.50, 0.10},
+	}
+	gamepad_slot_apply_snapshot(&mgr.slots[0], snap, mgr.stick_config, mgr.trigger_deadzone)
+
+	// Deadzone-filtered sticks clamp small axes to 0 and rescale active axes.
+	ls := gamepad_left_stick(mgr, 0)
+	rs := gamepad_right_stick(mgr, 0)
+	testing.expect(t, ls.x == 0 && math.abs(ls.y - (-0.50)) < 1e-5)
+	testing.expect(t, math.abs(rs.x - (-0.375)) < 1e-5 && rs.y == 0)
+
+	// Raw stick queries return the physical unrescaled coordinates.
+	ls_raw := gamepad_left_stick_raw(mgr, 0)
+	rs_raw := gamepad_right_stick_raw(mgr, 0)
+	testing.expect(t, math.abs(ls_raw.x - 0.15) < 1e-5 && math.abs(ls_raw.y - (-0.60)) < 1e-5)
+	testing.expect(t, math.abs(rs_raw.x - (-0.50)) < 1e-5 && math.abs(rs_raw.y - 0.10) < 1e-5)
+
+	// Out-of-range and nil queries safely return zero.
+	testing.expect_value(t, gamepad_left_stick_raw(nil, 0), [2]f32{})
+	testing.expect_value(t, gamepad_right_stick_raw(mgr, MAX_GAMEPADS), [2]f32{})
+}
