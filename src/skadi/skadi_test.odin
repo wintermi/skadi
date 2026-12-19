@@ -6955,15 +6955,16 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	// Run on a worker thread (512 KB stack on macOS) so unbounded per-sample recursion in
 	// ribbon clipping would immediately overflow the stack.
 	Work :: struct {
-		pts:      []Vec2,
-		verts:    []Overlay_Vertex,
-		width:    f64,
-		out_vtxs: int,
+		pts:        []Vec2,
+		verts:      []Overlay_Vertex,
+		width:      f64,
+		out_vtxs:   int,
+		out_checks: int,
 	}
 	run_ribbon :: proc(w: ^Work) {
 		ov: Overlay
 		ov.vertices = w.verts
-		overlay_ribbon_tapered(
+		overlay_ribbon_tapered_impl(
 			&ov,
 			w.pts,
 			w.width,
@@ -6971,6 +6972,7 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 			COLOR_RED,
 			COLOR_BLUE,
 			round_caps = false,
+			out_pair_checks = &w.out_checks,
 		)
 		w.out_vtxs = ov.vertex_count
 	}
@@ -6997,9 +6999,9 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	testing.expect_value(t, w1.out_vtxs, 2499 * 6)
 	testing.expectf(
 		t,
-		overlay_ribbon_pair_checks_last <= len(diag_pts),
+		w1.out_checks <= len(diag_pts),
 		"2500-point diagonal trail performed quadratic pair checks: %d",
-		overlay_ribbon_pair_checks_last,
+		w1.out_checks,
 	)
 
 	// 1b. Early-stop once the vertex buffer is full instead of continuing clipping work.
@@ -7013,9 +7015,9 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	testing.expect_value(t, w_full.out_vtxs, 12)
 	testing.expectf(
 		t,
-		overlay_ribbon_pair_checks_last <= 8,
+		w_full.out_checks <= 8,
 		"full vertex buffer kept scanning pairs: %d",
-		overlay_ribbon_pair_checks_last,
+		w_full.out_checks,
 	)
 
 	// 1c. L-shaped monotone trail (500 +X samples then 500 +Y samples) must stay linear via
@@ -7037,13 +7039,14 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	testing.expect(t, w_l.out_vtxs >= 1000 * 6)
 	testing.expectf(
 		t,
-		overlay_ribbon_pair_checks_last <= 5000,
+		w_l.out_checks <= 5000,
 		"L-shaped trail performed quadratic pair checks: %d",
-		overlay_ribbon_pair_checks_last,
+		w_l.out_checks,
 	)
 
 	// 1d. Bent trail changing from +X to a dense 2,500-sample diagonal must re-align monotone
-	// pruning to the new travel direction and avoid quadratic pair checks.
+	// pruning to the new travel direction and avoid quadratic pair checks. Run concurrently with
+	// a second independent overlay draw to verify per-draw instrumentation isolation.
 	bent_pts := make([]Vec2, 2503)
 	defer delete(bent_pts)
 	bent_pts[0] = {-100.0, 0.0}
@@ -7052,18 +7055,42 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	for i in 1 ..= 2500 {
 		bent_pts[2 + i] = {100.0 + f64(i) * 0.005, 100.0 + f64(i) * 0.005}
 	}
+	bent_verts := make([]Overlay_Vertex, 20000)
+	defer delete(bent_verts)
 	w_bent := Work {
 		pts   = bent_pts,
+		verts = bent_verts,
+		width = 40.0,
+	}
+	w_conc := Work {
+		pts   = diag_pts,
 		verts = diag_verts,
 		width = 40.0,
 	}
-	run_ribbon(&w_bent)
+	t_bent := thread.create_and_start_with_poly_data(&w_bent, run_ribbon)
+	t_conc := thread.create_and_start_with_poly_data(&w_conc, run_ribbon)
+	testing.expect(t, t_bent != nil && t_conc != nil)
+	if t_bent != nil {
+		thread.join(t_bent)
+		thread.destroy(t_bent)
+	}
+	if t_conc != nil {
+		thread.join(t_conc)
+		thread.destroy(t_conc)
+	}
 	testing.expect_value(t, w_bent.out_vtxs, 2502 * 6)
+	testing.expect_value(t, w_conc.out_vtxs, 2499 * 6)
 	testing.expectf(
 		t,
-		overlay_ribbon_pair_checks_last <= 10000,
+		w_bent.out_checks <= 10000,
 		"bent diagonal trail performed quadratic pair checks: %d",
-		overlay_ribbon_pair_checks_last,
+		w_bent.out_checks,
+	)
+	testing.expectf(
+		t,
+		w_conc.out_checks <= len(diag_pts),
+		"concurrent diagonal trail pair checks corrupted: %d",
+		w_conc.out_checks,
 	)
 
 	// 2. 500-sample dense incoming leg feeding into a 90-degree split turn so hundreds of

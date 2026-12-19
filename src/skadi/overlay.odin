@@ -807,9 +807,6 @@ overlay_ribbon :: proc(ov: ^Overlay, points: []Vec2, width: f64, color: Color) {
 	overlay_ribbon_tapered(ov, points, width, width, color, color, false)
 }
 
-@(private)
-overlay_ribbon_pair_checks_last: int
-
 // Draws a ribbon along `points` tapering from `start_width`/`start_color` to `end_width`/`end_color`.
 overlay_ribbon_tapered :: proc(
 	ov: ^Overlay,
@@ -818,7 +815,30 @@ overlay_ribbon_tapered :: proc(
 	start_color, end_color: Color,
 	round_caps := false,
 ) {
-	overlay_ribbon_pair_checks_last = 0
+	overlay_ribbon_tapered_impl(
+		ov,
+		points,
+		start_width,
+		end_width,
+		start_color,
+		end_color,
+		round_caps,
+		nil,
+	)
+}
+
+@(private)
+overlay_ribbon_tapered_impl :: proc(
+	ov: ^Overlay,
+	points: []Vec2,
+	start_width, end_width: f64,
+	start_color, end_color: Color,
+	round_caps := false,
+	out_pair_checks: ^int = nil,
+) {
+	if out_pair_checks != nil {
+		out_pair_checks^ = 0
+	}
 	if ov == nil ||
 	   ov.vertex_count + 3 > len(ov.vertices) ||
 	   len(points) < 2 ||
@@ -1131,6 +1151,7 @@ overlay_ribbon_tapered :: proc(
 		subs_buf: []Convex_Sub,
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
+		pair_checks: ^int,
 	) -> Emitted_Poly {
 		pb := poly_aabb(pts)
 		sub_n := 0
@@ -1148,7 +1169,9 @@ overlay_ribbon_tapered :: proc(
 				q_min_proj = min(q_min_proj, pts[i].x * run.dir.x + pts[i].y * run.dir.y)
 			}
 			for i := hi - 1; i >= run.start; i -= 1 {
-				overlay_ribbon_pair_checks_last += 1
+				if pair_checks != nil {
+					pair_checks^ += 1
+				}
 				if emitted[i].run_prefix_max <= q_min_proj + 1e-7 {
 					break
 				}
@@ -1450,6 +1473,7 @@ overlay_ribbon_tapered :: proc(
 							subs_buf,
 							&cur_polys,
 							&next_polys,
+							out_pair_checks,
 						)
 						emitted_n += 1
 						just_split = false
@@ -1478,6 +1502,7 @@ overlay_ribbon_tapered :: proc(
 								subs_buf,
 								&cur_polys,
 								&next_polys,
+								out_pair_checks,
 							)
 							emitted_n += 1
 						}
@@ -1551,6 +1576,7 @@ overlay_ribbon_tapered :: proc(
 					subs_buf,
 					&cur_polys,
 					&next_polys,
+					out_pair_checks,
 				)
 				emitted_n += 1
 				just_split = false
