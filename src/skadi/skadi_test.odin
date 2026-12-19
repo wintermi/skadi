@@ -6659,6 +6659,53 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		testing.expect(t, p_cap[0] >= 122 && p_cap[0] <= 134)
 	}
 
+	// 5l. Split-turn bevel triangles must clip against earlier segments and be included when
+	// clipping later segments and caps (e.g. (10,10)->(30,10)->(30,12)->(50,12), width 10).
+	bevel_s_pts := [4]Vec2{{10, 10}, {30, 10}, {30, 12}, {50, 12}}
+	rev_bevel_s_pts := [4]Vec2{{50, 12}, {30, 12}, {30, 10}, {10, 10}}
+	bevel_s_cases := [2][]Vec2{bevel_s_pts[:], rev_bevel_s_pts[:]}
+	for pts, ci in bevel_s_cases {
+		cmd_bs := queue->commandBuffer()
+		testing.expect(t, cmd_bs != nil)
+		enc_bs := cmd_bs->renderCommandEncoderWithDescriptor(clear_pass)
+		enc_bs->endEncoding()
+
+		overlay_begin(ov, {64, 64})
+		overlay_set_blend_mode(ov, .Alpha)
+		overlay_ribbon_tapered(ov, pts, 10, 10, half_white, half_white, round_caps = false)
+		testing.expect(t, overlay_encode(ov, cmd_bs, out_tex))
+		cmd_bs->commit()
+		cmd_bs->waitUntilCompleted()
+
+		out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+		p_b1 := at_yup(px[:], 31, 9)
+		p_b2 := at_yup(px[:], 28, 13)
+		p_max: u8 = 0
+		for y in 0 ..< 64 {
+			for x in 0 ..< 64 {
+				v := at_yup(px[:], x, y)[0]
+				if v > p_max {
+					p_max = v
+				}
+			}
+		}
+		testing.expectf(
+			t,
+			p_b1[0] >= 122 && p_b1[0] <= 134,
+			"bevel S-turn[%d] double-blended at (31,9): got %d",
+			ci,
+			p_b1[0],
+		)
+		testing.expectf(
+			t,
+			p_b2[0] >= 122 && p_b2[0] <= 134,
+			"bevel S-turn[%d] double-blended at (28,13): got %d",
+			ci,
+			p_b2[0],
+		)
+		testing.expectf(t, p_max <= 134, "bevel S-turn[%d] double-blended: max=%d", ci, p_max)
+	}
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)

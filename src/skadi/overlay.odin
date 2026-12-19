@@ -918,8 +918,9 @@ overlay_ribbon_tapered :: proc(
 	AABB :: struct {
 		min_x, max_x, min_y, max_y: f64,
 	}
-	Emitted_Quad :: struct {
+	Emitted_Poly :: struct {
 		q:    [4]Vec2,
+		n:    int,
 		aabb: AABB,
 	}
 	Convex_Sub :: struct {
@@ -1091,27 +1092,26 @@ overlay_ribbon_tapered :: proc(
 			}
 		}
 	}
-	// Emits a segment quad clipped against every earlier emitted segment in `clip_floor ..< limit`
-	// that intersects it.
-	emit_quad :: proc(
+	// Emits a CW convex polygon (3-vert bevel triangle or 4-vert body quad) clipped against
+	// every earlier emitted polygon in `clip_floor ..< limit` that intersects it.
+	emit_poly :: proc(
 		ov: ^Overlay,
-		p0, p1, p2, p3: Vec2,
-		c0, c1, c2, c3: Color,
-		emitted: []Emitted_Quad,
+		pts: []Vec2,
+		cols: []Color,
+		emitted: []Emitted_Poly,
 		clip_floor: int,
 		limit: int,
 		subs_buf: []Convex_Sub,
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
-	) -> Emitted_Quad {
-		qp := [4]Vec2{p0, p1, p2, p3}
-		qb := poly_aabb(qp[:])
+	) -> Emitted_Poly {
+		pb := poly_aabb(pts)
 		sub_n := 0
 		for i := clip_floor; i < limit; i += 1 {
-			if aabb_overlaps(qb, emitted[i].aabb) &&
-			   !convex_disjoint(qp[:], true, emitted[i].q[:], true) {
+			if aabb_overlaps(pb, emitted[i].aabb) &&
+			   !convex_disjoint(pts, true, emitted[i].q[:emitted[i].n], true) {
 				subs_buf[sub_n] = Convex_Sub {
-					poly = emitted[i].q[:],
+					poly = emitted[i].q[:emitted[i].n],
 					aabb = emitted[i].aabb,
 					cw   = true,
 				}
@@ -1119,21 +1119,20 @@ overlay_ribbon_tapered :: proc(
 			}
 		}
 		if sub_n == 0 {
-			emit_tri_colored(ov, p0, p1, p2, c0, c1, c2)
-			emit_tri_colored(ov, p0, p2, p3, c0, c2, c3)
+			for i in 1 ..< len(pts) - 1 {
+				emit_tri_colored(ov, pts[0], pts[i], pts[i + 1], cols[0], cols[i], cols[i + 1])
+			}
 		} else {
-			qc := [4]Color{c0, c1, c2, c3}
-			emit_poly_subtract_list(
-				ov,
-				qp[:],
-				qc[:],
-				true,
-				subs_buf[:sub_n],
-				cur_polys,
-				next_polys,
-			)
+			emit_poly_subtract_list(ov, pts, cols, true, subs_buf[:sub_n], cur_polys, next_polys)
 		}
-		return Emitted_Quad{q = qp, aabb = qb}
+		ep := Emitted_Poly {
+			n    = len(pts),
+			aabb = pb,
+		}
+		for i in 0 ..< len(pts) {
+			ep.q[i] = pts[i]
+		}
+		return ep
 	}
 
 	emit_semicircle :: proc(
@@ -1229,23 +1228,24 @@ overlay_ribbon_tapered :: proc(
 	has_prev := false
 	denom := f64(distinct_count - 1)
 
-	stack_quads: [64]Emitted_Quad
-	heap_quads: []Emitted_Quad
-	emitted_quads := stack_quads[:]
-	if distinct_count > len(stack_quads) {
-		heap_quads = make([]Emitted_Quad, distinct_count)
-		emitted_quads = heap_quads
+	max_polys := max(1, 2 * distinct_count)
+	stack_polys: [128]Emitted_Poly
+	heap_polys: []Emitted_Poly
+	emitted_polys := stack_polys[:]
+	if max_polys > len(stack_polys) {
+		heap_polys = make([]Emitted_Poly, max_polys)
+		emitted_polys = heap_polys
 	}
-	defer if heap_quads != nil {
-		delete(heap_quads)
+	defer if heap_polys != nil {
+		delete(heap_polys)
 	}
 	emitted_n := 0
 
-	stack_subs: [65]Convex_Sub
+	stack_subs: [129]Convex_Sub
 	heap_subs: []Convex_Sub
 	subs_buf := stack_subs[:]
-	if distinct_count + 1 > len(stack_subs) {
-		heap_subs = make([]Convex_Sub, distinct_count + 1)
+	if max_polys + 1 > len(stack_subs) {
+		heap_subs = make([]Convex_Sub, max_polys + 1)
 		subs_buf = heap_subs
 	}
 	defer if heap_subs != nil {
@@ -1336,17 +1336,13 @@ overlay_ribbon_tapered :: proc(
 					in_r := p_cur + in_n
 					if has_prev {
 						limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
-						emitted_quads[emitted_n] = emit_quad(
+						qp := [4]Vec2{prev_l, prev_r, in_r, in_l}
+						qc := [4]Color{prev_col, prev_col, col, col}
+						emitted_polys[emitted_n] = emit_poly(
 							ov,
-							prev_l,
-							prev_r,
-							in_r,
-							in_l,
-							prev_col,
-							prev_col,
-							col,
-							col,
-							emitted_quads[:emitted_n],
+							qp[:],
+							qc[:],
+							emitted_polys[:emitted_n],
 							clip_floor,
 							limit,
 							subs_buf,
@@ -1359,14 +1355,26 @@ overlay_ribbon_tapered :: proc(
 					out_n := Vec2{-out_dir.y * half, out_dir.x * half}
 					out_l := p_cur - out_n
 					out_r := p_cur + out_n
-					// For non-foldback splits, fill the outside corner with a bevel triangle and
-					// include the incoming quad in the overlap set for subsequent segments.
+					// For non-foldback splits, fill the outside corner with a clipped bevel
+					// triangle and record it so later segments and caps clip against it too.
 					if has_prev && !is_foldback && half > 0 {
 						turn := in_dir.x * out_dir.y - in_dir.y * out_dir.x
-						if turn > 1e-9 {
-							emit_tri_colored(ov, in_l, p_cur, out_l, col, col, col)
-						} else if turn < -1e-9 {
-							emit_tri_colored(ov, p_cur, in_r, out_r, col, col, col)
+						if turn > 1e-9 || turn < -1e-9 {
+							bp :=
+								[3]Vec2{in_l, p_cur, out_l} if turn > 1e-9 else [3]Vec2{p_cur, in_r, out_r}
+							bc := [3]Color{col, col, col}
+							emitted_polys[emitted_n] = emit_poly(
+								ov,
+								bp[:],
+								bc[:],
+								emitted_polys[:emitted_n],
+								clip_floor,
+								emitted_n,
+								subs_buf,
+								&cur_polys,
+								&next_polys,
+							)
+							emitted_n += 1
 						}
 						just_split = true
 					} else if is_foldback {
@@ -1419,17 +1427,13 @@ overlay_ribbon_tapered :: proc(
 				first_col = col
 			} else {
 				limit := emitted_n if just_split else max(clip_floor, emitted_n - 1)
-				emitted_quads[emitted_n] = emit_quad(
+				qp := [4]Vec2{prev_l, prev_r, cur_r, cur_l}
+				qc := [4]Color{prev_col, prev_col, col, col}
+				emitted_polys[emitted_n] = emit_poly(
 					ov,
-					prev_l,
-					prev_r,
-					cur_r,
-					cur_l,
-					prev_col,
-					prev_col,
-					col,
-					col,
-					emitted_quads[:emitted_n],
+					qp[:],
+					qc[:],
+					emitted_polys[:emitted_n],
 					clip_floor,
 					limit,
 					subs_buf,
@@ -1471,10 +1475,10 @@ overlay_ribbon_tapered :: proc(
 			}
 			sub_n := 0
 			for i in 1 ..< emitted_n {
-				if aabb_overlaps(cap_aabb, emitted_quads[i].aabb) {
+				if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
 					subs_buf[sub_n] = Convex_Sub {
-						poly = emitted_quads[i].q[:],
-						aabb = emitted_quads[i].aabb,
+						poly = emitted_polys[i].q[:emitted_polys[i].n],
+						aabb = emitted_polys[i].aabb,
 						cw   = true,
 					}
 					sub_n += 1
@@ -1503,10 +1507,10 @@ overlay_ribbon_tapered :: proc(
 			}
 			sub_n := 0
 			for i in 0 ..< max(0, emitted_n - 1) {
-				if aabb_overlaps(cap_aabb, emitted_quads[i].aabb) {
+				if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
 					subs_buf[sub_n] = Convex_Sub {
-						poly = emitted_quads[i].q[:],
-						aabb = emitted_quads[i].aabb,
+						poly = emitted_polys[i].q[:emitted_polys[i].n],
+						aabb = emitted_polys[i].aabb,
 						cw   = true,
 					}
 					sub_n += 1
