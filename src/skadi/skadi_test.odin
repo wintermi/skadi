@@ -6407,6 +6407,81 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		rev_four_max,
 	)
 
+	// 5h. Round caps on a tight U-turn must also clip against the leg two segments away so
+	// neither end cap nor start cap double-blends over an earlier/later leg (pixel (12,11)).
+	uturn_pts := [4]Vec2{{10, 10}, {20, 10}, {20, 12}, {14, 12}}
+	cmd2l := queue->commandBuffer()
+	testing.expect(t, cmd2l != nil)
+	enc2l := cmd2l->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2l->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, uturn_pts[:], 10, 10, half_white, half_white, round_caps = true)
+	testing.expect(t, overlay_encode(ov, cmd2l, out_tex))
+	cmd2l->commit()
+	cmd2l->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	uturn_overlap := at_yup(px[:], 12, 11)
+	uturn_start_cap := at_yup(px[:], 7, 10)
+	uturn_end_cap := at_yup(px[:], 11, 15)
+	uturn_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > uturn_max {
+				uturn_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		uturn_overlap[0] >= 122 && uturn_overlap[0] <= 134,
+		"U-turn cap double-blended at (12,11): got %d",
+		uturn_overlap[0],
+	)
+	testing.expectf(t, uturn_max <= 134, "U-turn ribbon double-blended: max=%d", uturn_max)
+	testing.expect(t, uturn_start_cap[0] >= 122 && uturn_start_cap[0] <= 134)
+	testing.expect(t, uturn_end_cap[0] >= 122 && uturn_end_cap[0] <= 134)
+
+	rev_uturn_pts := [4]Vec2{{14, 12}, {20, 12}, {20, 10}, {10, 10}}
+	cmd2m := queue->commandBuffer()
+	testing.expect(t, cmd2m != nil)
+	enc2m := cmd2m->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2m->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, rev_uturn_pts[:], 10, 10, half_white, half_white, round_caps = true)
+	testing.expect(t, overlay_encode(ov, cmd2m, out_tex))
+	cmd2m->commit()
+	cmd2m->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	rev_uturn_overlap := at_yup(px[:], 12, 11)
+	rev_uturn_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > rev_uturn_max {
+				rev_uturn_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		rev_uturn_overlap[0] >= 122 && rev_uturn_overlap[0] <= 134,
+		"reversed U-turn cap double-blended at (12,11): got %d",
+		rev_uturn_overlap[0],
+	)
+	testing.expectf(
+		t,
+		rev_uturn_max <= 134,
+		"reversed U-turn ribbon double-blended: max=%d",
+		rev_uturn_max,
+	)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)

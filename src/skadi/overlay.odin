@@ -913,22 +913,19 @@ overlay_ribbon_tapered :: proc(
 		}
 		return out_n
 	}
-	// Subtracts up to two convex polygons (`sub_poly`, optional `sub2_poly`) from a convex polygon
-	// edge-by-edge, emitting only the non-overlapping exterior pieces.
-	emit_poly_subtract_convex :: proc(
+	Convex_Sub :: struct {
+		poly: []Vec2,
+		cw:   bool,
+	}
+	// Subtracts each convex polygon in `subs` from a convex polygon edge-by-edge, emitting only
+	// the non-overlapping exterior pieces.
+	emit_poly_subtract_list :: proc(
 		ov: ^Overlay,
 		init_p: []Vec2,
 		init_c: []Color,
-		sub_poly: []Vec2,
-		sub_cw: bool,
-		sub2_poly: []Vec2 = nil,
-		sub2_cw := false,
+		subs: []Convex_Sub,
 	) {
-		if len(sub_poly) < 3 {
-			if len(sub2_poly) >= 3 {
-				emit_poly_subtract_convex(ov, init_p, init_c, sub2_poly, sub2_cw)
-				return
-			}
+		if len(subs) == 0 {
 			for i in 1 ..< len(init_p) - 1 {
 				if math.abs(tri_cross(init_p[0], init_p[i], init_p[i + 1])) > 1e-9 {
 					emit_tri_colored(
@@ -944,30 +941,36 @@ overlay_ribbon_tapered :: proc(
 			}
 			return
 		}
-		rem_p: [24]Vec2
-		rem_c: [24]Color
+		sub := subs[0]
+		rest := subs[1:]
+		if len(sub.poly) < 3 {
+			emit_poly_subtract_list(ov, init_p, init_c, rest)
+			return
+		}
+		rem_p: [32]Vec2
+		rem_c: [32]Color
 		rem_n := min(len(init_p), len(rem_p))
 		for i in 0 ..< rem_n {
 			rem_p[i] = init_p[i]
 			rem_c[i] = init_c[i]
 		}
 
-		sub_n := len(sub_poly)
+		sub_n := len(sub.poly)
 		for e in 0 ..< sub_n {
 			if rem_n < 3 {
 				break
 			}
-			ea := sub_poly[e]
-			eb := sub_poly[(e + 1) % sub_n]
+			ea := sub.poly[e]
+			eb := sub.poly[(e + 1) % sub_n]
 			edge := eb - ea
 			elen := math.sqrt(edge.x * edge.x + edge.y * edge.y)
 			if elen <= 1e-6 {
 				continue
 			}
 			out_n :=
-				Vec2{-edge.y / elen, edge.x / elen} if sub_cw else Vec2{edge.y / elen, -edge.x / elen}
-			ext_p: [24]Vec2
-			ext_c: [24]Color
+				Vec2{-edge.y / elen, edge.x / elen} if sub.cw else Vec2{edge.y / elen, -edge.x / elen}
+			ext_p: [32]Vec2
+			ext_c: [32]Color
 			ext_n := clip_poly_halfplane(
 				rem_p[:rem_n],
 				rem_c[:rem_n],
@@ -977,26 +980,10 @@ overlay_ribbon_tapered :: proc(
 				ext_c[:],
 			)
 			if ext_n >= 3 {
-				if len(sub2_poly) >= 3 {
-					emit_poly_subtract_convex(ov, ext_p[:ext_n], ext_c[:ext_n], sub2_poly, sub2_cw)
-				} else {
-					for i in 1 ..< ext_n - 1 {
-						if math.abs(tri_cross(ext_p[0], ext_p[i], ext_p[i + 1])) > 1e-9 {
-							emit_tri_colored(
-								ov,
-								ext_p[0],
-								ext_p[i],
-								ext_p[i + 1],
-								ext_c[0],
-								ext_c[i],
-								ext_c[i + 1],
-							)
-						}
-					}
-				}
+				emit_poly_subtract_list(ov, ext_p[:ext_n], ext_c[:ext_n], rest)
 			}
-			next_p: [24]Vec2
-			next_c: [24]Color
+			next_p: [32]Vec2
+			next_c: [32]Color
 			rem_n = clip_poly_halfplane(
 				rem_p[:rem_n],
 				rem_c[:rem_n],
@@ -1029,8 +1016,20 @@ overlay_ribbon_tapered :: proc(
 		qc := [4]Color{c0, c1, c2, c3}
 		sq := sub_quad
 		sq2 := sub2_quad
-		sub2: []Vec2 = sq2[:] if subtract_prev_active else nil
-		emit_poly_subtract_convex(ov, qp[:], qc[:], sq[:], true, sub2, true)
+		subs: [2]Convex_Sub
+		sub_n := 1
+		subs[0] = Convex_Sub {
+			poly = sq[:],
+			cw   = true,
+		}
+		if subtract_prev_active {
+			subs[1] = Convex_Sub {
+				poly = sq2[:],
+				cw   = true,
+			}
+			sub_n = 2
+		}
+		emit_poly_subtract_list(ov, qp[:], qc[:], subs[:sub_n])
 	}
 
 	emit_semicircle :: proc(
@@ -1040,10 +1039,7 @@ overlay_ribbon_tapered :: proc(
 		start_angle: f64,
 		p_start, p_end: Vec2,
 		col: Color,
-		sub_poly: []Vec2 = nil,
-		sub_cw := true,
-		sub2_poly: []Vec2 = nil,
-		sub2_cw := false,
+		subs: []Convex_Sub = nil,
 		out_poly: []Vec2 = nil,
 		segments := 6,
 	) -> int {
@@ -1060,7 +1056,6 @@ overlay_ribbon_tapered :: proc(
 			out_poly[1] = prev
 			out_n = 2
 		}
-		has_sub := len(sub_poly) >= 3 || len(sub2_poly) >= 3
 		for k in 2 ..= segments {
 			cur := p_end
 			if k < segments {
@@ -1071,10 +1066,10 @@ overlay_ribbon_tapered :: proc(
 				out_poly[out_n] = cur
 				out_n += 1
 			}
-			if has_sub {
+			if len(subs) > 0 {
 				tp := [3]Vec2{p_start, prev, cur}
 				tc := [3]Color{col, col, col}
-				emit_poly_subtract_convex(ov, tp[:], tc[:], sub_poly, sub_cw, sub2_poly, sub2_cw)
+				emit_poly_subtract_list(ov, tp[:], tc[:], subs)
 			} else {
 				overlay_triangle(ov, p_start, prev, cur, col)
 			}
@@ -1133,9 +1128,9 @@ overlay_ribbon_tapered :: proc(
 	subtract_prev_active := false
 	sub2_quad: [4]Vec2
 	seg_count := 0
-	prev_seg_quad: [4]Vec2
-	first_adj_quad, last_adj_quad: [4]Vec2
-	has_first_adj, has_last_adj: bool
+	prev_seg_quad, prev2_seg_quad: [4]Vec2
+	first_adj_quad, first_adj2_quad, last_adj_quad, last_adj2_quad: [4]Vec2
+	has_first_adj, has_first_adj2, has_last_adj, has_last_adj2: bool
 
 	p_prev: Vec2
 	p_cur := points[0]
@@ -1233,10 +1228,18 @@ overlay_ribbon_tapered :: proc(
 						if seg_count == 1 {
 							first_adj_quad = in_quad
 							has_first_adj = true
+						} else if seg_count == 2 {
+							first_adj2_quad = in_quad
+							has_first_adj2 = true
+						}
+						if seg_count >= 2 {
+							last_adj2_quad = prev2_seg_quad
+							has_last_adj2 = true
 						}
 						if seg_count >= 1 {
 							last_adj_quad = prev_seg_quad
 							has_last_adj = true
+							prev2_seg_quad = prev_seg_quad
 						}
 						prev_seg_quad = in_quad
 						seg_count += 1
@@ -1325,10 +1328,18 @@ overlay_ribbon_tapered :: proc(
 				if seg_count == 1 {
 					first_adj_quad = seg_quad
 					has_first_adj = true
+				} else if seg_count == 2 {
+					first_adj2_quad = seg_quad
+					has_first_adj2 = true
+				}
+				if seg_count >= 2 {
+					last_adj2_quad = prev2_seg_quad
+					has_last_adj2 = true
 				}
 				if seg_count >= 1 {
 					last_adj_quad = prev_seg_quad
 					has_last_adj = true
+					prev2_seg_quad = prev_seg_quad
 				}
 				prev_seg_quad = seg_quad
 				seg_count += 1
@@ -1357,7 +1368,22 @@ overlay_ribbon_tapered :: proc(
 		start_cap_poly: [8]Vec2
 		start_cap_n := 0
 		if first_half > 0 {
-			first_sub: []Vec2 = first_adj_quad[:] if has_first_adj else nil
+			first_subs: [2]Convex_Sub
+			first_sub_n := 0
+			if has_first_adj {
+				first_subs[first_sub_n] = Convex_Sub {
+					poly = first_adj_quad[:],
+					cw   = true,
+				}
+				first_sub_n += 1
+			}
+			if has_first_adj2 {
+				first_subs[first_sub_n] = Convex_Sub {
+					poly = first_adj2_quad[:],
+					cw   = true,
+				}
+				first_sub_n += 1
+			}
 			start_cap_n = emit_semicircle(
 				ov,
 				first_pt,
@@ -1366,20 +1392,38 @@ overlay_ribbon_tapered :: proc(
 				first_r,
 				first_l,
 				first_col,
-				sub_poly = first_sub,
-				sub_cw = true,
+				subs = first_subs[:first_sub_n],
 				out_poly = start_cap_poly[:],
 			)
 		}
 		if last_half > 0 {
-			last_sub: []Vec2 = last_adj_quad[:] if has_last_adj else nil
+			last_subs: [3]Convex_Sub
+			last_sub_n := 0
+			if has_last_adj {
+				last_subs[last_sub_n] = Convex_Sub {
+					poly = last_adj_quad[:],
+					cw   = true,
+				}
+				last_sub_n += 1
+			}
+			if has_last_adj2 {
+				last_subs[last_sub_n] = Convex_Sub {
+					poly = last_adj2_quad[:],
+					cw   = true,
+				}
+				last_sub_n += 1
+			}
 			cap_d := last_pt - first_pt
 			cap_r := first_half + last_half
-			cap_overlap :=
-				seg_count >= 2 &&
-				start_cap_n >= 3 &&
-				cap_d.x * cap_d.x + cap_d.y * cap_d.y < cap_r * cap_r
-			cap_sub: []Vec2 = start_cap_poly[:start_cap_n] if cap_overlap else nil
+			if seg_count >= 2 &&
+			   start_cap_n >= 3 &&
+			   cap_d.x * cap_d.x + cap_d.y * cap_d.y < cap_r * cap_r {
+				last_subs[last_sub_n] = Convex_Sub {
+					poly = start_cap_poly[:start_cap_n],
+					cw   = false,
+				}
+				last_sub_n += 1
+			}
 			emit_semicircle(
 				ov,
 				last_pt,
@@ -1388,10 +1432,7 @@ overlay_ribbon_tapered :: proc(
 				last_l,
 				last_r,
 				last_col,
-				sub_poly = last_sub,
-				sub_cw = true,
-				sub2_poly = cap_sub,
-				sub2_cw = false,
+				subs = last_subs[:last_sub_n],
 			)
 		}
 	}
