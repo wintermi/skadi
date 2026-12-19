@@ -1584,6 +1584,9 @@ audio_config_observer_after_owner_drain_hook: proc(raw: ^AV.AudioEngine)
 audio_engine_output_hardware_available_hook: proc(raw: ^AV.AudioEngine) -> bool
 
 @(private)
+audio_engine_input_route_valid_hook: proc(raw: ^AV.AudioEngine) -> bool
+
+@(private)
 audio_output_format_is_available :: proc(sample_rate: f64, channels: u32) -> bool {
 	return is_positive_finite(sample_rate) && channels > 0
 }
@@ -1593,6 +1596,7 @@ Audio_Engine_Graph_IO :: struct {
 	has_input:             bool,
 	has_output:            bool,
 	has_output_connection: bool,
+	input_node:            ^AV.AudioNode,
 }
 
 @(private)
@@ -1625,6 +1629,7 @@ audio_engine_inspect_graph_io :: proc(raw: ^AV.AudioEngine) -> (io: Audio_Engine
 		}
 		if in_cls != nil && node->isKindOfClass(in_cls) {
 			io.has_input = true
+			io.input_node = node
 		}
 		if out_cls != nil && node->isKindOfClass(out_cls) {
 			io.has_output = true
@@ -1640,17 +1645,156 @@ audio_engine_inspect_graph_io :: proc(raw: ^AV.AudioEngine) -> (io: Audio_Engine
 	return io
 }
 
+// Validates that an attached input node's output scope and outgoing input-chain connections
+// (up to any AVAudioMixerNode or AVAudioOutputNode, which handle conversion) are compatible
+// with the live hardware input format `(hw_sr, hw_ch)`.
+@(private)
+audio_engine_validate_input_node_chain :: proc(
+	raw: ^AV.AudioEngine,
+	in_node: ^AV.AudioNode,
+	hw_sr: f64,
+	hw_ch: u32,
+) -> bool {
+	if raw == nil || in_node == nil || !audio_output_format_is_available(hw_sr, hw_ch) {
+		return false
+	}
+	scoped_autoreleasepool()
+
+	// Live AVAudioInputNode does not perform format conversion; its output scope must match
+	// the hardware input format.
+	if out_fmt := in_node->outputFormatForBus(0); out_fmt != nil {
+		out_sr := f64(out_fmt->sampleRate())
+		out_ch := u32(out_fmt->channelCount())
+		if !audio_output_format_is_available(out_sr, out_ch) ||
+		   math.abs(out_sr - hw_sr) > 1e-3 ||
+		   out_ch != hw_ch {
+			return false
+		}
+	}
+
+	mixer_cls := ObjC.objc_lookUpClass("AVAudioMixerNode")
+	out_cls := ObjC.objc_lookUpClass("AVAudioOutputNode")
+
+	MAX_CHAIN_NODES :: 64
+	queue: [MAX_CHAIN_NODES]^AV.AudioNode
+	visited: [MAX_CHAIN_NODES]^AV.AudioNode
+	q_head, q_tail, visited_n: int
+	queue[q_tail] = in_node
+	q_tail += 1
+	visited[visited_n] = in_node
+	visited_n += 1
+
+	for q_head < q_tail {
+		src := queue[q_head]
+		q_head += 1
+		is_input_root := src == in_node
+		n_outputs := int(src->numberOfOutputs())
+		for bus in 0 ..< n_outputs {
+			pts := raw->outputConnectionPointsForNode(src, AV.AudioNodeBus(bus))
+			if pts == nil {
+				continue
+			}
+			pt_count := int(pts->count())
+			if pt_count == 0 {
+				continue
+			}
+			src_fmt := src->outputFormatForBus(AV.AudioNodeBus(bus))
+			if src_fmt == nil {
+				return false
+			}
+			src_sr := f64(src_fmt->sampleRate())
+			src_ch := u32(src_fmt->channelCount())
+			if !audio_output_format_is_available(src_sr, src_ch) ||
+			   math.abs(src_sr - hw_sr) > 1e-3 {
+				return false
+			}
+			if is_input_root && src_ch != hw_ch {
+				return false
+			}
+
+			for i in 0 ..< pt_count {
+				pt := (^AV.AudioConnectionPoint)(pts->objectAtIndex(NS.UInteger(i)))
+				if pt == nil {
+					continue
+				}
+				dst := pt->node()
+				if dst == nil {
+					continue
+				}
+				dst_fmt := dst->inputFormatForBus(pt->bus())
+				if dst_fmt == nil {
+					return false
+				}
+				dst_sr := f64(dst_fmt->sampleRate())
+				dst_ch := u32(dst_fmt->channelCount())
+				if !audio_output_format_is_available(dst_sr, dst_ch) ||
+				   math.abs(dst_sr - hw_sr) > 1e-3 ||
+				   dst_ch != src_ch {
+					return false
+				}
+
+				if (mixer_cls != nil && dst->isKindOfClass(mixer_cls)) ||
+				   (out_cls != nil && dst->isKindOfClass(out_cls)) {
+					continue
+				}
+
+				seen := false
+				for v in 0 ..< visited_n {
+					if visited[v] == dst {
+						seen = true
+						break
+					}
+				}
+				if !seen {
+					if visited_n >= MAX_CHAIN_NODES || q_tail >= MAX_CHAIN_NODES {
+						return false
+					}
+					visited[visited_n] = dst
+					visited_n += 1
+					queue[q_tail] = dst
+					q_tail += 1
+				}
+			}
+		}
+	}
+	return true
+}
+
+@(private)
+audio_engine_has_valid_input_route :: proc(raw: ^AV.AudioEngine, in_node: ^AV.AudioNode) -> bool {
+	if audio_engine_input_route_valid_hook != nil {
+		return audio_engine_input_route_valid_hook(raw)
+	}
+	if raw == nil || in_node == nil {
+		return false
+	}
+	scoped_autoreleasepool()
+	hw_fmt := in_node->inputFormatForBus(0)
+	if hw_fmt == nil {
+		return false
+	}
+	return audio_engine_validate_input_node_chain(
+		raw,
+		in_node,
+		f64(hw_fmt->sampleRate()),
+		u32(hw_fmt->channelCount()),
+	)
+}
+
 @(private = "file")
 audio_engine_can_start_live :: proc(raw: ^AV.AudioEngine) -> bool {
 	io := audio_engine_inspect_graph_io(raw)
 	if !io.has_input && !io.has_output {
 		return false
 	}
-	requires_output := io.has_output_connection || (io.has_output && !io.has_input)
-	if !requires_output {
-		return true
+	if io.has_input && !audio_engine_has_valid_input_route(raw, io.input_node) {
+		return false
 	}
-	return audio_engine_has_output_hardware(raw)
+	requires_output := io.has_output_connection || (io.has_output && !io.has_input)
+	if requires_output && !audio_engine_has_output_hardware(raw) {
+		return false
+	}
+	return true
 }
 
 @(private)

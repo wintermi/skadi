@@ -13054,6 +13054,7 @@ test_audio_engine_input_only_bypasses_output_hardware_guard :: proc(t: ^testing.
 	defer {
 		audio_engine_output_hardware_available_hook = nil
 		audio_engine_graph_io_hook = nil
+		audio_engine_input_route_valid_hook = nil
 	}
 
 	// An empty live graph (neither inputNode nor outputNode attached) must fail cleanly without
@@ -13101,9 +13102,12 @@ test_audio_engine_input_only_bypasses_output_hardware_guard :: proc(t: ^testing.
 	}
 
 	// Input-only graph (inputNode attached, no outputNode): bypasses output-hardware guard on
-	// both initial start and route-change recovery.
+	// both initial start and route-change recovery when the input route is valid.
 	audio_engine_graph_io_hook = proc(_: ^AV.AudioEngine) -> Audio_Engine_Graph_IO {
 		return {has_input = true, has_output = false, has_output_connection = false}
+	}
+	audio_engine_input_route_valid_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return true
 	}
 	calls_before := output_guard_calls
 	testing.expect(t, audio_engine_start(eng))
@@ -13149,6 +13153,157 @@ test_audio_engine_input_only_bypasses_output_hardware_guard :: proc(t: ^testing.
 	}
 	testing.expect(t, !audio_engine_start(eng))
 	testing.expect_value(t, output_guard_calls, calls_before + 1)
+}
+
+@(test)
+test_audio_engine_input_route_validation_and_recovery :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	_ = eng.raw->mainMixerNode()
+	if !audio_engine_has_output_hardware(eng.raw) {
+		log.warn("SKIP: live audio hardware unavailable for input-route recovery test")
+		return
+	}
+
+	defer {
+		audio_engine_graph_io_hook = nil
+		audio_engine_input_route_valid_hook = nil
+		audio_engine_output_hardware_available_hook = nil
+	}
+
+	Capture :: struct {
+		calls:     int,
+		restarted: bool,
+	}
+	cap: Capture
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			c := (^Capture)(ud)
+			c.calls += 1
+			c.restarted = restarted
+		},
+		&cap,
+	)
+
+	// 1. Input-only graph: starts when input route is valid, skips restart when input route
+	// becomes unavailable or incompatible, and recovers once input route is valid again.
+	audio_engine_graph_io_hook = proc(_: ^AV.AudioEngine) -> Audio_Engine_Graph_IO {
+		return {has_input = true, has_output = false, has_output_connection = false}
+	}
+	audio_engine_input_route_valid_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return true
+	}
+	audio_engine_output_hardware_available_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return false
+	}
+	testing.expect(t, audio_engine_start(eng))
+	testing.expect(t, audio_engine_is_running(eng))
+
+	eng.raw->stop()
+	audio_engine_input_route_valid_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return false
+	}
+	testing.expect(t, !audio_engine_start(eng))
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	audio_engine_config_observer_deliver_for_test(eng.raw)
+	testing.expect_value(t, cap.calls, 1)
+	testing.expect(t, !cap.restarted)
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	audio_engine_input_route_valid_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return true
+	}
+	audio_engine_config_observer_deliver_for_test(eng.raw)
+	testing.expect_value(t, cap.calls, 2)
+	testing.expect(t, cap.restarted)
+	testing.expect(t, audio_engine_is_running(eng))
+	eng.raw->stop()
+
+	// 2. Duplex graph (input + connected output): even when output hardware is available, an
+	// invalid/mismatched input route must block start and automatic recovery.
+	audio_engine_graph_io_hook = proc(_: ^AV.AudioEngine) -> Audio_Engine_Graph_IO {
+		return {has_input = true, has_output = true, has_output_connection = true}
+	}
+	audio_engine_output_hardware_available_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return true
+	}
+	audio_engine_input_route_valid_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return false
+	}
+	testing.expect(t, !audio_engine_start(eng))
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	audio_engine_config_observer_deliver_for_test(eng.raw)
+	testing.expect_value(t, cap.calls, 3)
+	testing.expect(t, !cap.restarted)
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	audio_engine_input_route_valid_hook = proc(_: ^AV.AudioEngine) -> bool {
+		return true
+	}
+	audio_engine_config_observer_deliver_for_test(eng.raw)
+	testing.expect_value(t, cap.calls, 4)
+	testing.expect(t, cap.restarted)
+	testing.expect(t, audio_engine_is_running(eng))
+	eng.raw->stop()
+
+	// 3. Real AVAudioEngine node-chain validation: connect eq1 -> eq2 -> mainMixerNode at 48 kHz
+	// stereo and verify hardware availability and format matching without accessing the mic.
+	audio_engine_input_route_valid_hook = nil
+	audio_engine_graph_io_hook = nil
+	audio_engine_output_hardware_available_hook = nil
+
+	chain_eng, chain_ok := audio_engine_create()
+	testing.expect(t, chain_ok)
+	defer audio_engine_destroy(&chain_eng)
+	testing.expect(t, audio_engine_enable_offline(chain_eng, 44100, 2, 512))
+
+	eq1 := AV.AudioUnitEQ.alloc()->initWithNumberOfBands(1)
+	eq2 := AV.AudioUnitEQ.alloc()->initWithNumberOfBands(1)
+	defer {
+		eq1->release()
+		eq2->release()
+	}
+	chain_eng.raw->attachNode(eq1)
+	chain_eng.raw->attachNode(eq2)
+
+	fmt_48k_2ch := AV.AudioFormat.alloc()->initStandardFormatWithSampleRate(48000, 2)
+	fmt_44k_2ch := AV.AudioFormat.alloc()->initStandardFormatWithSampleRate(44100, 2)
+	defer {
+		fmt_48k_2ch->release()
+		fmt_44k_2ch->release()
+	}
+
+	// eq1 -> eq2 -> mainMixerNode at 48 kHz stereo (while mainMixerNode -> outputNode is 44.1 kHz).
+	chain_eng.raw->connect(eq1, eq2, fmt_48k_2ch)
+	chain_eng.raw->connect(eq2, chain_eng.raw->mainMixerNode(), fmt_48k_2ch)
+
+	// Matching hardware format succeeds, even though downstream of mainMixerNode is 44.1 kHz.
+	testing.expect(t, audio_engine_validate_input_node_chain(chain_eng.raw, eq1, 48000, 2))
+
+	// Unavailable input hardware (disconnected mic: 0 Hz or 0 channels) must fail.
+	testing.expect(t, !audio_engine_validate_input_node_chain(chain_eng.raw, eq1, 0, 2))
+	testing.expect(t, !audio_engine_validate_input_node_chain(chain_eng.raw, eq1, 48000, 0))
+
+	// Sample-rate or channel-count switch leaving stale connection formats must fail.
+	testing.expect(t, !audio_engine_validate_input_node_chain(chain_eng.raw, eq1, 44100, 2))
+	testing.expect(t, !audio_engine_validate_input_node_chain(chain_eng.raw, eq1, 48000, 1))
+
+	// A downstream hop mismatch (eq1->eq2 at 48 kHz, eq2->mixer at 44.1 kHz) must also fail.
+	chain_eng.raw->connect(eq2, chain_eng.raw->mainMixerNode(), fmt_44k_2ch)
+	testing.expect(t, !audio_engine_validate_input_node_chain(chain_eng.raw, eq1, 48000, 2))
+
+	// Reconnecting the chain at the new 44.1 kHz hardware format restores compatibility.
+	chain_eng.raw->connect(eq1, eq2, fmt_44k_2ch)
+	chain_eng.raw->connect(eq2, chain_eng.raw->mainMixerNode(), fmt_44k_2ch)
+	testing.expect(t, audio_engine_validate_input_node_chain(chain_eng.raw, eq1, 44100, 2))
 }
 
 @(test)
