@@ -5900,6 +5900,53 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	sprite_set_size(edge_sp, {4, 4})
 	min_right := render_pixel(ren, queue, out_tex, 0.088, 33, 32)
 	testing.expect(t, min_right[0] < 5 && min_right[1] < 5 && min_right[2] < 5)
+
+	// Straight semi-transparent albedo must be premultiplied for Lighting_2D even when
+	// opts.premultiply is false (e.g. partial Texture_Options{filter = .Nearest} literals).
+	node_remove_from_parent(edge_sp)
+	semi_red_albedo: [8 * 8 * 4]u8
+	for i in 0 ..< 8 * 8 {
+		semi_red_albedo[i * 4 + 0] = 255
+		semi_red_albedo[i * 4 + 1] = 0
+		semi_red_albedo[i * 4 + 2] = 0
+		semi_red_albedo[i * 4 + 3] = 128
+	}
+	no_premul_opts := Texture_Options {
+		filter      = .Nearest,
+		mipmaps     = false,
+		flipped     = false,
+		premultiply = false,
+	}
+	semi_sheet, semi_sub, semi_ok := lighting_2d_create_packed_texture(
+		semi_red_albedo[:],
+		normal_ref_px[:],
+		8,
+		8,
+		no_premul_opts,
+	)
+	testing.expect(t, semi_ok)
+	defer texture_destroy(&semi_sheet)
+	defer texture_destroy(&semi_sub)
+
+	semi_sp := sprite_create_texture_sized(semi_sub, COLOR_WHITE, {16, 16})
+	defer node_destroy(&semi_sp)
+	node_set_position(semi_sp, {32, 32})
+	sprite_set_shader(semi_sp, lighting_2d_shader(l))
+	lighting_2d_set_sprite_tint(semi_sp, COLOR_WHITE)
+	node_add_child(sc, semi_sp)
+
+	// Over black under unit light, half-transparent straight red {255,0,0,128} must contribute
+	// ~128 red rather than saturating to ~255 from un-premultiplied division in the shader.
+	semi_packed_px := render_pixel(ren, queue, out_tex, 0.096, 32, 32)
+	testing.expectf(
+		t,
+		semi_packed_px[0] > 100 &&
+		semi_packed_px[0] < 155 &&
+		semi_packed_px[1] < 5 &&
+		semi_packed_px[2] < 5,
+		"expected half-red (~128,0,0) for straight semi-transparent packed albedo, got %v",
+		semi_packed_px,
+	)
 }
 
 @(test)

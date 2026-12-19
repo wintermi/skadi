@@ -473,9 +473,10 @@ LIGHTING_2D_PACKED_TEXTURE_OPTIONS :: Texture_Options {
 	premultiply = true,
 }
 
-// Packs straight RGBA8 `albedo_rgba` (left half, premultiplied when `opts.premultiply` is true)
-// and straight RGBA8 `normal_rgba` (right half, un-premultiplied with opaque alpha so edge
-// normals never darken) into one 2*width x height sheet for Lighting_2D (`normal_uv_offset = {0.5, 0}`).
+// Packs straight RGBA8 `albedo_rgba` (left half, always premultiplied for SpriteKit and
+// Lighting_2D regardless of `opts.premultiply`) and straight RGBA8 `normal_rgba` (right half,
+// un-premultiplied with opaque alpha so edge normals never darken) into one 2*width x height
+// sheet for Lighting_2D (`normal_uv_offset = {0.5, 0}`).
 // Returns the owning sheet and the albedo sub-texture (horizontally inset by `inset_px`, defaulting
 // to 0.5 px so linear filtering cannot sample across the albedo/normal seam).
 lighting_2d_create_packed_texture :: proc(
@@ -514,9 +515,7 @@ lighting_2d_create_packed_texture :: proc(
 
 		left_slice := packed[dst_left:][:row_bytes]
 		copy(left_slice, albedo_rgba[src_off:][:row_bytes])
-		if opts.premultiply {
-			rgba8_premultiply(left_slice)
-		}
+		rgba8_premultiply(left_slice)
 
 		right_slice := packed[dst_right:][:row_bytes]
 		copy(right_slice, normal_rgba[src_off:][:row_bytes])
