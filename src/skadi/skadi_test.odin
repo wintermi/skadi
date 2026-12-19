@@ -8116,6 +8116,112 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 	}
 	testing.expect(t, !state.dealloc_cb)
 	testing.expect(t, !state.same_thread)
+
+	// 4. Cross-engine destroy from inside engine A's callback must also defer stop/release off
+	// A's notification thread even when target engine B is idle or never installed an observer.
+	eng_a, ok_a := audio_engine_create()
+	testing.expect(t, ok_a)
+	defer audio_engine_destroy(&eng_a)
+	testing.expect(t, audio_engine_enable_offline(eng_a, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng_a))
+
+	for variant in 0 ..< 3 {
+		eng_b: Audio_Engine
+		switch variant {
+		case 0:
+			// Standalone engine with no observer attached.
+			eb, ok_b := audio_engine_create()
+			testing.expect(t, ok_b)
+			eng_b = eb
+		case 1:
+			// Standalone engine with an idle observer attached (delivery_depth == 0).
+			eb, ok_b := audio_engine_create()
+			testing.expect(t, ok_b)
+			testing.expect(t, audio_engine_enable_offline(eb, 48000, 2, 512))
+			testing.expect(t, audio_engine_start(eb))
+			eng_b = eb
+		case 2:
+			// Shared handle owning the sole remaining reference with no active delivery.
+			raw_b := AV.AudioEngine.alloc()->init()
+			testing.expect(t, raw_b != nil)
+			eng_b = Audio_Engine {
+				raw      = raw_b,
+				shared   = true,
+				owner_id = 42,
+			}
+		}
+
+		b_state, b_err := new(Dealloc_State, runtime.heap_allocator())
+		testing.expect(t, b_err == nil && b_state != nil)
+		b_state.ref_count = 1
+		b_state.notify_tid = sync.current_thread_id()
+		defer dealloc_state_release(b_state)
+
+		b_probe_key: u8
+		b_probe := (^NS.Object)(
+			ObjC.class_createInstance(probe_class(), size_of(Dealloc_Probe_Ivars)),
+		)
+		testing.expect(t, b_probe != nil)
+		if b_probe != nil {
+			sync.atomic_add_explicit(&b_state.ref_count, 1, .Relaxed)
+			(^Dealloc_Probe_Ivars)(ObjC.object_getIndexedIvars(b_probe)).state = b_state
+			ObjC.objc_setAssociatedObject(eng_b.raw, &b_probe_key, b_probe, .Retain)
+			b_probe->release()
+		}
+
+		cap_b := Destroy_Capture {
+			eng_ptr = &eng_b,
+			state   = b_state,
+		}
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				c := (^Destroy_Capture)(ud)
+				sync.atomic_store_explicit(&c.state.in_callback, true, .Release)
+				defer sync.atomic_store_explicit(&c.state.in_callback, false, .Release)
+				c.calls += 1
+				audio_engine_destroy(c.eng_ptr)
+			},
+			&cap_b,
+		)
+
+		{
+			scoped_autoreleasepool()
+			audio_engine_config_observer_deliver_for_test(eng_a.raw)
+		}
+		testing.expect_value(t, cap_b.calls, 1)
+		testing.expect(t, eng_b.raw == nil)
+
+		b_deadline := time.tick_now()
+		for !sync.atomic_load_explicit(&b_state.deallocated, .Acquire) &&
+		    time.tick_since(b_deadline) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		b_deallocated := sync.atomic_load_explicit(&b_state.deallocated, .Acquire)
+		testing.expectf(
+			t,
+			b_deallocated,
+			"idle cross-engine variant %d did not deallocate",
+			variant,
+		)
+		if !b_deallocated {
+			return
+		}
+		testing.expectf(
+			t,
+			!b_state.dealloc_cb,
+			"idle cross-engine variant %d deallocated synchronously inside A's callback",
+			variant,
+		)
+		testing.expectf(
+			t,
+			!b_state.same_thread,
+			"idle cross-engine variant %d deallocated on A's notification thread",
+			variant,
+		)
+	}
 }
 
 @(test)

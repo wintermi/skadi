@@ -89,6 +89,13 @@ audio_engine_destroy :: proc(eng: ^Audio_Engine) {
 	if deferred {
 		return
 	}
+	// If destroying another (idle or unobserved) engine from inside an active config-change
+	// callback, transfer the owned stop/release off the notification queue asynchronously.
+	if audio_config_active_frame != nil {
+		fn := audio_engine_async_stop_and_release if !shared else audio_engine_async_release
+		CF.dispatch_async_f(CF.dispatch_get_global_queue(0, 0), raw, fn)
+		return
+	}
 
 	if !shared {
 		raw->stop()
