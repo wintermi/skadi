@@ -1668,6 +1668,7 @@ overlay_ribbon_tapered_impl :: proc(
 		col := lerp_color(start_color, end_color, t)
 
 		dir: Vec2
+		join_half := half
 		has_dir := false
 
 		if k > 0 && has_next {
@@ -1691,47 +1692,60 @@ overlay_ribbon_tapered_impl :: proc(
 				need_split := is_foldback || bis_len <= 1e-6
 				if !need_split {
 					cand_dir := Vec2{bis.x / bis_len, bis.y / bis_len}
-					cand_n := Vec2{-cand_dir.y * half, cand_dir.x * half}
-					cand_l := p_cur - cand_n
-					cand_r := p_cur + cand_n
-					next_half :=
-						(start_width + (end_width - start_width) * (f64(k + 1) / denom)) * 0.5
-					out_next_n := Vec2{-out_dir.y * next_half, out_dir.x * next_half}
-					next_l := p_next - out_next_n
-					next_r := p_next + out_next_n
-					proj := math.abs(cand_n.x * out_dir.x + cand_n.y * out_dir.y)
-					in_crossed :=
-						has_prev &&
-						((prev_l.x - p_cur.x) * cand_dir.x + (prev_l.y - p_cur.y) * cand_dir.y >=
-									-1e-9 ||
-								(prev_r.x - p_cur.x) * cand_dir.x +
-										(prev_r.y - p_cur.y) * cand_dir.y >=
-									-1e-9)
-					out_crossed :=
-						(next_l.x - p_cur.x) * cand_dir.x + (next_l.y - p_cur.y) * cand_dir.y <=
-							1e-9 ||
-						(next_r.x - p_cur.x) * cand_dir.x + (next_r.y - p_cur.y) * cand_dir.y <=
-							1e-9
-					prev_crossed :=
-						has_prev &&
-						((cand_l.x - p_prev.x) * prev_dir.x + (cand_l.y - p_prev.y) * prev_dir.y <=
-									1e-9 ||
-								(cand_r.x - p_prev.x) * prev_dir.x +
-										(cand_r.y - p_prev.y) * prev_dir.y <=
-									1e-9)
-					if proj >= min(in_len, out_len) ||
-					   in_crossed ||
-					   out_crossed ||
-					   prev_crossed ||
-					   (has_prev &&
-							   (tri_cross(prev_l, prev_r, cand_r) > 1e-9 ||
-									   tri_cross(prev_l, cand_r, cand_l) > 1e-9)) ||
-					   tri_cross(cand_l, cand_r, next_r) > 1e-9 ||
-					   tri_cross(cand_l, next_r, next_l) > 1e-9 {
+					// Scale the miter along the bisector normal so its projection onto either
+					// segment normal equals `half`; split to a bevel past a 2x miter limit.
+					miter_cos := cand_dir.x * in_dir.x + cand_dir.y * in_dir.y
+					if miter_cos < 0.5 {
 						need_split = true
 					} else {
-						dir = cand_dir
-						has_dir = true
+						miter_half := half / miter_cos
+						cand_n := Vec2{-cand_dir.y * miter_half, cand_dir.x * miter_half}
+						cand_l := p_cur - cand_n
+						cand_r := p_cur + cand_n
+						next_half :=
+							(start_width + (end_width - start_width) * (f64(k + 1) / denom)) * 0.5
+						out_next_n := Vec2{-out_dir.y * next_half, out_dir.x * next_half}
+						next_l := p_next - out_next_n
+						next_r := p_next + out_next_n
+						proj := math.abs(cand_n.x * out_dir.x + cand_n.y * out_dir.y)
+						in_crossed :=
+							has_prev &&
+							((prev_l.x - p_cur.x) * cand_dir.x +
+											(prev_l.y - p_cur.y) * cand_dir.y >=
+										-1e-9 ||
+									(prev_r.x - p_cur.x) * cand_dir.x +
+											(prev_r.y - p_cur.y) * cand_dir.y >=
+										-1e-9)
+						out_crossed :=
+							(next_l.x - p_cur.x) * cand_dir.x +
+									(next_l.y - p_cur.y) * cand_dir.y <=
+								1e-9 ||
+							(next_r.x - p_cur.x) * cand_dir.x +
+									(next_r.y - p_cur.y) * cand_dir.y <=
+								1e-9
+						prev_crossed :=
+							has_prev &&
+							((cand_l.x - p_prev.x) * prev_dir.x +
+											(cand_l.y - p_prev.y) * prev_dir.y <=
+										1e-9 ||
+									(cand_r.x - p_prev.x) * prev_dir.x +
+											(cand_r.y - p_prev.y) * prev_dir.y <=
+										1e-9)
+						if proj >= min(in_len, out_len) ||
+						   in_crossed ||
+						   out_crossed ||
+						   prev_crossed ||
+						   (has_prev &&
+								   (tri_cross(prev_l, prev_r, cand_r) > 1e-9 ||
+										   tri_cross(prev_l, cand_r, cand_l) > 1e-9)) ||
+						   tri_cross(cand_l, cand_r, next_r) > 1e-9 ||
+						   tri_cross(cand_l, next_r, next_l) > 1e-9 {
+							need_split = true
+						} else {
+							dir = cand_dir
+							join_half = miter_half
+							has_dir = true
+						}
 					}
 				}
 				// Split fold-backs and overshooting turns so neither quad twists or reverses winding.
@@ -1840,7 +1854,7 @@ overlay_ribbon_tapered_impl :: proc(
 		}
 
 		if has_dir {
-			n := Vec2{-dir.y * half, dir.x * half}
+			n := Vec2{-dir.y * join_half, dir.x * join_half}
 			cur_l := p_cur - n
 			cur_r := p_cur + n
 			if !has_prev {

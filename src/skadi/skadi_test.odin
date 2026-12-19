@@ -7400,6 +7400,78 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	short_in_long_out := [3]Vec2{{30, 32}, {32, 32}, {32, 52}}
 	expect_untwisted(t, short_in_long_out[:], 8.0, 8.0)
 
+	// Sharp turns and 90-degree corners must preserve full ribbon width instead of pinching
+	// along an unscaled bisector (testing point containment independently of vertex order).
+	ribbon_covers_point :: proc(verts: []Overlay_Vertex, p: Vec2) -> bool {
+		for i := 0; i + 2 < len(verts); i += 3 {
+			a := Vec2{f64(verts[i + 0].pos.x), f64(verts[i + 0].pos.y)}
+			b := Vec2{f64(verts[i + 1].pos.x), f64(verts[i + 1].pos.y)}
+			c := Vec2{f64(verts[i + 2].pos.x), f64(verts[i + 2].pos.y)}
+			e0 := (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+			e1 := (c.x - b.x) * (p.y - b.y) - (c.y - b.y) * (p.x - b.x)
+			e2 := (a.x - c.x) * (p.y - c.y) - (a.y - c.y) * (p.x - c.x)
+			if (e0 <= 1e-6 && e1 <= 1e-6 && e2 <= 1e-6) ||
+			   (e0 >= -1e-6 && e1 >= -1e-6 && e2 >= -1e-6) {
+				return true
+			}
+		}
+		return false
+	}
+	{
+		hairpin := [3]Vec2{{0, 0}, {500, 0}, {400, 11}}
+		hv: [64]Overlay_Vertex
+		ho: Overlay
+		ho.vertices = hv[:]
+		overlay_ribbon_tapered(
+			&ho,
+			hairpin[:],
+			10.0,
+			10.0,
+			COLOR_RED,
+			COLOR_BLUE,
+			round_caps = false,
+		)
+		testing.expect(t, ho.vertex_count >= 12)
+		expect_cw_winding(t, ho.vertices[:ho.vertex_count])
+		testing.expect(
+			t,
+			ribbon_covers_point(ho.vertices[:ho.vertex_count], {395, 4.5}),
+			"sharp hairpin pinched top edge of incoming leg at x=395",
+		)
+		testing.expect(
+			t,
+			ribbon_covers_point(ho.vertices[:ho.vertex_count], {395, -4.5}),
+			"sharp hairpin pinched bottom edge of incoming leg at x=395",
+		)
+	}
+	{
+		right_angle := [3]Vec2{{0, 0}, {50, 0}, {50, 50}}
+		rv: [64]Overlay_Vertex
+		ro: Overlay
+		ro.vertices = rv[:]
+		overlay_ribbon_tapered(
+			&ro,
+			right_angle[:],
+			10.0,
+			10.0,
+			COLOR_RED,
+			COLOR_BLUE,
+			round_caps = false,
+		)
+		testing.expect(t, ro.vertex_count >= 12)
+		expect_cw_winding(t, ro.vertices[:ro.vertex_count])
+		testing.expect(
+			t,
+			ribbon_covers_point(ro.vertices[:ro.vertex_count], {45, -4.5}),
+			"90-degree turn pinched incoming leg before corner",
+		)
+		testing.expect(
+			t,
+			ribbon_covers_point(ro.vertices[:ro.vertex_count], {54.5, -4.5}),
+			"90-degree turn did not scale miter to preserve corner width",
+		)
+	}
+
 	// Zero-width ribbon tips must skip the collapsed triangle instead of consuming vertex
 	// capacity and dropping the visible triangle (both 0->8 and 8->0 must fit in 3 vertices).
 	tip_pts := [2]Vec2{{0, 0}, {10, 0}}
