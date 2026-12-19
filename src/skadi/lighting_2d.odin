@@ -581,6 +581,8 @@ lighting_2d_create_packed_texture :: proc(
 		texture_destroy(&sheet)
 		return {}, {}, false
 	}
+	texture_set_filtering(albedo_sub, opts.filter)
+	texture_set_uses_mipmaps(albedo_sub, opts.mipmaps)
 	return sheet, albedo_sub, true
 }
 

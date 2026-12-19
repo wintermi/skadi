@@ -5658,6 +5658,26 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	testing.expect(t, math.abs(sub_rect.x - 0.5 / 16.0) < 1e-4)
 	testing.expect(t, math.abs(sub_rect.width - 7.0 / 16.0) < 1e-4)
 
+	// Subtexture returned for rendering must honor requested filtering and mipmap options.
+	mip_opts := Texture_Options {
+		filter      = .Nearest,
+		mipmaps     = true,
+		flipped     = false,
+		premultiply = true,
+	}
+	mip_sheet, mip_sub, mip_ok := lighting_2d_create_packed_texture(
+		albedo_px[:],
+		normal_ref_px[:],
+		8,
+		8,
+		mip_opts,
+	)
+	testing.expect(t, mip_ok)
+	defer texture_destroy(&mip_sheet)
+	defer texture_destroy(&mip_sub)
+	testing.expect_value(t, texture_filtering(mip_sub), Texture_Filter.Nearest)
+	testing.expect_value(t, texture_uses_mipmaps(mip_sub), true)
+
 	device, has_metal := test_metal_device(t)
 	if !has_metal {
 		return
