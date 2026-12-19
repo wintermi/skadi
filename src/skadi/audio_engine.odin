@@ -79,7 +79,7 @@ audio_engine_destroy :: proc(eng: ^Audio_Engine) {
 	if !shared {
 		audio_engine_detach_config_observer(raw)
 	} else if owner_id != 0 {
-		audio_engine_detach_config_observer_for_owner(raw, owner_id)
+		audio_engine_detach_config_observer_for_owner(raw, owner_id, destroying = true)
 	}
 
 	// Never deallocate AVAudioEngine synchronously inside its own configuration-change
@@ -209,6 +209,11 @@ audio_engine_set_config_change_callback :: proc(
 		if existing != nil {
 			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
 			sync.mutex_lock(&ivars.lock)
+			if eng.shared && audio_config_observer_owner_is_destroyed_locked(ivars, eng.owner_id) {
+				sync.mutex_unlock(&ivars.lock)
+				sync.mutex_unlock(&audio_config_observer_mutex)
+				return
+			}
 			// Wait for any other thread's active delivery before publishing a new owner/callback
 			// so destroying the previous owner cannot skip draining its running callback.
 			if ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
@@ -1304,6 +1309,7 @@ Audio_Config_Observer_Ivars :: struct {
 Audio_Config_Active_Frame :: struct {
 	engine:            ^AV.AudioEngine,
 	owner_id:          u64,
+	owner_destroyed:   bool,
 	deferred_releases: int,
 	deferred_stop:     bool,
 	prev:              ^Audio_Config_Active_Frame,
@@ -1320,6 +1326,22 @@ audio_config_observer_has_active_owner_locked :: proc(
 ) -> bool {
 	for f := ivars.active_frame; f != nil; f = f.obs_prev {
 		if f.owner_id == owner_id {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+audio_config_observer_owner_is_destroyed_locked :: proc(
+	ivars: ^Audio_Config_Observer_Ivars,
+	owner_id: u64,
+) -> bool {
+	if owner_id == 0 {
+		return false
+	}
+	for f := ivars.active_frame; f != nil; f = f.obs_prev {
+		if f.owner_id == owner_id && f.owner_destroyed {
 			return true
 		}
 	}
@@ -1443,7 +1465,11 @@ audio_engine_ensure_config_observer :: proc(eng: Audio_Engine) -> ^NS.Object {
 }
 
 @(private = "file")
-audio_engine_detach_config_observer_for_owner :: proc(raw: ^AV.AudioEngine, owner_id: u64) {
+audio_engine_detach_config_observer_for_owner :: proc(
+	raw: ^AV.AudioEngine,
+	owner_id: u64,
+	destroying := false,
+) {
 	if raw == nil || owner_id == 0 {
 		return
 	}
@@ -1459,6 +1485,13 @@ audio_engine_detach_config_observer_for_owner :: proc(raw: ^AV.AudioEngine, owne
 			sync.mutex_lock(&ivars.lock)
 			owns = ivars.callback_owner == owner_id
 			active_for_owner := audio_config_observer_has_active_owner_locked(ivars, owner_id)
+			if destroying {
+				for f := ivars.active_frame; f != nil; f = f.obs_prev {
+					if f.owner_id == owner_id {
+						f.owner_destroyed = true
+					}
+				}
+			}
 			if owns {
 				ivars.callback = nil
 				ivars.user_data = nil
