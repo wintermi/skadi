@@ -7614,6 +7614,24 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 			round_caps = false,
 		)
 		testing.expect_value(t, small_tip_ov.vertex_count, 3)
+
+		// Small-coordinate A->B->A retrace of width 5e-7 in 1e-4 bounds (and 5e-8 in 1e-6 bounds)
+		// must clip the return leg instead of skipping overlap checks due to fixed 1e-6 margins.
+		small_ret_v: [24]Overlay_Vertex
+		small_ret_ov: Overlay
+		small_ret_ov.vertices = small_ret_v[:]
+		overlay_set_bounds(&small_ret_ov, {0, 0, 1e-4, 1e-4})
+		small_ret_pts := [3]Vec2{{0, 5e-5}, {1e-4, 5e-5}, {0, 5e-5}}
+		overlay_ribbon(&small_ret_ov, small_ret_pts[:], 5e-7, color_rgba(1, 1, 1, 0.5))
+		testing.expect_value(t, small_ret_ov.vertex_count, 6)
+
+		tiny_ret_v: [24]Overlay_Vertex
+		tiny_ret_ov: Overlay
+		tiny_ret_ov.vertices = tiny_ret_v[:]
+		overlay_set_bounds(&tiny_ret_ov, {0, 0, 1e-6, 1e-6})
+		tiny_ret_pts := [3]Vec2{{1e-7, 5e-7}, {9e-7, 5e-7}, {1e-7, 5e-7}}
+		overlay_ribbon(&tiny_ret_ov, tiny_ret_pts[:], 5e-8, color_rgba(1, 1, 1, 0.5))
+		testing.expect_value(t, tiny_ret_ov.vertex_count, 6)
 	}
 
 	// Zero-width ribbon tips must skip the collapsed triangle instead of consuming vertex

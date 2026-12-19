@@ -916,18 +916,26 @@ overlay_ribbon_tapered_impl :: proc(
 		ov.vertex_count += 3
 		run.count += 3
 	}
+	Ribbon_Eps :: struct {
+		pos:   f64,
+		pos2:  f64,
+		obb:   f64,
+		plane: f64,
+	}
 	clip_poly_halfplane :: proc(
 		in_p: []Vec2,
 		in_c: []Color,
 		plane_pt, plane_dir: Vec2,
 		out_p: []Vec2,
 		out_c: []Color,
+		eps: Ribbon_Eps,
 	) -> int {
 		n := len(in_p)
 		if n < 3 {
 			return 0
 		}
 		out_n := 0
+		denom_eps := eps.plane * 1e-3
 		for i in 0 ..< n {
 			a := in_p[i]
 			b := in_p[(i + 1) % n]
@@ -935,13 +943,13 @@ overlay_ribbon_tapered_impl :: proc(
 			cb := in_c[(i + 1) % n]
 			da := (a.x - plane_pt.x) * plane_dir.x + (a.y - plane_pt.y) * plane_dir.y
 			db := (b.x - plane_pt.x) * plane_dir.x + (b.y - plane_pt.y) * plane_dir.y
-			a_in := da >= -1e-9
-			b_in := db >= -1e-9
+			a_in := da >= -eps.plane
+			b_in := db >= -eps.plane
 			if a_in {
 				if out_n < len(out_p) &&
 				   (out_n == 0 ||
-						   math.abs(a.x - out_p[out_n - 1].x) > 1e-6 ||
-						   math.abs(a.y - out_p[out_n - 1].y) > 1e-6) {
+						   math.abs(a.x - out_p[out_n - 1].x) > eps.pos ||
+						   math.abs(a.y - out_p[out_n - 1].y) > eps.pos) {
 					out_p[out_n] = a
 					out_c[out_n] = ca
 					out_n += 1
@@ -949,14 +957,14 @@ overlay_ribbon_tapered_impl :: proc(
 			}
 			if a_in != b_in {
 				denom_d := da - db
-				if math.abs(denom_d) > 1e-12 {
+				if math.abs(denom_d) > denom_eps {
 					s := clamp(da / denom_d, 0.0, 1.0)
 					ip := Vec2{a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s}
 					ic := lerp_color(ca, cb, s)
 					if out_n < len(out_p) &&
 					   (out_n == 0 ||
-							   math.abs(ip.x - out_p[out_n - 1].x) > 1e-6 ||
-							   math.abs(ip.y - out_p[out_n - 1].y) > 1e-6) {
+							   math.abs(ip.x - out_p[out_n - 1].x) > eps.pos ||
+							   math.abs(ip.y - out_p[out_n - 1].y) > eps.pos) {
 						out_p[out_n] = ip
 						out_c[out_n] = ic
 						out_n += 1
@@ -965,8 +973,8 @@ overlay_ribbon_tapered_impl :: proc(
 			}
 		}
 		if out_n > 1 &&
-		   math.abs(out_p[out_n - 1].x - out_p[0].x) <= 1e-6 &&
-		   math.abs(out_p[out_n - 1].y - out_p[0].y) <= 1e-6 {
+		   math.abs(out_p[out_n - 1].x - out_p[0].x) <= eps.pos &&
+		   math.abs(out_p[out_n - 1].y - out_p[0].y) <= eps.pos {
 			out_n -= 1
 		}
 		return out_n
@@ -1072,12 +1080,12 @@ overlay_ribbon_tapered_impl :: proc(
 			half_v = 0.5 * (max_v - min_v),
 		}
 	}
-	obb_overlaps :: proc(a, b: OBB) -> bool {
+	obb_overlaps :: proc(a, b: OBB, eps: Ribbon_Eps) -> bool {
 		dx := b.center.x - a.center.x
 		dy := b.center.y - a.center.y
 		cos_t := math.abs(a.dir.x * b.dir.x + a.dir.y * b.dir.y)
 		sin_t := math.abs(a.dir.x * b.dir.y - a.dir.y * b.dir.x)
-		tol :: 1e-7
+		tol := eps.obb
 		if math.abs(dx * a.dir.x + dy * a.dir.y) >=
 		   a.half_u + b.half_u * cos_t + b.half_v * sin_t - tol {
 			return false
@@ -1119,12 +1127,12 @@ overlay_ribbon_tapered_impl :: proc(
 			max_y = max(a.max_y, b.max_y),
 		}
 	}
-	aabb_overlaps :: proc(a, b: AABB) -> bool {
+	aabb_overlaps :: proc(a, b: AABB, eps: Ribbon_Eps) -> bool {
 		return(
-			a.max_x > b.min_x + 1e-6 &&
-			b.max_x > a.min_x + 1e-6 &&
-			a.max_y > b.min_y + 1e-6 &&
-			b.max_y > a.min_y + 1e-6 \
+			a.max_x > b.min_x + eps.pos &&
+			b.max_x > a.min_x + eps.pos &&
+			a.max_y > b.min_y + eps.pos &&
+			b.max_y > a.min_y + eps.pos \
 		)
 	}
 	Clip_Poly :: struct {
@@ -1133,7 +1141,7 @@ overlay_ribbon_tapered_impl :: proc(
 		n:    int,
 		aabb: AABB,
 	}
-	separated_by_edges :: proc(a: []Vec2, a_cw: bool, b: []Vec2) -> bool {
+	separated_by_edges :: proc(a: []Vec2, a_cw: bool, b: []Vec2, eps: Ribbon_Eps) -> bool {
 		an := len(a)
 		for i in 0 ..< an {
 			ea := a[i]
@@ -1141,12 +1149,12 @@ overlay_ribbon_tapered_impl :: proc(
 			dx := eb.x - ea.x
 			dy := eb.y - ea.y
 			scale := math.abs(dx) + math.abs(dy)
-			if scale <= 1e-6 {
+			if scale <= eps.pos {
 				continue
 			}
 			ox := -dy if a_cw else dy
 			oy := dx if a_cw else -dx
-			tol := -1e-7 * scale
+			tol := -eps.obb * scale
 			all_out := true
 			for v in b {
 				if (v.x - ea.x) * ox + (v.y - ea.y) * oy < tol {
@@ -1160,10 +1168,16 @@ overlay_ribbon_tapered_impl :: proc(
 		}
 		return false
 	}
-	convex_disjoint :: proc(a: []Vec2, a_cw: bool, b: []Vec2, b_cw: bool) -> bool {
-		return separated_by_edges(a, a_cw, b) || separated_by_edges(b, b_cw, a)
+	convex_disjoint :: proc(
+		a: []Vec2,
+		a_cw: bool,
+		b: []Vec2,
+		b_cw: bool,
+		eps: Ribbon_Eps,
+	) -> bool {
+		return separated_by_edges(a, a_cw, b, eps) || separated_by_edges(b, b_cw, a, eps)
 	}
-	convex_contains_cw :: proc(outer, inner: []Vec2) -> bool {
+	convex_contains_cw :: proc(outer, inner: []Vec2, eps: Ribbon_Eps) -> bool {
 		on := len(outer)
 		if on < 3 || len(inner) == 0 {
 			return false
@@ -1178,14 +1192,14 @@ overlay_ribbon_tapered_impl :: proc(
 			dx := eb.x - ea.x
 			dy := eb.y - ea.y
 			scale := math.abs(dx) + math.abs(dy)
-			if scale <= 1e-6 {
+			if scale <= eps.pos {
 				continue
 			}
 			max_scale = max(max_scale, scale)
 			non_degen += 1
 			ox := -dy
 			oy := dx
-			tol := 1e-7 * scale
+			tol := eps.obb * scale
 			for v in inner {
 				if (v.x - ea.x) * ox + (v.y - ea.y) * oy > tol {
 					return false
@@ -1204,6 +1218,7 @@ overlay_ribbon_tapered_impl :: proc(
 		subs: []Convex_Sub,
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
+		eps: Ribbon_Eps,
 	) {
 		if len(init_p) < 3 {
 			return
@@ -1247,8 +1262,8 @@ overlay_ribbon_tapered_impl :: proc(
 			alloc_failed := false
 			for pi in 0 ..< len(cur_polys^) {
 				poly := &cur_polys^[pi]
-				if !aabb_overlaps(poly.aabb, sub.aabb) ||
-				   convex_disjoint(poly.p[:poly.n], init_cw, sub.poly, sub.cw) {
+				if !aabb_overlaps(poly.aabb, sub.aabb, eps) ||
+				   convex_disjoint(poly.p[:poly.n], init_cw, sub.poly, sub.cw, eps) {
 					if _, err := append(next_polys, poly^); err != nil {
 						alloc_failed = true
 						break
@@ -1264,7 +1279,7 @@ overlay_ribbon_tapered_impl :: proc(
 					eb := sub.poly[(e + 1) % sub_n]
 					edge := eb - ea
 					elen := math.sqrt(edge.x * edge.x + edge.y * edge.y)
-					if elen <= 1e-6 {
+					if elen <= eps.pos {
 						continue
 					}
 					out_n :=
@@ -1276,6 +1291,7 @@ overlay_ribbon_tapered_impl :: proc(
 						out_n,
 						ext.p[:],
 						ext.c[:],
+						eps,
 					)
 					if ext.n >= 3 {
 						ext.aabb = poly_aabb(ext.p[:ext.n])
@@ -1291,6 +1307,7 @@ overlay_ribbon_tapered_impl :: proc(
 						Vec2{-out_n.x, -out_n.y},
 						nxt.p[:],
 						nxt.c[:],
+						eps,
 					)
 					rem.n = nxt.n
 					for i in 0 ..< rem.n {
@@ -1342,6 +1359,7 @@ overlay_ribbon_tapered_impl :: proc(
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
 		pair_checks: ^int,
+		eps: Ribbon_Eps,
 	) -> bool {
 		pb := poly_aabb(pts)
 		q_obb := obb_from_pts(pts, seg_dir)
@@ -1364,12 +1382,12 @@ overlay_ribbon_tapered_impl :: proc(
 					if pair_checks != nil {
 						pair_checks^ += 1
 					}
-					if !aabb_overlaps(pb, node.aabb) || !obb_overlaps(node.obb, q_obb) {
+					if !aabb_overlaps(pb, node.aabb, eps) || !obb_overlaps(node.obb, q_obb, eps) {
 						continue
 					}
 					if node.left < 0 {
 						ep := &emitted[node.start]
-						if !ep.retired && !convex_disjoint(pts, true, ep.q[:ep.n], true) {
+						if !ep.retired && !convex_disjoint(pts, true, ep.q[:ep.n], true, eps) {
 							subs_buf[sub_n] = Convex_Sub {
 								poly = ep.q[:ep.n],
 								aabb = ep.aabb,
@@ -1399,7 +1417,16 @@ overlay_ribbon_tapered_impl :: proc(
 				emit_tri_colored(ov, pts[0], pts[i], pts[i + 1], cols[0], cols[i], cols[i + 1])
 			}
 		} else {
-			emit_poly_subtract_list(ov, pts, cols, true, subs_buf[:sub_n], cur_polys, next_polys)
+			emit_poly_subtract_list(
+				ov,
+				pts,
+				cols,
+				true,
+				subs_buf[:sub_n],
+				cur_polys,
+				next_polys,
+				eps,
+			)
 		}
 		// Skip indexing polygons that emitted no visible triangles (fully covered or degenerate)
 		// so repeated retracing cannot grow the OBB forest without bound.
@@ -1414,7 +1441,7 @@ overlay_ribbon_tapered_impl :: proc(
 				lid := sub_leaf_ids[s]
 				eidx := forest.nodes[lid].start
 				if !emitted[eidx].retired &&
-				   convex_contains_cw(pts, emitted[eidx].q[:emitted[eidx].n]) {
+				   convex_contains_cw(pts, emitted[eidx].q[:emitted[eidx].n], eps) {
 					emitted[eidx].retired = true
 					for cur := lid; cur >= 0; cur = forest.nodes[cur].parent {
 						forest.nodes[cur].live_count -= 1
@@ -1505,6 +1532,7 @@ overlay_ribbon_tapered_impl :: proc(
 		col: Color,
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
+		eps: Ribbon_Eps,
 		subs: []Convex_Sub = nil,
 		out_poly: []Vec2 = nil,
 		segments := 6,
@@ -1535,7 +1563,7 @@ overlay_ribbon_tapered_impl :: proc(
 			if len(subs) > 0 {
 				tp := [3]Vec2{p_start, prev, cur}
 				tc := [3]Color{col, col, col}
-				emit_poly_subtract_list(ov, tp[:], tc[:], false, subs, cur_polys, next_polys)
+				emit_poly_subtract_list(ov, tp[:], tc[:], false, subs, cur_polys, next_polys, eps)
 			} else {
 				overlay_triangle(ov, p_start, prev, cur, col)
 			}
@@ -1548,6 +1576,7 @@ overlay_ribbon_tapered_impl :: proc(
 		points: []Vec2,
 		start_idx: int,
 		ref_pt: Vec2,
+		pos_eps2: f64,
 	) -> (
 		pt: Vec2,
 		idx: int,
@@ -1555,18 +1584,38 @@ overlay_ribbon_tapered_impl :: proc(
 	) {
 		for j in start_idx ..< len(points) {
 			d := points[j] - ref_pt
-			if d.x * d.x + d.y * d.y > 1e-12 {
+			if d.x * d.x + d.y * d.y > pos_eps2 {
 				return points[j], j, true
 			}
 		}
 		return {}, len(points), false
 	}
 
+	// Derive geometric tolerances from the ribbon's own scale so small coordinate spaces retain
+	// accurate overlap clipping and deduplication while preserving pixel-scale constants.
+	geom_extent := max(start_width, end_width)
+	min_px, max_px := points[0].x, points[0].x
+	min_py, max_py := points[0].y, points[0].y
+	for p in points[1:] {
+		min_px = min(min_px, p.x)
+		max_px = max(max_px, p.x)
+		min_py = min(min_py, p.y)
+		max_py = max(max_py, p.y)
+	}
+	geom_extent = max(geom_extent, max(max_px - min_px, max_py - min_py))
+	eps_scale := min(geom_extent, max(start_width, end_width))
+	eps := Ribbon_Eps {
+		pos   = min(1e-6, eps_scale * 1e-6),
+		obb   = min(1e-7, eps_scale * 1e-7),
+		plane = min(1e-9, eps_scale * 1e-9),
+	}
+	eps.pos2 = eps.pos * eps.pos
+
 	// Count consecutive distinct positions so repeated trail samples preserve t=0 and t=1 endpoints.
 	distinct_count := 1
 	last_distinct := points[0]
 	for i := 1; i < len(points); {
-		pt, next_i, ok := next_distinct(points, i, last_distinct)
+		pt, next_i, ok := next_distinct(points, i, last_distinct, eps.pos2)
 		if !ok {
 			break
 		}
@@ -1672,7 +1721,7 @@ overlay_ribbon_tapered_impl :: proc(
 
 	p_prev: Vec2
 	p_cur := points[0]
-	p_next, next_i, has_next := next_distinct(points, 1, p_cur)
+	p_next, next_i, has_next := next_distinct(points, 1, p_cur, eps.pos2)
 
 	for k in 0 ..< distinct_count {
 		if ov.vertex_count + 3 > len(ov.vertices) {
@@ -1691,7 +1740,7 @@ overlay_ribbon_tapered_impl :: proc(
 			out_d := p_next - p_cur
 			in_len := math.sqrt(in_d.x * in_d.x + in_d.y * in_d.y)
 			out_len := math.sqrt(out_d.x * out_d.x + out_d.y * out_d.y)
-			if in_len > 1e-6 && out_len > 1e-6 {
+			if in_len > eps.pos && out_len > eps.pos {
 				in_dir := Vec2{in_d.x / in_len, in_d.y / in_len}
 				out_dir := Vec2{out_d.x / out_len, out_d.y / out_len}
 				bis := in_dir + out_dir
@@ -1703,7 +1752,7 @@ overlay_ribbon_tapered_impl :: proc(
 				perp_in := math.abs(in_d.x * (-out_dir.y) + in_d.y * out_dir.x)
 				is_foldback :=
 					in_dir.x * out_dir.x + in_dir.y * out_dir.y < 0 &&
-					max(perp_out, perp_in) <= 1e-6
+					max(perp_out, perp_in) <= eps.pos
 				need_split := is_foldback || bis_len <= 1e-6
 				if !need_split {
 					cand_dir := Vec2{bis.x / bis_len, bis.y / bis_len}
@@ -1727,25 +1776,25 @@ overlay_ribbon_tapered_impl :: proc(
 							has_prev &&
 							((prev_l.x - p_cur.x) * cand_dir.x +
 											(prev_l.y - p_cur.y) * cand_dir.y >=
-										-1e-9 ||
+										-eps.plane ||
 									(prev_r.x - p_cur.x) * cand_dir.x +
 											(prev_r.y - p_cur.y) * cand_dir.y >=
-										-1e-9)
+										-eps.plane)
 						out_crossed :=
 							(next_l.x - p_cur.x) * cand_dir.x +
 									(next_l.y - p_cur.y) * cand_dir.y <=
-								1e-9 ||
+								eps.plane ||
 							(next_r.x - p_cur.x) * cand_dir.x +
 									(next_r.y - p_cur.y) * cand_dir.y <=
-								1e-9
+								eps.plane
 						prev_crossed :=
 							has_prev &&
 							((cand_l.x - p_prev.x) * prev_dir.x +
 											(cand_l.y - p_prev.y) * prev_dir.y <=
-										1e-9 ||
+										eps.plane ||
 									(cand_r.x - p_prev.x) * prev_dir.x +
 											(cand_r.y - p_prev.y) * prev_dir.y <=
-										1e-9)
+										eps.plane)
 						in_area_eps := 1e-9 * in_len * in_len
 						out_area_eps := 1e-9 * out_len * out_len
 						if proj >= min(in_len, out_len) ||
@@ -1794,6 +1843,7 @@ overlay_ribbon_tapered_impl :: proc(
 								&cur_polys,
 								&next_polys,
 								out_pair_checks,
+								eps,
 							)
 						}
 						just_split = false
@@ -1828,6 +1878,7 @@ overlay_ribbon_tapered_impl :: proc(
 									&cur_polys,
 									&next_polys,
 									out_pair_checks,
+									eps,
 								)
 							}
 						}
@@ -1857,14 +1908,14 @@ overlay_ribbon_tapered_impl :: proc(
 					has_prev = true
 					p_prev = p_cur
 					p_cur = p_next
-					p_next, next_i, has_next = next_distinct(points, next_i + 1, p_cur)
+					p_next, next_i, has_next = next_distinct(points, next_i + 1, p_cur, eps.pos2)
 					continue
 				}
 			}
 		} else {
 			tangent := (p_next - p_cur) if k == 0 else (p_cur - p_prev)
 			len_t := math.sqrt(tangent.x * tangent.x + tangent.y * tangent.y)
-			if len_t > 1e-6 {
+			if len_t > eps.pos {
 				dir = Vec2{tangent.x / len_t, tangent.y / len_t}
 				has_dir = true
 			}
@@ -1891,7 +1942,7 @@ overlay_ribbon_tapered_impl :: proc(
 					seg_d := p_cur - p_prev
 					seg_len := math.sqrt(seg_d.x * seg_d.x + seg_d.y * seg_d.y)
 					seg_dir :=
-						Vec2{seg_d.x / seg_len, seg_d.y / seg_len} if seg_len > 1e-6 else dir
+						Vec2{seg_d.x / seg_len, seg_d.y / seg_len} if seg_len > eps.pos else dir
 					qp := [4]Vec2{prev_l, prev_r, cur_r, cur_l}
 					qc := [4]Color{prev_col, prev_col, col, col}
 					prev_indexed = emit_poly(
@@ -1908,6 +1959,7 @@ overlay_ribbon_tapered_impl :: proc(
 						&cur_polys,
 						&next_polys,
 						out_pair_checks,
+						eps,
 					)
 				}
 				just_split = false
@@ -1929,7 +1981,7 @@ overlay_ribbon_tapered_impl :: proc(
 		}
 		p_prev = p_cur
 		p_cur = p_next
-		p_next, next_i, has_next = next_distinct(points, next_i + 1, p_cur)
+		p_next, next_i, has_next = next_distinct(points, next_i + 1, p_cur, eps.pos2)
 	}
 
 	if round_caps && has_prev && ov.vertex_count + 3 <= len(ov.vertices) {
@@ -1944,7 +1996,8 @@ overlay_ribbon_tapered_impl :: proc(
 			}
 			sub_n := 0
 			for i in 1 ..< emitted_n {
-				if !emitted_polys[i].retired && aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
+				if !emitted_polys[i].retired &&
+				   aabb_overlaps(cap_aabb, emitted_polys[i].aabb, eps) {
 					subs_buf[sub_n] = Convex_Sub {
 						poly = emitted_polys[i].q[:emitted_polys[i].n],
 						aabb = emitted_polys[i].aabb,
@@ -1963,6 +2016,7 @@ overlay_ribbon_tapered_impl :: proc(
 				first_col,
 				&cur_polys,
 				&next_polys,
+				eps,
 				subs = subs_buf[:sub_n],
 				out_poly = start_cap_poly[:],
 			)
@@ -1977,7 +2031,8 @@ overlay_ribbon_tapered_impl :: proc(
 			sub_n := 0
 			end_cap_limit := max(0, emitted_n - 1) if prev_indexed else emitted_n
 			for i in 0 ..< end_cap_limit {
-				if !emitted_polys[i].retired && aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
+				if !emitted_polys[i].retired &&
+				   aabb_overlaps(cap_aabb, emitted_polys[i].aabb, eps) {
 					subs_buf[sub_n] = Convex_Sub {
 						poly = emitted_polys[i].q[:emitted_polys[i].n],
 						aabb = emitted_polys[i].aabb,
@@ -2008,6 +2063,7 @@ overlay_ribbon_tapered_impl :: proc(
 				last_col,
 				&cur_polys,
 				&next_polys,
+				eps,
 				subs = subs_buf[:sub_n],
 			)
 		}
