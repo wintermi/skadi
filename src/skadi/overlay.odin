@@ -2267,7 +2267,13 @@ overlay_scissor_intersects_proj :: proc(ov: ^Overlay, rect: Rect) -> bool {
 		min_y = min(min_y, ny)
 		max_y = max(max_y, ny)
 	}
-	if !(max_x > -1.0 && min_x < 1.0 && max_y > -1.0 && min_y < 1.0) {
+	// Reject scissors that only touch [-1, 1]^2 within floating-point projection drift
+	// (e.g. x=784 on 784-wide bounds mapping to 0.9999999999999998) so they cannot exhaust runs.
+	NDC_EPS :: 1e-9
+	if !(max_x > -1.0 + NDC_EPS &&
+		   min_x < 1.0 - NDC_EPS &&
+		   max_y > -1.0 + NDC_EPS &&
+		   min_y < 1.0 - NDC_EPS) {
 		return false
 	}
 	// Complete SAT against NDC [-1, 1]^2 using the projected parallelogram's two edge normals so
@@ -2287,7 +2293,8 @@ overlay_scissor_intersects_proj :: proc(ov: ^Overlay, rect: Rect) -> bool {
 			p_min = min(p_min, proj)
 			p_max = max(p_max, proj)
 		}
-		if p_max <= -r || p_min >= r {
+		tol := r * NDC_EPS
+		if p_max <= -r + tol || p_min >= r - tol {
 			return false
 		}
 	}

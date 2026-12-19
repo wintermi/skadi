@@ -6266,6 +6266,23 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect_value(t, rot_ov.run_count, 2)
 	testing.expect_value(t, rot_ov.vertex_count, 6)
 
+	// With bounds {0, 0, 784, 784}, x=784 projects to 0.9999999999999998 in f64; edge-touching
+	// scissors starting at x=784 must still be rejected before exhausting OVERLAY_MAX_RUNS.
+	edge_ov: Overlay
+	edge_ov.vertices = sc_verts[:]
+	overlay_set_bounds(&edge_ov, {0, 0, 784, 784})
+	for i in 0 ..< 200 {
+		overlay_set_scissor(&edge_ov, {784, 0, 10 + f64(i), 100})
+		overlay_triangle(&edge_ov, {0, 0}, {100, 0}, {0, 100}, COLOR_RED)
+	}
+	testing.expect_value(t, edge_ov.run_count, 0)
+	testing.expect_value(t, edge_ov.vertex_count, 0)
+
+	overlay_clear_scissor(&edge_ov)
+	overlay_triangle(&edge_ov, {0, 0}, {100, 0}, {0, 100}, COLOR_GREEN)
+	testing.expect_value(t, edge_ov.run_count, 1)
+	testing.expect_value(t, edge_ov.vertex_count, 3)
+
 	device, has_metal := test_metal_device(t)
 	if !has_metal {
 		return
