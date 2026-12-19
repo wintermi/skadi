@@ -115,7 +115,7 @@ audio_engine_start :: proc(eng: Audio_Engine) -> bool {
 			sync.mutex_lock(&ivars.state_lock)
 			defer sync.mutex_unlock(&ivars.state_lock)
 			offline := eng.raw->isInManualRenderingMode()
-			if !offline && !audio_engine_has_output_hardware(eng.raw) {
+			if !offline && !audio_engine_can_start_live(eng.raw) {
 				return false
 			}
 			eng.raw->prepare()
@@ -127,7 +127,7 @@ audio_engine_start :: proc(eng: Audio_Engine) -> bool {
 			return false
 		}
 	}
-	if !eng.raw->isInManualRenderingMode() && !audio_engine_has_output_hardware(eng.raw) {
+	if !eng.raw->isInManualRenderingMode() && !audio_engine_can_start_live(eng.raw) {
 		return false
 	}
 	eng.raw->prepare()
@@ -1582,6 +1582,71 @@ audio_output_format_is_available :: proc(sample_rate: f64, channels: u32) -> boo
 }
 
 @(private)
+Audio_Engine_Graph_IO :: struct {
+	has_input:             bool,
+	has_output:            bool,
+	has_output_connection: bool,
+}
+
+@(private)
+audio_engine_graph_io_hook: proc(raw: ^AV.AudioEngine) -> Audio_Engine_Graph_IO
+
+@(private)
+audio_engine_inspect_graph_io :: proc(raw: ^AV.AudioEngine) -> (io: Audio_Engine_Graph_IO) {
+	if audio_engine_graph_io_hook != nil {
+		return audio_engine_graph_io_hook(raw)
+	}
+	if raw == nil {
+		return {}
+	}
+	scoped_autoreleasepool()
+	attached := raw->attachedNodes()
+	if attached == nil {
+		return {}
+	}
+	in_cls := ObjC.objc_lookUpClass("AVAudioInputNode")
+	out_cls := ObjC.objc_lookUpClass("AVAudioOutputNode")
+	nodes := attached->allObjects()
+	if nodes == nil {
+		return {}
+	}
+	count := int(nodes->count())
+	for i in 0 ..< count {
+		node := (^AV.AudioNode)(nodes->objectAtIndex(NS.UInteger(i)))
+		if node == nil {
+			continue
+		}
+		if in_cls != nil && node->isKindOfClass(in_cls) {
+			io.has_input = true
+		}
+		if out_cls != nil && node->isKindOfClass(out_cls) {
+			io.has_output = true
+			inputs := int(node->numberOfInputs())
+			for bus in 0 ..< inputs {
+				if raw->inputConnectionPointForNode(node, AV.AudioNodeBus(bus)) != nil {
+					io.has_output_connection = true
+					break
+				}
+			}
+		}
+	}
+	return io
+}
+
+@(private = "file")
+audio_engine_can_start_live :: proc(raw: ^AV.AudioEngine) -> bool {
+	io := audio_engine_inspect_graph_io(raw)
+	if !io.has_input && !io.has_output {
+		return false
+	}
+	requires_output := io.has_output_connection || (io.has_output && !io.has_input)
+	if !requires_output {
+		return true
+	}
+	return audio_engine_has_output_hardware(raw)
+}
+
+@(private)
 audio_engine_has_output_hardware :: proc(raw: ^AV.AudioEngine) -> bool {
 	if audio_engine_output_hardware_available_hook != nil {
 		return audio_engine_output_hardware_available_hook(raw)
@@ -2126,7 +2191,7 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 			if ivars.want_active &&
 			   !eng_raw->isInManualRenderingMode() &&
 			   !eng_raw->isRunning() &&
-			   audio_engine_has_output_hardware(eng_raw) {
+			   audio_engine_can_start_live(eng_raw) {
 				eng_raw->prepare()
 				ok, err := eng_raw->startAndReturnError()
 				restarted = ok && err == nil

@@ -12960,6 +12960,120 @@ test_audio_engine_config_change_skips_restart_without_output_hardware :: proc(t:
 }
 
 @(test)
+test_audio_engine_input_only_bypasses_output_hardware_guard :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	@(static) output_guard_calls: int
+	output_guard_calls = 0
+	audio_engine_output_hardware_available_hook = proc(_: ^AV.AudioEngine) -> bool {
+		output_guard_calls += 1
+		return false
+	}
+	defer {
+		audio_engine_output_hardware_available_hook = nil
+		audio_engine_graph_io_hook = nil
+	}
+
+	// An empty live graph (neither inputNode nor outputNode attached) must fail cleanly without
+	// invoking the output-hardware guard or lazily instantiating outputNode.
+	testing.expect_value(t, audio_engine_inspect_graph_io(eng.raw), Audio_Engine_Graph_IO{})
+	testing.expect(t, !audio_engine_start(eng))
+	testing.expect_value(t, output_guard_calls, 0)
+	attached := eng.raw->attachedNodes()
+	testing.expect(t, attached == nil || attached->count() == 0)
+
+	// Accessing mainMixerNode attaches and connects outputNode; the output guard must now run.
+	_ = eng.raw->mainMixerNode()
+	testing.expect_value(
+		t,
+		audio_engine_inspect_graph_io(eng.raw),
+		Audio_Engine_Graph_IO{has_output = true, has_output_connection = true},
+	)
+	testing.expect(t, !audio_engine_start(eng))
+	testing.expect_value(t, output_guard_calls, 1)
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	// Disconnecting outputNode clears has_output_connection while keeping outputNode attached.
+	eng.raw->disconnectNodeInput(eng.raw->outputNode())
+	testing.expect_value(
+		t,
+		audio_engine_inspect_graph_io(eng.raw),
+		Audio_Engine_Graph_IO{has_output = true, has_output_connection = false},
+	)
+	// With no inputNode, outputNode is still the sole IO node so the output guard still applies.
+	testing.expect(t, !audio_engine_start(eng))
+	testing.expect_value(t, output_guard_calls, 2)
+
+	// Reconnect mainMixerNode -> outputNode so AVAudioEngine has a real live graph to start
+	// without accessing inputNode (which would prompt for microphone permission on macOS).
+	audio_engine_output_hardware_available_hook = nil
+	if !audio_engine_has_output_hardware(eng.raw) {
+		log.warn("SKIP: live audio hardware unavailable for input-only start/recovery check")
+		return
+	}
+	eng.raw->connect(eng.raw->mainMixerNode(), eng.raw->outputNode(), nil)
+
+	audio_engine_output_hardware_available_hook = proc(_: ^AV.AudioEngine) -> bool {
+		output_guard_calls += 1
+		return false
+	}
+
+	// Input-only graph (inputNode attached, no outputNode): bypasses output-hardware guard on
+	// both initial start and route-change recovery.
+	audio_engine_graph_io_hook = proc(_: ^AV.AudioEngine) -> Audio_Engine_Graph_IO {
+		return {has_input = true, has_output = false, has_output_connection = false}
+	}
+	calls_before := output_guard_calls
+	testing.expect(t, audio_engine_start(eng))
+	testing.expect_value(t, output_guard_calls, calls_before)
+	testing.expect(t, audio_engine_is_running(eng))
+
+	Capture :: struct {
+		calls:     int,
+		restarted: bool,
+	}
+	cap: Capture
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			c := (^Capture)(ud)
+			c.calls += 1
+			c.restarted = restarted
+		},
+		&cap,
+	)
+	eng.raw->stop()
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	audio_engine_config_observer_deliver_for_test(eng.raw)
+	testing.expect_value(t, cap.calls, 1)
+	testing.expect(t, cap.restarted)
+	testing.expect_value(t, output_guard_calls, calls_before)
+	testing.expect(t, audio_engine_is_running(eng))
+	eng.raw->stop()
+
+	// Input node plus unconnected outputNode still does not require output hardware.
+	audio_engine_graph_io_hook = proc(_: ^AV.AudioEngine) -> Audio_Engine_Graph_IO {
+		return {has_input = true, has_output = true, has_output_connection = false}
+	}
+	testing.expect(t, audio_engine_start(eng))
+	testing.expect_value(t, output_guard_calls, calls_before)
+	eng.raw->stop()
+
+	// Input node plus connected outputNode does require output hardware.
+	audio_engine_graph_io_hook = proc(_: ^AV.AudioEngine) -> Audio_Engine_Graph_IO {
+		return {has_input = true, has_output = true, has_output_connection = true}
+	}
+	testing.expect(t, !audio_engine_start(eng))
+	testing.expect_value(t, output_guard_calls, calls_before + 1)
+}
+
+@(test)
 test_lighting_2d_create_rejects_incomplete_shader_attributes :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
