@@ -8685,7 +8685,11 @@ test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc
 				s,
 			)
 		})
-		testing.expect(t, t_replace != nil)
+		if !testing.expect(t, t_replace != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release_a, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
+		}
 
 		replace_deadline := time.tick_now()
 		for audio_engine_config_observer_pending_setters(eng_b.raw) == 0 &&
@@ -8699,7 +8703,11 @@ test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc
 			audio_engine_destroy(s.eng_a)
 			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
 		})
-		testing.expect(t, t_destroy != nil)
+		if !testing.expect(t, t_destroy != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release_a, t_notify, t_replace)
+			audio_engine_destroy(&eng_a)
+			return
+		}
 
 		destroy_deadline := time.tick_now()
 		for !audio_engine_config_observer_owner_is_destroying(eng_b.raw, owner_a) &&
@@ -8806,7 +8814,11 @@ test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc
 			audio_engine_destroy(s.eng_a)
 			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
 		})
-		testing.expect(t, t_destroy != nil)
+		if !testing.expect(t, t_destroy != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release_a, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
+		}
 
 		deadline := time.tick_now()
 		for !audio_engine_config_observer_owner_is_destroying(eng_b.raw, owner_a) &&
@@ -8902,7 +8914,11 @@ test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc
 			audio_engine_destroy(s.eng_a)
 			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
 		})
-		testing.expect(t, t_destroy != nil)
+		if !testing.expect(t, t_destroy != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release_a, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
+		}
 
 		deadline := time.tick_now()
 		for !audio_engine_config_observer_owner_is_destroying(raw_ref, owner_a) &&
@@ -9017,7 +9033,11 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 			audio_engine_destroy(s.eng_a)
 			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
 		})
-		testing.expect(t, t_destroy != nil)
+		if !testing.expect(t, t_destroy != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
+		}
 
 		deadline := time.tick_now()
 		for !audio_engine_config_observer_owner_is_destroying(raw_ref, owner_a) &&
@@ -9132,7 +9152,11 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 			audio_engine_destroy(s.eng_a)
 			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
 		})
-		testing.expect(t, t_destroy != nil)
+		if !testing.expect(t, t_destroy != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
+		}
 
 		deadline := time.tick_now()
 		for !audio_engine_config_observer_owner_is_destroying(eng_b.raw, owner_a) &&
@@ -9304,7 +9328,11 @@ test_audio_engine_standalone_destroy_blocks_callback_reregistration :: proc(t: ^
 		audio_engine_destroy(s.eng)
 		sync.atomic_store_explicit(&s.destroy_done, true, .Release)
 	})
-	testing.expect(t, t_destroy != nil)
+	if !testing.expect(t, t_destroy != nil) {
+		test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+		audio_engine_destroy(&eng)
+		return
+	}
 
 	deadline := time.tick_now()
 	for !audio_engine_config_observer_is_closing(raw_ref) &&
@@ -9411,7 +9439,10 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 			s,
 		)
 	})
-	testing.expect(t, t_register != nil)
+	if !testing.expect(t, t_register != nil) {
+		test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+		return
+	}
 
 	deadline := time.tick_now()
 	for audio_engine_config_observer_pending_setters(raw_ref) == 0 &&
@@ -9520,7 +9551,10 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 				s,
 			)
 		})
-		testing.expect(t, t_sreg != nil)
+		if !testing.expect(t, t_sreg != nil) {
+			test_release_cond_and_join(&sst.lock, &sst.cond, &sst.release, t_snotify)
+			return
+		}
 
 		s_deadline := time.tick_now()
 		for audio_engine_config_observer_pending_setters(eng_b.raw) == 0 &&
@@ -9621,7 +9655,10 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 				s,
 			)
 		})
-		testing.expect(t, t_sreg != nil)
+		if !testing.expect(t, t_sreg != nil) {
+			test_release_cond_and_join(&sst.lock, &sst.cond, &sst.release, t_snotify)
+			return
+		}
 
 		s_deadline := time.tick_now()
 		for audio_engine_config_observer_pending_setters(solo_raw) == 0 &&
@@ -10538,7 +10575,10 @@ test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
 
 		// Hold B's state_lock so B's on_config_change snapshots cb and pauses in recovery.
 		locked_obs := audio_engine_config_observer_lock_state(raw_b)
-		testing.expect(t, locked_obs != nil)
+		if !testing.expect(t, locked_obs != nil) {
+			audio_engine_destroy(&eng_b)
+			return
+		}
 
 		t_b := thread.create_and_start_with_poly_data(&st, proc(s: ^Destroy_During_Recovery) {
 			scoped_autoreleasepool()
@@ -10547,7 +10587,11 @@ test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
 				s.raw_b,
 			)
 		})
-		testing.expect(t, t_b != nil)
+		if !testing.expect(t, t_b != nil) {
+			audio_engine_config_observer_unlock_state(locked_obs)
+			audio_engine_destroy(&eng_b)
+			return
+		}
 
 		d1 := time.tick_now()
 		for audio_engine_config_observer_delivery_depth(raw_b) == 0 &&
@@ -10564,7 +10608,13 @@ test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
 				s.raw_a,
 			)
 		})
-		testing.expect(t, t_a != nil)
+		if !testing.expect(t, t_a != nil) {
+			audio_engine_config_observer_unlock_state(locked_obs)
+			thread.join(t_b)
+			thread.destroy(t_b)
+			audio_engine_destroy(&eng_b)
+			return
+		}
 
 		d2 := time.tick_now()
 		for !audio_engine_config_observer_is_closing(raw_b) && time.tick_since(d2) < time.Second {
@@ -10644,7 +10694,9 @@ test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
 		)
 
 		locked_obs := audio_engine_config_observer_lock_state(eng_b.raw)
-		testing.expect(t, locked_obs != nil)
+		if !testing.expect(t, locked_obs != nil) {
+			return
+		}
 
 		t_b := thread.create_and_start_with_poly_data(&st, proc(s: ^Replace_During_Recovery) {
 			scoped_autoreleasepool()
@@ -10653,7 +10705,10 @@ test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
 				s.raw_b,
 			)
 		})
-		testing.expect(t, t_b != nil)
+		if !testing.expect(t, t_b != nil) {
+			audio_engine_config_observer_unlock_state(locked_obs)
+			return
+		}
 
 		d1 := time.tick_now()
 		for audio_engine_config_observer_delivery_depth(eng_b.raw) == 0 &&
@@ -10737,7 +10792,9 @@ test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
 		)
 
 		locked_obs := audio_engine_config_observer_lock_state(eng_b.raw)
-		testing.expect(t, locked_obs != nil)
+		if !testing.expect(t, locked_obs != nil) {
+			return
+		}
 
 		t_b := thread.create_and_start_with_poly_data(
 			&st,
@@ -10749,7 +10806,10 @@ test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
 				)
 			},
 		)
-		testing.expect(t, t_b != nil)
+		if !testing.expect(t, t_b != nil) {
+			audio_engine_config_observer_unlock_state(locked_obs)
+			return
+		}
 
 		d1 := time.tick_now()
 		for audio_engine_config_observer_delivery_depth(eng_b.raw) == 0 &&
@@ -10830,7 +10890,10 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			scoped_autoreleasepool()
 			audio_engine_set_config_change_callback(s.eng, nil)
 		})
-		testing.expect(t, t_clear != nil)
+		if !testing.expect(t, t_clear != nil) {
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		d := time.tick_now()
 		for audio_engine_config_observer_has_callback(eng.raw) &&
@@ -10901,7 +10964,10 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			scoped_autoreleasepool()
 			audio_engine_set_config_change_callback(s.eng_a, nil)
 		})
-		testing.expect(t, t_clear != nil)
+		if !testing.expect(t, t_clear != nil) {
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		d := time.tick_now()
 		for audio_engine_config_observer_has_callback(eng_a.raw) &&
@@ -10990,7 +11056,10 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			scoped_autoreleasepool()
 			audio_engine_set_config_change_callback(s.eng_a, nil)
 		})
-		testing.expect(t, t_clear != nil)
+		if !testing.expect(t, t_clear != nil) {
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		d := time.tick_now()
 		for audio_engine_config_observer_has_callback(eng_a.raw) &&
@@ -11088,7 +11157,10 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			scoped_autoreleasepool()
 			audio_engine_set_config_change_callback(s.eng_a, nil)
 		})
-		testing.expect(t, t_clear != nil)
+		if !testing.expect(t, t_clear != nil) {
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		d := time.tick_now()
 		for audio_engine_config_observer_has_callback(eng_a.raw) &&
@@ -11174,7 +11246,10 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			scoped_autoreleasepool()
 			audio_engine_set_config_change_callback(s.eng, nil)
 		})
-		testing.expect(t, t_clear != nil)
+		if !testing.expect(t, t_clear != nil) {
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		d := time.tick_now()
 		for audio_engine_config_observer_has_callback(eng.raw) &&
@@ -11264,7 +11339,10 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			scoped_autoreleasepool()
 			audio_engine_set_config_change_callback(s.eng_a, nil)
 		})
-		testing.expect(t, t_clear != nil)
+		if !testing.expect(t, t_clear != nil) {
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		d := time.tick_now()
 		for audio_engine_config_observer_has_callback(eng_a.raw) &&
