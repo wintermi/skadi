@@ -933,6 +933,55 @@ overlay_ribbon_tapered :: proc(
 	p_next, next_i, has_next := next_distinct(points, 1, p_cur)
 
 	for k in 0 ..< distinct_count {
+		t := f64(k) / denom
+		half := (start_width + (end_width - start_width) * t) * 0.5
+		col := lerp_color(start_color, end_color, t)
+
+		if k > 0 && has_next {
+			in_d := p_cur - p_prev
+			out_d := p_next - p_cur
+			in_len := math.sqrt(in_d.x * in_d.x + in_d.y * in_d.y)
+			out_len := math.sqrt(out_d.x * out_d.x + out_d.y * out_d.y)
+			if in_len > 1e-6 && out_len > 1e-6 {
+				in_dir := Vec2{in_d.x / in_len, in_d.y / in_len}
+				out_dir := Vec2{out_d.x / out_len, out_d.y / out_len}
+				// Split at 180-degree fold-backs so both segments reach the turning point untwisted.
+				if in_dir.x * out_dir.x + in_dir.y * out_dir.y <= -0.999 {
+					in_n := Vec2{-in_dir.y * half, in_dir.x * half}
+					in_l := p_cur - in_n
+					in_r := p_cur + in_n
+					if has_prev {
+						emit_tri_colored(ov, prev_l, prev_r, in_r, prev_col, prev_col, col)
+						emit_tri_colored(ov, prev_l, in_r, in_l, prev_col, col, col)
+					}
+					out_n := Vec2{-out_dir.y * half, out_dir.x * half}
+					out_l := p_cur - out_n
+					out_r := p_cur + out_n
+					if !has_prev {
+						first_pt = p_cur
+						first_l = out_l
+						first_r = out_r
+						first_dir = out_dir
+						first_half = half
+						first_col = col
+					}
+					prev_l, prev_r = out_l, out_r
+					prev_col = col
+					last_pt = p_cur
+					last_l = out_l
+					last_r = out_r
+					last_dir = out_dir
+					last_half = half
+					last_col = col
+					has_prev = true
+					p_prev = p_cur
+					p_cur = p_next
+					p_next, next_i, has_next = next_distinct(points, next_i + 1, p_cur)
+					continue
+				}
+			}
+		}
+
 		tangent: Vec2
 		if k == 0 {
 			tangent = p_next - p_cur
@@ -943,9 +992,6 @@ overlay_ribbon_tapered :: proc(
 		}
 		len_t := math.sqrt(tangent.x * tangent.x + tangent.y * tangent.y)
 		if len_t > 1e-6 {
-			t := f64(k) / denom
-			half := (start_width + (end_width - start_width) * t) * 0.5
-			col := lerp_color(start_color, end_color, t)
 			dir := Vec2{tangent.x / len_t, tangent.y / len_t}
 			n := Vec2{-dir.y * half, dir.x * half}
 			cur_l := p_cur - n

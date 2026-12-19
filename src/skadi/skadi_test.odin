@@ -6072,6 +6072,37 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	ov.vertices = verts[:]
 	overlay_ribbon_tapered(&ov, all_dup[:], 10.0, 2.0, COLOR_RED, COLOR_BLUE, round_caps = true)
 	testing.expect_value(t, ov.vertex_count, 0)
+
+	// Reversal (0,0)->(20,0)->(0,0) must emit both untwisted segments reaching the turning point.
+	rev_pts := [3]Vec2{{0, 0}, {20, 0}, {0, 0}}
+	rev_verts: [64]Overlay_Vertex
+	rev_ov: Overlay
+	rev_ov.vertices = rev_verts[:]
+	overlay_ribbon_tapered(
+		&rev_ov,
+		rev_pts[:],
+		10.0,
+		2.0,
+		COLOR_RED,
+		COLOR_BLUE,
+		round_caps = false,
+	)
+	testing.expect_value(t, rev_ov.vertex_count, 12)
+	// First segment ends at x=20 with midpoint width 6 (y in [-3, +3]) and midpoint color.
+	testing.expect(t, math.abs(rev_ov.vertices[2].pos.x - 20.0) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[2].pos.y - 3.0) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[5].pos.x - 20.0) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[5].pos.y - (-3.0)) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[2].color[0] - 0.5) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[2].color[2] - 0.5) < 1e-4)
+	// Second segment starts at x=20 (top=+3, bottom=-3) and returns untwisted to x=0 (top=+1, bottom=-1).
+	testing.expect(t, math.abs(rev_ov.vertices[6].pos.x - 20.0) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[6].pos.y - 3.0) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[7].pos.y - (-3.0)) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[8].pos.x - 0.0) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[8].pos.y - (-1.0)) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[11].pos.x - 0.0) < 1e-4)
+	testing.expect(t, math.abs(rev_ov.vertices[11].pos.y - 1.0) < 1e-4)
 }
 
 @(test)
