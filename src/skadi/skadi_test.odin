@@ -7207,6 +7207,110 @@ test_audio_engine_standalone_destroy_blocks_callback_reregistration :: proc(t: ^
 }
 
 @(test)
+test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :: proc(
+	t: ^testing.T,
+) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng))
+
+	// Keep an extra retain so any leaked post-destroy observer can still receive notifications.
+	raw_ref := eng.raw
+	raw_ref->retain()
+	defer raw_ref->release()
+
+	State :: struct {
+		lock:          sync.Mutex,
+		cond:          sync.Cond,
+		entered:       bool,
+		release:       bool,
+		pending_calls: int,
+		eng:           ^Audio_Engine,
+		eng_val:       Audio_Engine,
+		raw:           ^AV.AudioEngine,
+	}
+	st := State {
+		eng     = &eng,
+		eng_val = eng,
+		raw     = raw_ref,
+	}
+
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			_ = restarted
+			s := (^State)(ud)
+			sync.mutex_lock(&s.lock)
+			s.entered = true
+			sync.cond_broadcast(&s.cond)
+			for !s.release {
+				sync.cond_wait(&s.cond, &s.lock)
+			}
+			sync.mutex_unlock(&s.lock)
+			audio_engine_destroy(s.eng)
+		},
+		&st,
+	)
+
+	t_notify := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+		scoped_autoreleasepool()
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			s.raw,
+		)
+	})
+	testing.expect(t, t_notify != nil)
+
+	sync.mutex_lock(&st.lock)
+	for !st.entered {
+		sync.cond_wait(&st.cond, &st.lock)
+	}
+	sync.mutex_unlock(&st.lock)
+
+	t_register := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+		scoped_autoreleasepool()
+		audio_engine_set_config_change_callback(
+			s.eng_val,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				sync.atomic_add_explicit(&(^State)(ud).pending_calls, 1, .Relaxed)
+			},
+			s,
+		)
+	})
+	testing.expect(t, t_register != nil)
+
+	deadline := time.tick_now()
+	for audio_engine_config_observer_pending_setters(raw_ref) == 0 &&
+	    time.tick_since(deadline) < time.Second {
+		time.sleep(time.Millisecond)
+	}
+	testing.expect_value(t, audio_engine_config_observer_pending_setters(raw_ref), 1)
+
+	sync.mutex_lock(&st.lock)
+	st.release = true
+	sync.cond_broadcast(&st.cond)
+	sync.mutex_unlock(&st.lock)
+
+	thread.join(t_notify)
+	thread.destroy(t_notify)
+	thread.join(t_register)
+	thread.destroy(t_register)
+
+	testing.expect(t, eng.raw == nil)
+	NS.NotificationCenter.defaultCenter()->postNotificationName(
+		AV.AudioEngineConfigurationChangeNotification,
+		raw_ref,
+	)
+	testing.expect_value(t, sync.atomic_load_explicit(&st.pending_calls, .Acquire), 0)
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 

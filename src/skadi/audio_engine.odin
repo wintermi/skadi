@@ -216,6 +216,7 @@ audio_engine_set_config_change_callback :: proc(
 			// Wait for any other thread's active delivery before publishing a new owner/callback
 			// so destroying the previous owner cannot skip draining its running callback.
 			if ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+				ivars.pending_setters += 1
 				existing->retain()
 				sync.mutex_unlock(&ivars.lock)
 				sync.mutex_unlock(&audio_config_observer_mutex)
@@ -224,8 +225,13 @@ audio_engine_set_config_change_callback :: proc(
 				for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 					sync.cond_wait(&ivars.cond, &ivars.lock)
 				}
+				ivars.pending_setters -= 1
+				closing := ivars.closing
 				sync.mutex_unlock(&ivars.lock)
 				existing->release()
+				if closing {
+					return
+				}
 				continue
 			}
 			ivars.callback = cb
@@ -1287,20 +1293,21 @@ audio_semitones_to_rate :: proc(semitones: f32) -> f32 {
 
 @(private = "file")
 Audio_Config_Observer_Ivars :: struct {
-	lock:           sync.Mutex,
-	cond:           sync.Cond,
-	state_lock:     sync.Mutex,
-	delivery_tid:   int,
-	delivery_depth: int,
-	active_frame:   ^Audio_Config_Active_Frame,
-	engine:         ^AV.AudioEngine,
-	shared:         bool,
-	closing:        bool,
-	want_active:    bool,
-	callback:       Audio_Config_Change_Proc,
-	user_data:      rawptr,
-	ctx:            Callback_Context,
-	callback_owner: u64,
+	lock:            sync.Mutex,
+	cond:            sync.Cond,
+	state_lock:      sync.Mutex,
+	delivery_tid:    int,
+	delivery_depth:  int,
+	pending_setters: int,
+	active_frame:    ^Audio_Config_Active_Frame,
+	engine:          ^AV.AudioEngine,
+	shared:          bool,
+	closing:         bool,
+	want_active:     bool,
+	callback:        Audio_Config_Change_Proc,
+	user_data:       rawptr,
+	ctx:             Callback_Context,
+	callback_owner:  u64,
 }
 
 @(private = "file")
@@ -1558,6 +1565,24 @@ audio_engine_config_observer_owner_is_destroying :: proc(
 	sync.mutex_lock(&ivars.lock)
 	defer sync.mutex_unlock(&ivars.lock)
 	return audio_config_observer_owner_is_destroyed_locked(ivars, owner_id)
+}
+
+@(private)
+audio_engine_config_observer_pending_setters :: proc(raw: ^AV.AudioEngine) -> int {
+	if raw == nil {
+		return 0
+	}
+	scoped_autoreleasepool()
+	sync.mutex_lock(&audio_config_observer_mutex)
+	defer sync.mutex_unlock(&audio_config_observer_mutex)
+	existing := audio_engine_get_config_observer_locked(raw)
+	if existing == nil {
+		return 0
+	}
+	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
+	sync.mutex_lock(&ivars.lock)
+	defer sync.mutex_unlock(&ivars.lock)
+	return ivars.pending_setters
 }
 
 @(private)
