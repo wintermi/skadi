@@ -8028,6 +8028,103 @@ test_audio_engine_cancelled_pending_registration_wakes_during_active_callback ::
 }
 
 @(test)
+test_audio_engine_cross_engine_callback_replacement_does_not_deadlock :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng1, ok1 := audio_engine_create()
+	testing.expect(t, ok1)
+	defer audio_engine_destroy(&eng1)
+	testing.expect(t, audio_engine_enable_offline(eng1, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng1))
+
+	eng2, ok2 := audio_engine_create()
+	testing.expect(t, ok2)
+	defer audio_engine_destroy(&eng2)
+	testing.expect(t, audio_engine_enable_offline(eng2, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng2))
+
+	Cross_State :: struct {
+		ready:     sync.Barrier,
+		eng1:      Audio_Engine,
+		eng2:      Audio_Engine,
+		new1_hits: int,
+		new2_hits: int,
+	}
+	st := Cross_State {
+		eng1 = eng1,
+		eng2 = eng2,
+	}
+	sync.barrier_init(&st.ready, 2)
+
+	// Both callbacks rendezvous via barrier and simultaneously replace each other's callback.
+	audio_engine_set_config_change_callback(
+		eng1,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			_ = restarted
+			s := (^Cross_State)(ud)
+			sync.barrier_wait(&s.ready)
+			audio_engine_set_config_change_callback(
+				s.eng2,
+				proc(e2: Audio_Engine, r2: bool, ud2: rawptr) {
+					_ = e2
+					_ = r2
+					sync.atomic_add_explicit(&(^Cross_State)(ud2).new2_hits, 1, .Relaxed)
+				},
+				s,
+			)
+		},
+		&st,
+	)
+	audio_engine_set_config_change_callback(
+		eng2,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			_ = restarted
+			s := (^Cross_State)(ud)
+			sync.barrier_wait(&s.ready)
+			audio_engine_set_config_change_callback(
+				s.eng1,
+				proc(e1: Audio_Engine, r1: bool, ud1: rawptr) {
+					_ = e1
+					_ = r1
+					sync.atomic_add_explicit(&(^Cross_State)(ud1).new1_hits, 1, .Relaxed)
+				},
+				s,
+			)
+		},
+		&st,
+	)
+
+	t1 := thread.create_and_start_with_poly_data(&st, proc(s: ^Cross_State) {
+		scoped_autoreleasepool()
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			s.eng1.raw,
+		)
+	})
+	t2 := thread.create_and_start_with_poly_data(&st, proc(s: ^Cross_State) {
+		scoped_autoreleasepool()
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			s.eng2.raw,
+		)
+	})
+	testing.expect(t, t1 != nil && t2 != nil)
+	thread.join(t1)
+	thread.destroy(t1)
+	thread.join(t2)
+	thread.destroy(t2)
+
+	// Both replacements must be installed and active on subsequent notifications.
+	center := NS.NotificationCenter.defaultCenter()
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng1.raw)
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng2.raw)
+	testing.expect_value(t, sync.atomic_load_explicit(&st.new1_hits, .Acquire), 1)
+	testing.expect_value(t, sync.atomic_load_explicit(&st.new2_hits, .Acquire), 1)
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 

@@ -187,7 +187,9 @@ audio_engine_set_config_change_callback :: proc(
 			ivars.callback = nil
 			ivars.user_data = nil
 			ivars.callback_owner = 0
-			for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+			for ivars.delivery_depth > 0 &&
+			    ivars.delivery_tid != cur_tid &&
+			    audio_config_active_frame == nil {
 				sync.cond_wait(&ivars.cond, &ivars.lock)
 			}
 			sync.mutex_unlock(&ivars.lock)
@@ -213,9 +215,11 @@ audio_engine_set_config_change_callback :: proc(
 				sync.mutex_unlock(&audio_config_observer_mutex)
 				return
 			}
-			// Wait for any other thread's active delivery before publishing a new owner/callback
-			// so destroying the previous owner cannot skip draining its running callback.
-			if ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+			// Wait for any other thread's active delivery before publishing unless this thread is
+			// itself delivering a config-change callback (which could otherwise AB-BA deadlock).
+			if ivars.delivery_depth > 0 &&
+			   ivars.delivery_tid != cur_tid &&
+			   audio_config_active_frame == nil {
 				pending := Audio_Config_Pending_Setter {
 					owner_id = eng.owner_id,
 					next     = ivars.pending_setters_head,
@@ -1637,9 +1641,11 @@ audio_engine_detach_config_observer_for_owner :: proc(
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
 	cur_tid := sync.current_thread_id()
 	sync.mutex_lock(&ivars.lock)
-	for ivars.delivery_tid != cur_tid &&
-	    audio_config_observer_has_active_owner_locked(ivars, owner_id) {
-		sync.cond_wait(&ivars.cond, &ivars.lock)
+	if destroying || audio_config_active_frame == nil {
+		for ivars.delivery_tid != cur_tid &&
+		    audio_config_observer_has_active_owner_locked(ivars, owner_id) {
+			sync.cond_wait(&ivars.cond, &ivars.lock)
+		}
 	}
 	sync.mutex_unlock(&ivars.lock)
 }
