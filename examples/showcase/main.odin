@@ -376,14 +376,14 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 on_render_overlay :: proc(app: ^skadi.App, ov: ^skadi.Overlay) {
 	_ = app
 
-	// Unclipped rounded-rect card behind the top HUD bar.
+	// Unclipped rounded-rect accent bar in the bottom margin (below ARENA_RECT, clear of HUD text).
 	skadi.overlay_clear_scissor(ov)
 	skadi.overlay_set_blend_mode(ov, .Alpha)
 	skadi.overlay_rounded_rect(
 		ov,
-		{40, SCENE_H - 64, SCENE_W - 80, 44},
-		14,
-		skadi.color_rgba(0.06, 0.05, 0.14, 0.85),
+		{520, 18, 240, 24},
+		12,
+		skadi.color_rgba(0.18, 0.14, 0.34, 0.75),
 	)
 
 	// Arena frame outline.
@@ -500,6 +500,16 @@ on_ready :: proc(app: ^skadi.App) {
 	skadi.node_add_child(scene, crop)
 
 	skadi.node_add_child(crop, skadi.sprite_pool_root(lit_pool))
+
+	// Rounded-rect HUD card in the scene below the pooled HUD glyphs (z=25) so overlay never occludes text.
+	hud_card := skadi.shape_create_rect_at({40, SCENE_H - 64, SCENE_W - 80, 44}, 14)
+	defer skadi.node_destroy(&hud_card)
+	skadi.shape_set_fill_color(hud_card, skadi.color_rgba(0.06, 0.05, 0.14, 0.85))
+	skadi.shape_set_stroke_color(hud_card, skadi.color_rgba(0.3, 0.85, 0.9, 0.45))
+	skadi.shape_set_line_width(hud_card, 1.5)
+	skadi.node_set_z_position(hud_card, 10)
+	skadi.node_add_child(scene, hud_card)
+
 	skadi.node_add_child(scene, skadi.sprite_pool_root(text_pool))
 
 	fuse := skadi.shape_create_arc(46, 0, math.TAU)
