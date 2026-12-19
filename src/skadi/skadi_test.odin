@@ -8006,8 +8006,11 @@ test_audio_engine_config_change_serializes_with_pause_and_stop :: proc(t: ^testi
 	// Clear callback before testing concurrent stop/pause serialization with recovery.
 	audio_engine_set_config_change_callback(eng, nil)
 
-	if !audio_engine_start(eng) {
+	if !audio_engine_has_output_hardware(eng.raw) {
 		log.warn("SKIP: live audio output unavailable for concurrent recovery test")
+		return
+	}
+	if !testing.expect(t, audio_engine_start(eng)) {
 		return
 	}
 
@@ -8902,8 +8905,11 @@ test_audio_engine_recovery_reenabled_after_leaving_offline_mode :: proc(t: ^test
 	eng.raw->disableManualRenderingMode()
 	testing.expect(t, !eng.raw->isInManualRenderingMode())
 
-	if !audio_engine_start(eng) {
+	if !audio_engine_has_output_hardware(eng.raw) {
 		log.warn("SKIP: live audio output unavailable for offline-to-live recovery test")
+		return
+	}
+	if !testing.expect(t, audio_engine_start(eng)) {
 		return
 	}
 	testing.expect(t, audio_engine_is_running(eng))
@@ -11443,11 +11449,13 @@ test_audio_engine_config_change_skips_restart_without_output_hardware :: proc(t:
 	testing.expect(t, sok)
 	defer audio_stream_destroy(&stream, eng)
 
-	if !audio_engine_start(eng) {
+	if !audio_engine_has_output_hardware(eng.raw) {
 		log.warn("SKIP: live audio output unavailable for hardware-availability recovery test")
 		return
 	}
-	testing.expect(t, audio_engine_has_output_hardware(eng.raw))
+	if !testing.expect(t, audio_engine_start(eng)) {
+		return
+	}
 
 	Capture :: struct {
 		calls:     int,
