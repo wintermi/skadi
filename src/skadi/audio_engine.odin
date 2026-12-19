@@ -76,19 +76,13 @@ audio_engine_destroy :: proc(eng: ^Audio_Engine) {
 	owner_id := eng.owner_id
 	eng^ = {}
 
+	deferred := false
 	if !shared {
-		audio_engine_detach_config_observer(raw)
+		deferred = audio_engine_detach_config_observer(raw, destroying = true)
 	} else if owner_id != 0 {
-		audio_engine_detach_config_observer_for_owner(raw, owner_id, destroying = true)
+		deferred = audio_engine_detach_config_observer_for_owner(raw, owner_id, destroying = true)
 	}
-
-	// Never deallocate AVAudioEngine synchronously inside its own configuration-change
-	// notification handler; defer stop/release to a background queue when exiting the handler.
-	if frame := audio_config_outermost_frame_for_engine(raw); frame != nil {
-		frame.deferred_releases += 1
-		if !shared {
-			frame.deferred_stop = true
-		}
+	if deferred {
 		return
 	}
 
@@ -1404,6 +1398,8 @@ Audio_Config_Observer_Ivars :: struct {
 	shared:               bool,
 	closing:              bool,
 	want_active:          bool,
+	deferred_releases:    int,
+	deferred_stop:        bool,
 	callback:             Audio_Config_Change_Proc,
 	user_data:            rawptr,
 	ctx:                  Callback_Context,
@@ -1412,13 +1408,11 @@ Audio_Config_Observer_Ivars :: struct {
 
 @(private = "file")
 Audio_Config_Active_Frame :: struct {
-	engine:            ^AV.AudioEngine,
-	owner_id:          u64,
-	owner_destroyed:   bool,
-	deferred_releases: int,
-	deferred_stop:     bool,
-	prev:              ^Audio_Config_Active_Frame,
-	obs_prev:          ^Audio_Config_Active_Frame,
+	engine:          ^AV.AudioEngine,
+	owner_id:        u64,
+	owner_destroyed: bool,
+	prev:            ^Audio_Config_Active_Frame,
+	obs_prev:        ^Audio_Config_Active_Frame,
 }
 
 @(private = "file", thread_local)
@@ -1451,19 +1445,6 @@ audio_config_observer_owner_is_destroyed_locked :: proc(
 		}
 	}
 	return false
-}
-
-@(private = "file")
-audio_config_outermost_frame_for_engine :: proc(
-	raw: ^AV.AudioEngine,
-) -> ^Audio_Config_Active_Frame {
-	found: ^Audio_Config_Active_Frame
-	for frame := audio_config_active_frame; frame != nil; frame = frame.prev {
-		if frame.engine == raw {
-			found = frame
-		}
-	}
-	return found
 }
 
 @(private = "file")
@@ -1573,10 +1554,13 @@ audio_engine_detach_config_observer_for_owner :: proc(
 	raw: ^AV.AudioEngine,
 	owner_id: u64,
 	destroying := false,
+) -> (
+	deferred: bool,
 ) {
 	if raw == nil || owner_id == 0 {
-		return
+		return false
 	}
+	cur_tid := sync.current_thread_id()
 	obs: ^NS.Object
 	detach_now := false
 	{
@@ -1604,6 +1588,13 @@ audio_engine_detach_config_observer_for_owner :: proc(
 				if cancelled_any {
 					sync.cond_broadcast(&ivars.cond)
 				}
+				// Defer release onto the target observer when destroying from inside any active
+				// config-change delivery to avoid self-deallocation or cross-engine deadlocks.
+				if ivars.delivery_depth > 0 &&
+				   (ivars.delivery_tid == cur_tid || audio_config_active_frame != nil) {
+					ivars.deferred_releases += 1
+					deferred = true
+				}
 			}
 			if owns {
 				ivars.callback = nil
@@ -1621,7 +1612,7 @@ audio_engine_detach_config_observer_for_owner :: proc(
 				existing->retain()
 				ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
 				obs = existing
-			} else if active_for_owner {
+			} else if !deferred && active_for_owner {
 				existing->retain()
 				obs = existing
 			}
@@ -1629,17 +1620,16 @@ audio_engine_detach_config_observer_for_owner :: proc(
 		sync.mutex_unlock(&audio_config_observer_mutex)
 	}
 	if obs == nil {
-		return
+		return deferred
 	}
 	defer obs->release()
 
 	if detach_now {
 		NS.NotificationCenter.defaultCenter()->removeObserver(obs)
-		return
+		return deferred
 	}
 
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
-	cur_tid := sync.current_thread_id()
 	sync.mutex_lock(&ivars.lock)
 	if destroying || audio_config_active_frame == nil {
 		for ivars.delivery_tid != cur_tid &&
@@ -1648,6 +1638,7 @@ audio_engine_detach_config_observer_for_owner :: proc(
 		}
 	}
 	sync.mutex_unlock(&ivars.lock)
+	return false
 }
 
 @(private)
@@ -1708,10 +1699,16 @@ audio_engine_config_observer_is_closing :: proc(raw: ^AV.AudioEngine) -> bool {
 }
 
 @(private = "file")
-audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
+audio_engine_detach_config_observer :: proc(
+	raw: ^AV.AudioEngine,
+	destroying := false,
+) -> (
+	deferred: bool,
+) {
 	if raw == nil {
-		return
+		return false
 	}
+	cur_tid := sync.current_thread_id()
 	obs: ^NS.Object
 	detach_now := false
 	{
@@ -1732,6 +1729,15 @@ audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
 			// Keep the observer associated while a delivery is active so same-thread
 			// callback re-registration sees `closing` and cannot attach a fresh observer.
 			detach_now = ivars.delivery_depth == 0
+			// Defer stop/release onto the target observer when destroying from inside any active
+			// config-change delivery to avoid self-deallocation or cross-engine deadlocks.
+			if destroying &&
+			   ivars.delivery_depth > 0 &&
+			   (ivars.delivery_tid == cur_tid || audio_config_active_frame != nil) {
+				ivars.deferred_releases += 1
+				ivars.deferred_stop = true
+				deferred = true
+			}
 			sync.mutex_unlock(&ivars.lock)
 			obs->retain()
 			if detach_now {
@@ -1741,7 +1747,7 @@ audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
 		sync.mutex_unlock(&audio_config_observer_mutex)
 	}
 	if obs == nil {
-		return
+		return false
 	}
 	defer obs->release()
 
@@ -1752,16 +1758,16 @@ audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
 	ivars.want_active = false
 	sync.mutex_unlock(&ivars.state_lock)
 
-	if detach_now {
-		return
+	if detach_now || deferred {
+		return deferred
 	}
 
-	cur_tid := sync.current_thread_id()
 	sync.mutex_lock(&ivars.lock)
 	for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 		sync.cond_wait(&ivars.cond, &ivars.lock)
 	}
 	sync.mutex_unlock(&ivars.lock)
+	return false
 }
 
 @(private = "file")
@@ -1810,41 +1816,59 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		defer {
 			audio_config_active_frame = frame.prev
 			remove_obs := false
-			// Detach on the outermost delivery frame when closing or when a shared engine
-			// finishes with no callback and no pending setters waiting to publish or cancel.
+			def_releases := 0
+			def_stop := false
+			was_closing := false
+			// Detach and drain deferred teardowns atomically with decrementing delivery_depth
+			// so no cross-engine destroy can enqueue a deferred release after drain.
 			sync.mutex_lock(&audio_config_observer_mutex)
 			sync.mutex_lock(&ivars.lock)
-			if ivars.delivery_depth == 1 &&
-			   (ivars.closing || (shared && ivars.callback == nil && ivars.pending_setters == 0)) {
-				ivars.engine = nil
-				if audio_engine_get_config_observer_locked(eng_raw) == obs_obj {
-					ObjC.objc_setAssociatedObject(
-						eng_raw,
-						&audio_config_observer_key,
-						nil,
-						.Assign,
-					)
-					remove_obs = true
+			if ivars.delivery_depth == 1 {
+				was_closing = ivars.closing
+				if ivars.closing ||
+				   (shared && ivars.callback == nil && ivars.pending_setters == 0) {
+					ivars.engine = nil
+					if audio_engine_get_config_observer_locked(eng_raw) == obs_obj {
+						ObjC.objc_setAssociatedObject(
+							eng_raw,
+							&audio_config_observer_key,
+							nil,
+							.Assign,
+						)
+						remove_obs = true
+					}
 				}
+				def_releases = ivars.deferred_releases
+				def_stop = ivars.deferred_stop
+				ivars.deferred_releases = 0
+				ivars.deferred_stop = false
 			}
-			sync.mutex_unlock(&ivars.lock)
-			sync.mutex_unlock(&audio_config_observer_mutex)
-			if frame.deferred_releases > 0 {
-				for _ in 0 ..< frame.deferred_releases {
-					eng_raw->release()
-				}
-				work :=
-					audio_engine_async_stop_and_release if frame.deferred_stop else audio_engine_async_release
-				CF.dispatch_async_f(CF.dispatch_get_global_queue(0, 0), eng_raw, work)
-			} else {
-				eng_raw->release()
-			}
-			sync.mutex_lock(&ivars.lock)
 			ivars.active_frame = frame.obs_prev
 			ivars.delivery_depth -= 1
 			if ivars.delivery_depth == 0 {
 				ivars.delivery_tid = 0
 			}
+			sync.mutex_unlock(&ivars.lock)
+			sync.mutex_unlock(&audio_config_observer_mutex)
+
+			if def_releases > 0 {
+				for _ in 0 ..< def_releases {
+					eng_raw->release()
+				}
+				work :=
+					audio_engine_async_stop_and_release if def_stop else audio_engine_async_release
+				CF.dispatch_async_f(CF.dispatch_get_global_queue(0, 0), eng_raw, work)
+			} else if was_closing && !shared {
+				CF.dispatch_async_f(
+					CF.dispatch_get_global_queue(0, 0),
+					eng_raw,
+					audio_engine_async_release,
+				)
+			} else {
+				eng_raw->release()
+			}
+
+			sync.mutex_lock(&ivars.lock)
 			sync.cond_broadcast(&ivars.cond)
 			sync.mutex_unlock(&ivars.lock)
 			if remove_obs {

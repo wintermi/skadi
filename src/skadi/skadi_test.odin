@@ -8210,6 +8210,194 @@ test_audio_engine_cross_engine_callback_replacement_does_not_deadlock :: proc(t:
 }
 
 @(test)
+test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Case 1: Two standalone engines deliver concurrently and each callback destroys the other.
+	{
+		eng1, ok1 := audio_engine_create()
+		testing.expect(t, ok1)
+		testing.expect(t, audio_engine_enable_offline(eng1, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng1))
+
+		eng2, ok2 := audio_engine_create()
+		testing.expect(t, ok2)
+		testing.expect(t, audio_engine_enable_offline(eng2, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng2))
+
+		raw1 := eng1.raw
+		raw1->retain()
+		defer raw1->release()
+		raw2 := eng2.raw
+		raw2->retain()
+		defer raw2->release()
+
+		Cross_Destroy :: struct {
+			ready: sync.Barrier,
+			eng1:  ^Audio_Engine,
+			eng2:  ^Audio_Engine,
+			raw1:  ^AV.AudioEngine,
+			raw2:  ^AV.AudioEngine,
+			hits1: int,
+			hits2: int,
+		}
+		st := Cross_Destroy {
+			eng1 = &eng1,
+			eng2 = &eng2,
+			raw1 = raw1,
+			raw2 = raw2,
+		}
+		sync.barrier_init(&st.ready, 2)
+
+		audio_engine_set_config_change_callback(
+			eng1,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^Cross_Destroy)(ud)
+				sync.atomic_add_explicit(&s.hits1, 1, .Relaxed)
+				sync.barrier_wait(&s.ready)
+				audio_engine_destroy(s.eng2)
+			},
+			&st,
+		)
+		audio_engine_set_config_change_callback(
+			eng2,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^Cross_Destroy)(ud)
+				sync.atomic_add_explicit(&s.hits2, 1, .Relaxed)
+				sync.barrier_wait(&s.ready)
+				audio_engine_destroy(s.eng1)
+			},
+			&st,
+		)
+
+		t1 := thread.create_and_start_with_poly_data(&st, proc(s: ^Cross_Destroy) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw1,
+			)
+		})
+		t2 := thread.create_and_start_with_poly_data(&st, proc(s: ^Cross_Destroy) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw2,
+			)
+		})
+		testing.expect(t, t1 != nil && t2 != nil)
+		thread.join(t1)
+		thread.destroy(t1)
+		thread.join(t2)
+		thread.destroy(t2)
+
+		testing.expect(t, eng1.raw == nil)
+		testing.expect(t, eng2.raw == nil)
+
+		// Both observers must be detached after the deliveries exit.
+		center := NS.NotificationCenter.defaultCenter()
+		center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, raw1)
+		center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, raw2)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.hits1, .Acquire), 1)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.hits2, .Acquire), 1)
+	}
+
+	// Case 2: Two scene-owned shared handles deliver concurrently and each destroys the other.
+	{
+		sc1 := scene_create({320, 240})
+		defer scene_destroy(&sc1)
+		sc2 := scene_create({320, 240})
+		defer scene_destroy(&sc2)
+
+		eng1, ok1 := audio_engine_from_scene(sc1)
+		testing.expect(t, ok1)
+		eng2, ok2 := audio_engine_from_scene(sc2)
+		testing.expect(t, ok2)
+
+		raw1 := eng1.raw
+		raw1->retain()
+		defer raw1->release()
+		raw2 := eng2.raw
+		raw2->retain()
+		defer raw2->release()
+
+		Shared_Destroy :: struct {
+			ready: sync.Barrier,
+			eng1:  ^Audio_Engine,
+			eng2:  ^Audio_Engine,
+			raw1:  ^AV.AudioEngine,
+			raw2:  ^AV.AudioEngine,
+			hits1: int,
+			hits2: int,
+		}
+		st := Shared_Destroy {
+			eng1 = &eng1,
+			eng2 = &eng2,
+			raw1 = raw1,
+			raw2 = raw2,
+		}
+		sync.barrier_init(&st.ready, 2)
+
+		audio_engine_set_config_change_callback(
+			eng1,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^Shared_Destroy)(ud)
+				sync.atomic_add_explicit(&s.hits1, 1, .Relaxed)
+				sync.barrier_wait(&s.ready)
+				audio_engine_destroy(s.eng2)
+			},
+			&st,
+		)
+		audio_engine_set_config_change_callback(
+			eng2,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^Shared_Destroy)(ud)
+				sync.atomic_add_explicit(&s.hits2, 1, .Relaxed)
+				sync.barrier_wait(&s.ready)
+				audio_engine_destroy(s.eng1)
+			},
+			&st,
+		)
+
+		t1 := thread.create_and_start_with_poly_data(&st, proc(s: ^Shared_Destroy) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw1,
+			)
+		})
+		t2 := thread.create_and_start_with_poly_data(&st, proc(s: ^Shared_Destroy) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw2,
+			)
+		})
+		testing.expect(t, t1 != nil && t2 != nil)
+		thread.join(t1)
+		thread.destroy(t1)
+		thread.join(t2)
+		thread.destroy(t2)
+
+		testing.expect(t, eng1.raw == nil)
+		testing.expect(t, eng2.raw == nil)
+
+		center := NS.NotificationCenter.defaultCenter()
+		center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, raw1)
+		center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, raw2)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.hits1, .Acquire), 1)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.hits2, .Acquire), 1)
+	}
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
