@@ -67,6 +67,10 @@ audio_engine_from_scene :: proc(s: Scene) -> (eng: Audio_Engine, ok: bool) {
 // Releases an Audio_Engine handle. Standalone engines created with audio_engine_create are
 // stopped before release; shared handles from audio_engine_from_scene unregister any callback
 // they registered and release only this handle without stopping scene playback.
+// When called outside any config-change callback, waits for any in-flight callback for this
+// handle to finish before returning so `user_data` can be freed. When called from inside a
+// config-change callback (self or cross-engine), teardown defers without waiting to prevent
+// deadlocks, so callers must keep `user_data` alive until any committed delivery completes.
 audio_engine_destroy :: proc(eng: ^Audio_Engine) {
 	if eng == nil || eng.raw == nil {
 		return
@@ -155,6 +159,10 @@ audio_engine_stop :: proc(eng: Audio_Engine) {
 
 // Registers (or clears when `cb == nil`) a callback invoked on audio hardware/route changes.
 // Running standalone live engines are automatically restarted before `cb` runs.
+// Clearing or replacing a callback outside any config-change delivery waits for in-flight
+// deliveries on this handle to finish so the previous `user_data` can be freed. Doing so from
+// inside any active config-change callback returns without waiting to avoid AB-BA deadlocks;
+// callers must keep the previous `user_data` alive until any committed delivery completes.
 audio_engine_set_config_change_callback :: proc(
 	eng: Audio_Engine,
 	cb: Audio_Config_Change_Proc,
@@ -1927,6 +1935,9 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		}
 
 		if cb != nil {
+			// Delivery commits when revalidation succeeds under `ivars.lock`. Normal callers
+			// block on `delivery_depth` until `cb` returns; cross-callback teardown does not wait
+			// to avoid AB-BA deadlocks (see audio_engine_destroy).
 			sync.mutex_lock(&ivars.lock)
 			valid :=
 				!ivars.closing &&
