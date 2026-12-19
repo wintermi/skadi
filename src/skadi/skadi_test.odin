@@ -11214,3 +11214,48 @@ test_audio_engine_config_change_skips_restart_without_output_hardware :: proc(t:
 	testing.expect(t, cap.restarted)
 	testing.expect(t, audio_engine_is_running(eng))
 }
+
+@(test)
+test_lighting_2d_create_rejects_incomplete_shader_attributes :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	defer {
+		lighting_2d_attribute_create_hook = nil
+	}
+
+	// Missing a_tint must fail creation cleanly instead of succeeding with an incomplete shader.
+	lighting_2d_attribute_create_hook = proc(
+		name: string,
+		type: Attribute_Type,
+	) -> (
+		Attribute,
+		bool,
+	) {
+		if name == "a_tint" {
+			return {}, false
+		}
+		return attribute_create(name, type)
+	}
+	l1, ok1 := lighting_2d_create()
+	defer lighting_2d_destroy(&l1)
+	testing.expect(t, !ok1)
+	testing.expect(t, l1 == nil)
+
+	// Missing a_orientation must also fail creation cleanly.
+	lighting_2d_attribute_create_hook = proc(
+		name: string,
+		type: Attribute_Type,
+	) -> (
+		Attribute,
+		bool,
+	) {
+		if name == "a_orientation" {
+			return {}, false
+		}
+		return attribute_create(name, type)
+	}
+	l2, ok2 := lighting_2d_create()
+	defer lighting_2d_destroy(&l2)
+	testing.expect(t, !ok2)
+	testing.expect(t, l2 == nil)
+}

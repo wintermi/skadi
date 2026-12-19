@@ -18,6 +18,17 @@ LIGHTING_2D_MAX_HDR_COLOR :: f32(4.0)
 LIGHTING_2D_UPLOAD_SLOTS :: 4
 
 @(private)
+lighting_2d_attribute_create_hook: proc(name: string, type: Attribute_Type) -> (Attribute, bool)
+
+@(private = "file")
+lighting_2d_make_attribute :: proc(name: string, type: Attribute_Type) -> (Attribute, bool) {
+	if lighting_2d_attribute_create_hook != nil {
+		return lighting_2d_attribute_create_hook(name, type)
+	}
+	return attribute_create(name, type)
+}
+
+@(private)
 Lighting_2D_Upload_Ring :: struct {
 	ref_count: i32,
 	busy:      [LIGHTING_2D_UPLOAD_SLOTS]bool,
@@ -204,14 +215,20 @@ lighting_2d_create :: proc(
 		return nil, false
 	}
 
-	attr_orient, orient_ok := attribute_create("a_orientation", .VectorFloat4)
-	attr_tint, tint_ok := attribute_create("a_tint", .VectorFloat4)
+	attr_orient, orient_ok := lighting_2d_make_attribute("a_orientation", .VectorFloat4)
+	attr_tint, tint_ok := lighting_2d_make_attribute("a_tint", .VectorFloat4)
 	defer attribute_destroy(&attr_orient)
 	defer attribute_destroy(&attr_tint)
-	if orient_ok || tint_ok {
-		attrs := [2]Attribute{attr_orient, attr_tint}
-		shader_set_attributes(sh, attrs[:])
+	if !orient_ok || !tint_ok {
+		shader_destroy(&sh)
+		for &u in uniforms {
+			uniform_destroy(&u)
+		}
+		texture_destroy(&data_tex)
+		return nil, false
 	}
+	attrs := [2]Attribute{attr_orient, attr_tint}
+	shader_set_attributes(sh, attrs[:])
 
 	upload_ring := lighting_2d_upload_ring_create(runtime.heap_allocator())
 	res, res_err := new(Lighting_2D, allocator)
