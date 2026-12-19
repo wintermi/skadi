@@ -6287,6 +6287,91 @@ test_audio_engine_shared_config_callback_unregisters_on_handle_destroy :: proc(t
 }
 
 @(test)
+test_audio_engine_concurrent_callbacks_clear_and_replace_no_deadlock :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+
+	Post_Ctx :: struct {
+		raw:   ^AV.AudioEngine,
+		ready: sync.Barrier,
+	}
+
+	post_pair :: proc(t: ^testing.T, raw: ^AV.AudioEngine) {
+		ctx := Post_Ctx {
+			raw = raw,
+		}
+		sync.barrier_init(&ctx.ready, 2)
+		th := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Post_Ctx) {
+			scoped_autoreleasepool()
+			sync.barrier_wait(&c.ready)
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				c.raw,
+			)
+		})
+		testing.expect(t, th != nil)
+		sync.barrier_wait(&ctx.ready)
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			raw,
+		)
+		thread.join(th)
+		thread.destroy(th)
+	}
+
+	// 1. Two concurrent notifications whose callback clears itself must serialize cleanly
+	// instead of waiting on each other.
+	clear_calls := 0
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = restarted
+			sync.atomic_add_explicit((^int)(ud), 1, .Relaxed)
+			time.sleep(15 * time.Millisecond)
+			audio_engine_set_config_change_callback(e, nil)
+		},
+		&clear_calls,
+	)
+	post_pair(t, eng.raw)
+	testing.expect_value(t, sync.atomic_load_explicit(&clear_calls, .Acquire), 1)
+
+	// 2. Two concurrent notifications whose callback replaces itself must also complete
+	// without mutual waiting, delivering the second notification to the replacement callback.
+	Replace_State :: struct {
+		first_calls:  int,
+		second_calls: int,
+	}
+	rep_state: Replace_State
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = restarted
+			s := (^Replace_State)(ud)
+			sync.atomic_add_explicit(&s.first_calls, 1, .Relaxed)
+			time.sleep(15 * time.Millisecond)
+			audio_engine_set_config_change_callback(
+				e,
+				proc(e2: Audio_Engine, r2: bool, ud2: rawptr) {
+					_ = e2
+					_ = r2
+					s2 := (^Replace_State)(ud2)
+					sync.atomic_add_explicit(&s2.second_calls, 1, .Relaxed)
+				},
+				s,
+			)
+		},
+		&rep_state,
+	)
+	post_pair(t, eng.raw)
+	testing.expect_value(t, sync.atomic_load_explicit(&rep_state.first_calls, .Acquire), 1)
+	testing.expect_value(t, sync.atomic_load_explicit(&rep_state.second_calls, .Acquire), 1)
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 

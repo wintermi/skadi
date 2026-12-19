@@ -185,12 +185,12 @@ audio_engine_set_config_change_callback :: proc(
 		if obs := audio_engine_retain_config_observer(eng.raw); obs != nil {
 			defer obs->release()
 			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
-			self_depth := audio_config_reentrant_depth(ObjC.id(obs))
+			cur_tid := sync.current_thread_id()
 			sync.mutex_lock(&ivars.lock)
 			ivars.callback = nil
 			ivars.user_data = nil
 			ivars.callback_owner = 0
-			for ivars.in_flight > self_depth {
+			for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 				sync.cond_wait(&ivars.cond, &ivars.lock)
 			}
 			sync.mutex_unlock(&ivars.lock)
@@ -220,9 +220,9 @@ audio_engine_set_config_change_callback :: proc(
 		defer obs->release()
 		if replaced {
 			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
-			self_depth := audio_config_reentrant_depth(ObjC.id(obs))
+			cur_tid := sync.current_thread_id()
 			sync.mutex_lock(&ivars.lock)
-			for ivars.in_flight > self_depth {
+			for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 				sync.cond_wait(&ivars.cond, &ivars.lock)
 			}
 			sync.mutex_unlock(&ivars.lock)
@@ -1266,7 +1266,8 @@ Audio_Config_Observer_Ivars :: struct {
 	lock:           sync.Mutex,
 	cond:           sync.Cond,
 	state_lock:     sync.Mutex,
-	in_flight:      int,
+	delivery_tid:   int,
+	delivery_depth: int,
 	engine:         ^AV.AudioEngine,
 	shared:         bool,
 	offline:        bool,
@@ -1279,7 +1280,6 @@ Audio_Config_Observer_Ivars :: struct {
 
 @(private = "file")
 Audio_Config_Active_Frame :: struct {
-	obs:               ObjC.id,
 	engine:            ^AV.AudioEngine,
 	deferred_releases: int,
 	deferred_stop:     bool,
@@ -1288,17 +1288,6 @@ Audio_Config_Active_Frame :: struct {
 
 @(private = "file", thread_local)
 audio_config_active_frame: ^Audio_Config_Active_Frame
-
-@(private = "file")
-audio_config_reentrant_depth :: proc(obs: ObjC.id) -> int {
-	depth := 0
-	for frame := audio_config_active_frame; frame != nil; frame = frame.prev {
-		if frame.obs == obs {
-			depth += 1
-		}
-	}
-	return depth
-}
 
 @(private = "file")
 audio_config_outermost_frame_for_engine :: proc(
@@ -1453,9 +1442,9 @@ audio_engine_detach_config_observer_for_owner :: proc(raw: ^AV.AudioEngine, owne
 	NS.NotificationCenter.defaultCenter()->removeObserver(obs)
 
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
-	self_depth := audio_config_reentrant_depth(ObjC.id(obs))
+	cur_tid := sync.current_thread_id()
 	sync.mutex_lock(&ivars.lock)
-	for ivars.in_flight > self_depth {
+	for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 		sync.cond_wait(&ivars.cond, &ivars.lock)
 	}
 	sync.mutex_unlock(&ivars.lock)
@@ -1489,11 +1478,13 @@ audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
 	ivars.want_active = false
 	sync.mutex_unlock(&ivars.state_lock)
 
-	self_depth := audio_config_reentrant_depth(ObjC.id(obs))
+	cur_tid := sync.current_thread_id()
 	sync.mutex_lock(&ivars.lock)
 	ivars.engine = nil
 	ivars.callback = nil
-	for ivars.in_flight > self_depth {
+	ivars.user_data = nil
+	ivars.callback_owner = 0
+	for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 		sync.cond_wait(&ivars.cond, &ivars.lock)
 	}
 	sync.mutex_unlock(&ivars.lock)
@@ -1507,14 +1498,24 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		context = runtime.default_context()
 		scoped_autoreleasepool()
 
+		obs_obj := (^NS.Object)(self)
+		obs_obj->retain()
+		defer obs_obj->release()
+
 		ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(self))
+		cur_tid := sync.current_thread_id()
 		sync.mutex_lock(&ivars.lock)
+		// Serialize delivery per observer across threads while permitting same-thread reentrancy.
+		for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+			sync.cond_wait(&ivars.cond, &ivars.lock)
+		}
 		eng_raw := ivars.engine
 		if eng_raw == nil {
 			sync.mutex_unlock(&ivars.lock)
 			return
 		}
-		ivars.in_flight += 1
+		ivars.delivery_tid = cur_tid
+		ivars.delivery_depth += 1
 		shared := ivars.shared
 		owner_id := ivars.callback_owner
 		cb := ivars.callback
@@ -1524,7 +1525,6 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		sync.mutex_unlock(&ivars.lock)
 
 		frame := Audio_Config_Active_Frame {
-			obs    = self,
 			engine = eng_raw,
 			prev   = audio_config_active_frame,
 		}
@@ -1542,7 +1542,10 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 				eng_raw->release()
 			}
 			sync.mutex_lock(&ivars.lock)
-			ivars.in_flight -= 1
+			ivars.delivery_depth -= 1
+			if ivars.delivery_depth == 0 {
+				ivars.delivery_tid = 0
+			}
 			sync.cond_broadcast(&ivars.cond)
 			sync.mutex_unlock(&ivars.lock)
 		}
