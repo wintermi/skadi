@@ -5993,6 +5993,33 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect(t, cap_end[0] >= 122 && cap_end[0] <= 134)
 	testing.expect(t, outside_left[0] < 5 && outside_right[0] < 5)
 
+	// 5b. Short right-angle turn at 50% opacity must neither double-blend on the inside nor
+	// leave a gap at the outside corner.
+	cmd2b := queue->commandBuffer()
+	testing.expect(t, cmd2b != nil)
+	enc2b := cmd2b->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2b->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	turn_pts := [3]Vec2{{32, 52}, {32, 32}, {35, 32}}
+	overlay_ribbon_tapered(ov, turn_pts[:], 8, 8, half_white, half_white, round_caps = false)
+	testing.expect(t, overlay_encode(ov, cmd2b, out_tex))
+	cmd2b->commit()
+	cmd2b->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	turn_leg := at_yup(px[:], 32, 42)
+	turn_inside := at_yup(px[:], 34, 34)
+	turn_bevel := at_yup(px[:], 31, 31)
+	turn_stub := at_yup(px[:], 33, 30)
+	turn_miss := at_yup(px[:], 24, 24)
+	testing.expect(t, turn_leg[0] >= 122 && turn_leg[0] <= 134)
+	testing.expect(t, turn_inside[0] >= 122 && turn_inside[0] <= 134)
+	testing.expect(t, turn_bevel[0] >= 122 && turn_bevel[0] <= 134)
+	testing.expect(t, turn_stub[0] >= 122 && turn_stub[0] <= 134)
+	testing.expect(t, turn_miss[0] < 5)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
@@ -6110,7 +6137,7 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 		o: Overlay
 		o.vertices = v[:]
 		overlay_ribbon_tapered(&o, pts, w0, w1, COLOR_RED, COLOR_BLUE, round_caps = false)
-		testing.expect_value(t, o.vertex_count, 12)
+		testing.expect(t, o.vertex_count >= 12 && o.vertex_count % 3 == 0)
 		for i := 0; i < o.vertex_count; i += 3 {
 			a := o.vertices[i + 0].pos
 			b := o.vertices[i + 1].pos

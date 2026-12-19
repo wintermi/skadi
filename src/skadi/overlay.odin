@@ -931,6 +931,76 @@ overlay_ribbon_tapered :: proc(
 	tri_cross :: proc(a, b, c: Vec2) -> f64 {
 		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 	}
+	emit_quad :: proc(
+		ov: ^Overlay,
+		p0, p1, p2, p3: Vec2,
+		c0, c1, c2, c3: Color,
+		clip_active: bool,
+		clip_pt, clip_dir: Vec2,
+	) {
+		if !clip_active {
+			emit_tri_colored(ov, p0, p1, p2, c0, c1, c2)
+			emit_tri_colored(ov, p0, p2, p3, c0, c2, c3)
+			return
+		}
+		in_p := [4]Vec2{p0, p1, p2, p3}
+		in_c := [4]Color{c0, c1, c2, c3}
+		out_p: [6]Vec2
+		out_c: [6]Color
+		out_n := 0
+
+		for i in 0 ..< 4 {
+			a := in_p[i]
+			b := in_p[(i + 1) % 4]
+			ca := in_c[i]
+			cb := in_c[(i + 1) % 4]
+			da := (a.x - clip_pt.x) * clip_dir.x + (a.y - clip_pt.y) * clip_dir.y
+			db := (b.x - clip_pt.x) * clip_dir.x + (b.y - clip_pt.y) * clip_dir.y
+			a_in := da >= -1e-9
+			b_in := db >= -1e-9
+			if a_in {
+				out_p[out_n] = a
+				out_c[out_n] = ca
+				out_n += 1
+			}
+			if a_in != b_in {
+				denom_d := da - db
+				if math.abs(denom_d) > 1e-12 {
+					s := clamp(da / denom_d, 0.0, 1.0)
+					ip := Vec2{a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s}
+					ic := lerp_color(ca, cb, s)
+					if out_n == 0 ||
+					   math.abs(ip.x - out_p[out_n - 1].x) > 1e-6 ||
+					   math.abs(ip.y - out_p[out_n - 1].y) > 1e-6 {
+						out_p[out_n] = ip
+						out_c[out_n] = ic
+						out_n += 1
+					}
+				}
+			}
+		}
+		if out_n > 1 &&
+		   math.abs(out_p[out_n - 1].x - out_p[0].x) <= 1e-6 &&
+		   math.abs(out_p[out_n - 1].y - out_p[0].y) <= 1e-6 {
+			out_n -= 1
+		}
+		for i in 1 ..< out_n - 1 {
+			if tri_cross(out_p[0], out_p[i], out_p[i + 1]) < -1e-9 {
+				emit_tri_colored(
+					ov,
+					out_p[0],
+					out_p[i],
+					out_p[i + 1],
+					out_c[0],
+					out_c[i],
+					out_c[i + 1],
+				)
+			}
+		}
+	}
+
+	clip_active := false
+	clip_pt, clip_dir: Vec2
 
 	p_prev: Vec2
 	p_cur := points[0]
@@ -954,8 +1024,8 @@ overlay_ribbon_tapered :: proc(
 				out_dir := Vec2{out_d.x / out_len, out_d.y / out_len}
 				bis := in_dir + out_dir
 				bis_len := math.sqrt(bis.x * bis.x + bis.y * bis.y)
-				need_split :=
-					in_dir.x * out_dir.x + in_dir.y * out_dir.y <= -0.999 || bis_len <= 1e-6
+				is_foldback := in_dir.x * out_dir.x + in_dir.y * out_dir.y <= -0.999
+				need_split := is_foldback || bis_len <= 1e-6
 				if !need_split {
 					cand_dir := Vec2{bis.x / bis_len, bis.y / bis_len}
 					cand_n := Vec2{-cand_dir.y * half, cand_dir.x * half}
@@ -985,12 +1055,38 @@ overlay_ribbon_tapered :: proc(
 					in_l := p_cur - in_n
 					in_r := p_cur + in_n
 					if has_prev {
-						emit_tri_colored(ov, prev_l, prev_r, in_r, prev_col, prev_col, col)
-						emit_tri_colored(ov, prev_l, in_r, in_l, prev_col, col, col)
+						emit_quad(
+							ov,
+							prev_l,
+							prev_r,
+							in_r,
+							in_l,
+							prev_col,
+							prev_col,
+							col,
+							col,
+							clip_active,
+							clip_pt,
+							clip_dir,
+						)
+						clip_active = false
 					}
 					out_n := Vec2{-out_dir.y * half, out_dir.x * half}
 					out_l := p_cur - out_n
 					out_r := p_cur + out_n
+					// For non-foldback splits, fill the outside corner with a bevel triangle and
+					// clip the outgoing quad against the incoming end plane to prevent overlap.
+					if has_prev && !is_foldback && half > 0 {
+						turn := in_dir.x * out_dir.y - in_dir.y * out_dir.x
+						if turn > 1e-9 {
+							emit_tri_colored(ov, in_l, p_cur, out_l, col, col, col)
+						} else if turn < -1e-9 {
+							emit_tri_colored(ov, p_cur, in_r, out_r, col, col, col)
+						}
+						clip_active = true
+						clip_pt = p_cur
+						clip_dir = in_dir
+					}
 					if !has_prev {
 						first_pt = p_cur
 						first_l = out_l
@@ -1035,8 +1131,21 @@ overlay_ribbon_tapered :: proc(
 				first_half = half
 				first_col = col
 			} else {
-				emit_tri_colored(ov, prev_l, prev_r, cur_r, prev_col, prev_col, col)
-				emit_tri_colored(ov, prev_l, cur_r, cur_l, prev_col, col, col)
+				emit_quad(
+					ov,
+					prev_l,
+					prev_r,
+					cur_r,
+					cur_l,
+					prev_col,
+					prev_col,
+					col,
+					col,
+					clip_active,
+					clip_pt,
+					clip_dir,
+				)
+				clip_active = false
 			}
 			prev_l, prev_r = cur_l, cur_r
 			prev_col = col
