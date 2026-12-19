@@ -6318,6 +6318,95 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		rev_wide_max,
 	)
 
+	// 5g. Consecutive bisector joins on a 4-point path must reject a second bisector when either
+	// endpoint crosses the previous join line, and must not double-blend over the prior segment.
+	four_pts := [4]Vec2{{8, 44}, {28, 44}, {28, 31}, {8, 11}}
+	cmd2j := queue->commandBuffer()
+	testing.expect(t, cmd2j != nil)
+	enc2j := cmd2j->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2j->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, four_pts[:], 24, 24, half_white, half_white, round_caps = false)
+	testing.expect(t, overlay_encode(ov, cmd2j, out_tex))
+	cmd2j->commit()
+	cmd2j->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	four_p1 := at_yup(px[:], 17, 35)
+	four_p2 := at_yup(px[:], 18, 35)
+	four_leg0 := at_yup(px[:], 10, 44)
+	four_leg2 := at_yup(px[:], 12, 15)
+	four_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > four_max {
+				four_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		four_p1[0] >= 122 && four_p1[0] <= 134,
+		"4-point ribbon double-blended at (17,35): got %d",
+		four_p1[0],
+	)
+	testing.expectf(
+		t,
+		four_p2[0] >= 122 && four_p2[0] <= 134,
+		"4-point ribbon double-blended at (18,35): got %d",
+		four_p2[0],
+	)
+	testing.expectf(t, four_max <= 134, "4-point ribbon double-blended: max=%d", four_max)
+	testing.expect(t, four_leg0[0] >= 122 && four_leg0[0] <= 134)
+	testing.expect(t, four_leg2[0] >= 122 && four_leg2[0] <= 134)
+
+	rev_four_pts := [4]Vec2{{8, 11}, {28, 31}, {28, 44}, {8, 44}}
+	cmd2k := queue->commandBuffer()
+	testing.expect(t, cmd2k != nil)
+	enc2k := cmd2k->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2k->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, rev_four_pts[:], 24, 24, half_white, half_white, round_caps = false)
+	testing.expect(t, overlay_encode(ov, cmd2k, out_tex))
+	cmd2k->commit()
+	cmd2k->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	rev_four_p1 := at_yup(px[:], 17, 35)
+	rev_four_p2 := at_yup(px[:], 18, 35)
+	rev_four_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > rev_four_max {
+				rev_four_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		rev_four_p1[0] >= 122 && rev_four_p1[0] <= 134,
+		"reversed 4-point ribbon double-blended at (17,35): got %d",
+		rev_four_p1[0],
+	)
+	testing.expectf(
+		t,
+		rev_four_p2[0] >= 122 && rev_four_p2[0] <= 134,
+		"reversed 4-point ribbon double-blended at (18,35): got %d",
+		rev_four_p2[0],
+	)
+	testing.expectf(
+		t,
+		rev_four_max <= 134,
+		"reversed 4-point ribbon double-blended: max=%d",
+		rev_four_max,
+	)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)

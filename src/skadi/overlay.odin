@@ -1017,6 +1017,8 @@ overlay_ribbon_tapered :: proc(
 		c0, c1, c2, c3: Color,
 		subtract_active: bool,
 		sub_quad: [4]Vec2,
+		subtract_prev_active := false,
+		sub2_quad := [4]Vec2{},
 	) {
 		if !subtract_active {
 			emit_tri_colored(ov, p0, p1, p2, c0, c1, c2)
@@ -1026,7 +1028,9 @@ overlay_ribbon_tapered :: proc(
 		qp := [4]Vec2{p0, p1, p2, p3}
 		qc := [4]Color{c0, c1, c2, c3}
 		sq := sub_quad
-		emit_poly_subtract_convex(ov, qp[:], qc[:], sq[:], true)
+		sq2 := sub2_quad
+		sub2: []Vec2 = sq2[:] if subtract_prev_active else nil
+		emit_poly_subtract_convex(ov, qp[:], qc[:], sq[:], true, sub2, true)
 	}
 
 	emit_semicircle :: proc(
@@ -1114,6 +1118,7 @@ overlay_ribbon_tapered :: proc(
 	}
 
 	prev_l, prev_r: Vec2
+	prev_dir: Vec2
 	prev_col: Color
 	first_pt, last_pt: Vec2
 	first_l, first_r, last_l, last_r: Vec2
@@ -1125,6 +1130,8 @@ overlay_ribbon_tapered :: proc(
 
 	subtract_active := false
 	sub_quad: [4]Vec2
+	subtract_prev_active := false
+	sub2_quad: [4]Vec2
 	seg_count := 0
 	prev_seg_quad: [4]Vec2
 	first_adj_quad, last_adj_quad: [4]Vec2
@@ -1177,9 +1184,17 @@ overlay_ribbon_tapered :: proc(
 							1e-9 ||
 						(next_r.x - p_cur.x) * cand_dir.x + (next_r.y - p_cur.y) * cand_dir.y <=
 							1e-9
+					prev_crossed :=
+						has_prev &&
+						((cand_l.x - p_prev.x) * prev_dir.x + (cand_l.y - p_prev.y) * prev_dir.y <=
+									1e-9 ||
+								(cand_r.x - p_prev.x) * prev_dir.x +
+										(cand_r.y - p_prev.y) * prev_dir.y <=
+									1e-9)
 					if proj >= min(in_len, out_len) ||
 					   in_crossed ||
 					   out_crossed ||
+					   prev_crossed ||
 					   (has_prev &&
 							   (tri_cross(prev_l, prev_r, cand_r) > 1e-9 ||
 									   tri_cross(prev_l, cand_r, cand_l) > 1e-9)) ||
@@ -1210,8 +1225,11 @@ overlay_ribbon_tapered :: proc(
 							col,
 							subtract_active,
 							sub_quad,
+							subtract_prev_active,
+							sub2_quad,
 						)
 						subtract_active = false
+						subtract_prev_active = false
 						if seg_count == 1 {
 							first_adj_quad = in_quad
 							has_first_adj = true
@@ -1227,8 +1245,8 @@ overlay_ribbon_tapered :: proc(
 					out_l := p_cur - out_n
 					out_r := p_cur + out_n
 					// For non-foldback splits, fill the outside corner with a bevel triangle and
-					// subtract the incoming quad from the outgoing quad to prevent overlap while
-					// preserving the full outgoing width past the join.
+					// subtract the incoming quad (and prior segment if any) from the outgoing quad
+					// to prevent overlap while preserving the full outgoing width past the join.
 					if has_prev && !is_foldback && half > 0 {
 						turn := in_dir.x * out_dir.y - in_dir.y * out_dir.x
 						if turn > 1e-9 {
@@ -1238,6 +1256,8 @@ overlay_ribbon_tapered :: proc(
 						}
 						subtract_active = true
 						sub_quad = in_quad
+						subtract_prev_active = has_last_adj
+						sub2_quad = last_adj_quad
 					}
 					if !has_prev {
 						first_pt = p_cur
@@ -1248,6 +1268,7 @@ overlay_ribbon_tapered :: proc(
 						first_col = col
 					}
 					prev_l, prev_r = out_l, out_r
+					prev_dir = out_dir
 					prev_col = col
 					last_pt = p_cur
 					last_l = out_l
@@ -1296,8 +1317,11 @@ overlay_ribbon_tapered :: proc(
 					col,
 					subtract_active,
 					sub_quad,
+					subtract_prev_active,
+					sub2_quad,
 				)
 				subtract_active = false
+				subtract_prev_active = false
 				if seg_count == 1 {
 					first_adj_quad = seg_quad
 					has_first_adj = true
@@ -1310,6 +1334,7 @@ overlay_ribbon_tapered :: proc(
 				seg_count += 1
 			}
 			prev_l, prev_r = cur_l, cur_r
+			prev_dir = dir
 			prev_col = col
 			last_pt = p_cur
 			last_l = cur_l
