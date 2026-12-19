@@ -6173,6 +6173,38 @@ test_audio_engine_config_change_serializes_with_pause_and_stop :: proc(t: ^testi
 		return
 	}
 
+	// Report restarted=true only when recovery actually restarted a stopped engine, not when
+	// the engine was already running (e.g., duplicate notification).
+	Restart_Capture :: struct {
+		calls:     int,
+		restarted: bool,
+	}
+	rcap: Restart_Capture
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			c := (^Restart_Capture)(ud)
+			c.calls += 1
+			c.restarted = restarted
+		},
+		&rcap,
+	)
+
+	testing.expect(t, audio_engine_is_running(eng))
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng.raw)
+	testing.expect_value(t, rcap.calls, 1)
+	testing.expect(t, !rcap.restarted)
+
+	eng.raw->stop()
+	testing.expect(t, !audio_engine_is_running(eng))
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng.raw)
+	testing.expect_value(t, rcap.calls, 2)
+	testing.expect(t, rcap.restarted)
+	testing.expect(t, audio_engine_is_running(eng))
+
+	audio_engine_set_config_change_callback(eng, nil)
+
 	Notify_Ctx :: struct {
 		raw:   ^AV.AudioEngine,
 		ready: sync.Barrier,

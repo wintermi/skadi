@@ -1611,14 +1611,13 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		restarted := false
 		if !shared {
 			sync.mutex_lock(&ivars.state_lock)
-			if ivars.want_active && !ivars.offline && !eng_raw->isInManualRenderingMode() {
-				if eng_raw->isRunning() {
-					restarted = true
-				} else {
-					eng_raw->prepare()
-					ok, err := eng_raw->startAndReturnError()
-					restarted = ok && err == nil
-				}
+			if ivars.want_active &&
+			   !ivars.offline &&
+			   !eng_raw->isInManualRenderingMode() &&
+			   !eng_raw->isRunning() {
+				eng_raw->prepare()
+				ok, err := eng_raw->startAndReturnError()
+				restarted = ok && err == nil
 			}
 			sync.mutex_unlock(&ivars.state_lock)
 		}
