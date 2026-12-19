@@ -7836,6 +7836,21 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	rr_ov24.vertices = rr_v24[:]
 	overlay_rounded_rect(&rr_ov24, {0, 0, 10, 10}, 5, COLOR_WHITE, corner_segments = 1)
 	testing.expect_value(t, rr_ov24.vertex_count, 12)
+
+	// Small-coordinate rounded rect ({1e-7, 1e-7, 8e-7, 8e-7}, r=4e-7) must emit its 4 visible
+	// triangles instead of dropping all vertices under an absolute 1e-12 distance cutoff.
+	small_rr_v24: [24]Overlay_Vertex
+	small_rr_ov: Overlay
+	small_rr_ov.vertices = small_rr_v24[:]
+	overlay_set_bounds(&small_rr_ov, {0, 0, 1e-6, 1e-6})
+	overlay_rounded_rect(
+		&small_rr_ov,
+		{1e-7, 1e-7, 8e-7, 8e-7},
+		4e-7,
+		COLOR_WHITE,
+		corner_segments = 1,
+	)
+	testing.expect_value(t, small_rr_ov.vertex_count, 12)
 }
 
 @(test)

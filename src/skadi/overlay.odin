@@ -796,6 +796,8 @@ overlay_rounded_rect :: proc(
 		{{rect.x + r, rect.y + r}, math.PI},
 	}
 
+	eps := min(1e-6, max(rect.width, rect.height) * 1e-6)
+	eps2 := eps * eps
 	first: Vec2
 	prev: Vec2
 	has_first := false
@@ -810,7 +812,7 @@ overlay_rounded_rect :: proc(
 				has_first = true
 			} else {
 				d := pt - prev
-				if d.x * d.x + d.y * d.y > 1e-12 {
+				if d.x * d.x + d.y * d.y > eps2 {
 					overlay_triangle(ov, center, prev, pt, color)
 					prev = pt
 				}
@@ -819,7 +821,7 @@ overlay_rounded_rect :: proc(
 	}
 	if has_first {
 		d := first - prev
-		if d.x * d.x + d.y * d.y > 1e-12 {
+		if d.x * d.x + d.y * d.y > eps2 {
 			overlay_triangle(ov, center, prev, first, color)
 		}
 	}
