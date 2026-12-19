@@ -1493,6 +1493,9 @@ audio_config_observer_mutex: sync.Mutex
 @(private = "file")
 audio_engine_next_owner_id: u64
 
+@(private)
+audio_config_observer_before_release_hook: proc(raw: ^AV.AudioEngine)
+
 @(private = "file")
 audio_engine_get_config_observer_locked :: proc(raw: ^AV.AudioEngine) -> ^NS.Object {
 	if raw == nil {
@@ -1873,13 +1876,13 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 			remove_obs := false
 			def_releases := 0
 			def_stop := false
-			was_closing := false
+			outermost := false
 			// Detach and drain deferred teardowns atomically with decrementing delivery_depth
 			// so no cross-engine destroy can enqueue a deferred release after drain.
 			sync.mutex_lock(&audio_config_observer_mutex)
 			sync.mutex_lock(&ivars.lock)
 			if ivars.delivery_depth == 1 {
-				was_closing = ivars.closing
+				outermost = true
 				if ivars.closing ||
 				   (shared && ivars.callback == nil && ivars.pending_setters == 0) {
 					ivars.engine = nil
@@ -1906,6 +1909,10 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 			sync.mutex_unlock(&ivars.lock)
 			sync.mutex_unlock(&audio_config_observer_mutex)
 
+			if audio_config_observer_before_release_hook != nil {
+				audio_config_observer_before_release_hook(eng_raw)
+			}
+
 			if def_releases > 0 {
 				for _ in 0 ..< def_releases {
 					eng_raw->release()
@@ -1913,7 +1920,9 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 				work :=
 					audio_engine_async_stop_and_release if def_stop else audio_engine_async_release
 				CF.dispatch_async_f(CF.dispatch_get_global_queue(0, 0), eng_raw, work)
-			} else if was_closing && !shared {
+			} else if outermost {
+				// Always release the outermost delivery retain off the notification queue so a
+				// concurrent audio_engine_destroy cannot leave this handler to run dealloc.
 				CF.dispatch_async_f(
 					CF.dispatch_get_global_queue(0, 0),
 					eng_raw,

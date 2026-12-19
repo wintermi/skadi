@@ -6687,6 +6687,143 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 }
 
 @(test)
+test_audio_engine_final_release_stays_off_notification_queue_on_concurrent_destroy :: proc(
+	t: ^testing.T,
+) {
+	scoped_autoreleasepool()
+
+	Dealloc_State :: struct {
+		ref_count:   i32,
+		notify_tid:  int,
+		same_thread: bool,
+		deallocated: bool,
+	}
+	dealloc_state_release :: proc "c" (s: ^Dealloc_State) {
+		if s == nil {
+			return
+		}
+		if sync.atomic_sub_explicit(&s.ref_count, 1, .Acq_Rel) == 1 {
+			context = runtime.default_context()
+			free(s, runtime.heap_allocator())
+		}
+	}
+	Dealloc_Probe_Ivars :: struct {
+		state: ^Dealloc_State,
+	}
+	probe_class :: proc() -> ObjC.Class {
+		on_dealloc :: proc "c" (self: ObjC.id, cmd: ObjC.SEL) {
+			context = runtime.default_context()
+			ivars := (^Dealloc_Probe_Ivars)(ObjC.object_getIndexedIvars(self))
+			if s := ivars.state; s != nil {
+				ivars.state = nil
+				s.same_thread = sync.current_thread_id() == s.notify_tid
+				sync.atomic_store_explicit(&s.deallocated, true, .Release)
+				dealloc_state_release(s)
+			}
+			sup := ObjC.objc_super {
+				receiver    = self,
+				super_class = intrinsics.objc_find_class("NSObject"),
+			}
+			ObjC.objc_msgSendSuper(&sup, cmd)
+		}
+		cls := ObjC.objc_lookUpClass("SkadiTestConcurrentReleaseProbe")
+		if cls == nil {
+			cls = ObjC.objc_allocateClassPair(
+				intrinsics.objc_find_class("NSObject"),
+				"SkadiTestConcurrentReleaseProbe",
+				0,
+			)
+			ObjC.class_addMethod(
+				cls,
+				intrinsics.objc_find_selector("dealloc"),
+				auto_cast on_dealloc,
+				"v@:",
+			)
+			ObjC.objc_registerClassPair(cls)
+		}
+		return cls
+	}
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng))
+
+	state, state_err := new(Dealloc_State, runtime.heap_allocator())
+	testing.expect(t, state_err == nil && state != nil)
+	state.ref_count = 1
+	state.notify_tid = sync.current_thread_id()
+	defer dealloc_state_release(state)
+
+	probe_key: u8
+	probe := (^NS.Object)(ObjC.class_createInstance(probe_class(), size_of(Dealloc_Probe_Ivars)))
+	testing.expect(t, probe != nil)
+	if probe != nil {
+		sync.atomic_add_explicit(&state.ref_count, 1, .Relaxed)
+		(^Dealloc_Probe_Ivars)(ObjC.object_getIndexedIvars(probe)).state = state
+		ObjC.objc_setAssociatedObject(eng.raw, &probe_key, probe, .Retain)
+		probe->release()
+	}
+
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			_ = restarted
+			_ = ud
+		},
+	)
+
+	@(static) hook_eng: ^Audio_Engine
+	@(static) hook_raw: ^AV.AudioEngine
+	hook_eng = &eng
+	hook_raw = eng.raw
+	audio_config_observer_before_release_hook = proc(raw: ^AV.AudioEngine) {
+		if raw != hook_raw {
+			return
+		}
+		audio_config_observer_before_release_hook = nil
+		// Destroy the caller handle on another thread right after delivery_depth reaches 0
+		// and before the handler releases its temporary retain, simulating a concurrent destroy
+		// while `was_closing` was still false.
+		t_destroy := thread.create_and_start_with_poly_data(hook_eng, proc(ep: ^Audio_Engine) {
+				scoped_autoreleasepool()
+				audio_engine_destroy(ep)
+			})
+		if t_destroy != nil {
+			thread.join(t_destroy)
+			thread.destroy(t_destroy)
+		}
+	}
+	defer {
+		audio_config_observer_before_release_hook = nil
+		hook_eng = nil
+		hook_raw = nil
+	}
+
+	{
+		scoped_autoreleasepool()
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			eng.raw,
+		)
+	}
+	testing.expect(t, eng.raw == nil)
+
+	deadline := time.tick_now()
+	for !sync.atomic_load_explicit(&state.deallocated, .Acquire) &&
+	    time.tick_since(deadline) < time.Second {
+		time.sleep(time.Millisecond)
+	}
+	deallocated := sync.atomic_load_explicit(&state.deallocated, .Acquire)
+	testing.expect(t, deallocated)
+	if !deallocated {
+		return
+	}
+	testing.expect(t, !state.same_thread)
+}
+
+@(test)
 test_audio_engine_config_change_serializes_with_pause_and_stop :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
