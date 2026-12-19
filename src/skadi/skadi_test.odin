@@ -11793,17 +11793,74 @@ test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 test_post_pipeline_bloom_upsample_spread_and_app_helpers :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
-	// App helper nil-safety and menu customization.
+	// App helper nil-safety and menu command customization.
 	testing.expect(t, app_fps(nil) == 0)
+
+	find_menu_item_by_action :: proc(menu: ^NS.Menu, sel: ObjC.SEL) -> ^NS.MenuItem {
+		if menu == nil {
+			return nil
+		}
+		n := int(menu->numberOfItems())
+		for i in 0 ..< n {
+			item := menu->itemAtIndex(NS.Integer(i))
+			if item == nil {
+				continue
+			}
+			if item->action() == sel {
+				return item
+			}
+			if sub := item->submenu(); sub != nil {
+				if found := find_menu_item_by_action(sub, sel); found != nil {
+					return found
+				}
+			}
+		}
+		return nil
+	}
+
+	terminate_sel := intrinsics.objc_find_selector("terminate:")
+	fs_sel := intrinsics.objc_find_selector("toggleFullScreen:")
+
 	menu_no_fs := build_default_menu("TestGame", true)
 	defer menu_no_fs->release()
 	testing.expect(t, menu_no_fs != nil)
-	testing.expect_value(t, int(menu_no_fs->numberOfItems()), 1)
+	quit_no_fs := find_menu_item_by_action(menu_no_fs, terminate_sel)
+	testing.expect(t, quit_no_fs != nil)
+	if quit_no_fs != nil {
+		testing.expect_value(t, quit_no_fs->title()->odinString(), "Quit TestGame")
+		testing.expect_value(t, quit_no_fs->keyEquivalent()->odinString(), "q")
+	}
+	testing.expect(t, find_menu_item_by_action(menu_no_fs, fs_sel) == nil)
 
 	menu_with_fs := build_default_menu("TestGame", false)
 	defer menu_with_fs->release()
 	testing.expect(t, menu_with_fs != nil)
-	testing.expect_value(t, int(menu_with_fs->numberOfItems()), 2)
+	quit_with_fs := find_menu_item_by_action(menu_with_fs, terminate_sel)
+	testing.expect(t, quit_with_fs != nil)
+	if quit_with_fs != nil {
+		testing.expect_value(t, quit_with_fs->title()->odinString(), "Quit TestGame")
+	}
+	fs_item := find_menu_item_by_action(menu_with_fs, fs_sel)
+	testing.expect(t, fs_item != nil)
+	if fs_item != nil {
+		testing.expect_value(t, fs_item->keyEquivalent()->odinString(), "f")
+		testing.expect_value(
+			t,
+			fs_item->keyEquivalentModifierMask(),
+			NS.EventModifierFlags{.Command, .Control},
+		)
+	}
+
+	// Empty app title must fall back to "Quit" without a trailing space.
+	menu_empty := build_default_menu("", true)
+	defer menu_empty->release()
+	testing.expect(t, menu_empty != nil)
+	quit_empty := find_menu_item_by_action(menu_empty, terminate_sel)
+	testing.expect(t, quit_empty != nil)
+	if quit_empty != nil {
+		testing.expect_value(t, quit_empty->title()->odinString(), "Quit")
+	}
+	testing.expect(t, find_menu_item_by_action(menu_empty, fs_sel) == nil)
 
 	device, has_metal := test_metal_device(t)
 	if !has_metal {
