@@ -112,10 +112,7 @@ audio_engine_start :: proc(eng: Audio_Engine) -> bool {
 			eng.raw->prepare()
 			ok, err := eng.raw->startAndReturnError()
 			if ok && err == nil {
-				if eng.raw->isInManualRenderingMode() {
-					ivars.offline = true
-				}
-				ivars.want_active = !ivars.offline
+				ivars.want_active = !eng.raw->isInManualRenderingMode()
 				return true
 			}
 			return false
@@ -326,7 +323,6 @@ audio_engine_enable_offline :: proc(
 			defer sync.mutex_unlock(&ivars.state_lock)
 			ok, err := eng.raw->enableManualRenderingMode(.Offline, format, frame_cap)
 			if ok && err == nil {
-				ivars.offline = true
 				ivars.want_active = false
 				return true
 			}
@@ -1297,7 +1293,6 @@ Audio_Config_Observer_Ivars :: struct {
 	active_frame:   ^Audio_Config_Active_Frame,
 	engine:         ^AV.AudioEngine,
 	shared:         bool,
-	offline:        bool,
 	want_active:    bool,
 	callback:       Audio_Config_Change_Proc,
 	user_data:      rawptr,
@@ -1440,7 +1435,6 @@ audio_engine_ensure_config_observer_locked :: proc(eng: Audio_Engine) -> ^NS.Obj
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
 	ivars.engine = eng.raw
 	ivars.shared = eng.shared
-	ivars.offline = eng.raw->isInManualRenderingMode()
 
 	ObjC.objc_setAssociatedObject(eng.raw, &audio_config_observer_key, obs, .Retain)
 
@@ -1674,10 +1668,7 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		restarted := false
 		if !shared {
 			sync.mutex_lock(&ivars.state_lock)
-			if ivars.want_active &&
-			   !ivars.offline &&
-			   !eng_raw->isInManualRenderingMode() &&
-			   !eng_raw->isRunning() {
+			if ivars.want_active && !eng_raw->isInManualRenderingMode() && !eng_raw->isRunning() {
 				eng_raw->prepare()
 				ok, err := eng_raw->startAndReturnError()
 				restarted = ok && err == nil

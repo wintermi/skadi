@@ -7023,6 +7023,68 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 }
 
 @(test)
+test_audio_engine_recovery_reenabled_after_leaving_offline_mode :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	stream, sok := audio_stream_create(eng, proc(out: [][2]f32, sr: f64, ud: rawptr) {
+		_ = out
+		_ = sr
+		_ = ud
+	})
+	testing.expect(t, sok)
+	defer audio_stream_destroy(&stream, eng)
+
+	// Start in offline mode first so the observer sees manual rendering mode.
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng))
+
+	Capture :: struct {
+		calls:     int,
+		restarted: bool,
+	}
+	cap: Capture
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			c := (^Capture)(ud)
+			c.calls += 1
+			c.restarted = restarted
+		},
+		&cap,
+	)
+
+	center := NS.NotificationCenter.defaultCenter()
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng.raw)
+	testing.expect_value(t, cap.calls, 1)
+	testing.expect(t, !cap.restarted)
+
+	// Return to live rendering and start again.
+	audio_engine_stop(eng)
+	eng.raw->disableManualRenderingMode()
+	testing.expect(t, !eng.raw->isInManualRenderingMode())
+
+	if !audio_engine_start(eng) {
+		log.warn("SKIP: live audio output unavailable for offline-to-live recovery test")
+		return
+	}
+	testing.expect(t, audio_engine_is_running(eng))
+
+	// Simulate macOS stopping the live engine on a hardware route change.
+	eng.raw->stop()
+	testing.expect(t, !audio_engine_is_running(eng))
+
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng.raw)
+	testing.expect_value(t, cap.calls, 2)
+	testing.expect(t, cap.restarted)
+	testing.expect(t, audio_engine_is_running(eng))
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
