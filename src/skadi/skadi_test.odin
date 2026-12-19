@@ -6908,6 +6908,41 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		pr_cross_max,
 	)
 
+	// 5o. When a segment is fully clipped by earlier geometry (S4 inside S0) and skipped from
+	// indexing, the next segment (S5) must still clip against the prior indexed segment (S3)
+	// rather than falsely exempting it as adjacent (crossing at (22,29)).
+	skip_adj_pts := [7]Vec2{{10, 20}, {50, 20}, {50, 44}, {22, 44}, {22, 20}, {36, 20}, {12, 36}}
+	cmd_sa := queue->commandBuffer()
+	testing.expect(t, cmd_sa != nil)
+	enc_sa := cmd_sa->renderCommandEncoderWithDescriptor(clear_pass)
+	enc_sa->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, skip_adj_pts[:], 8, 8, half_white, half_white, round_caps = false)
+	testing.expect(t, overlay_encode(ov, cmd_sa, out_tex))
+	cmd_sa->commit()
+	cmd_sa->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	sa_cross := at_yup(px[:], 22, 29)
+	sa_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > sa_max {
+				sa_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		sa_cross[0] >= 122 && sa_cross[0] <= 134,
+		"post-clipped crossing double-blended at (22,29): got %d",
+		sa_cross[0],
+	)
+	testing.expectf(t, sa_max <= 134, "post-clipped crossing frame double-blended: max=%d", sa_max)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
@@ -7378,6 +7413,28 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		w_semicircle.out_checks <= 40000,
 		"smooth 180-deg arc performed quadratic pair checks: %d",
 		w_semicircle.out_checks,
+	)
+
+	// 1g. Constant-width trail oscillating between two points must not index fully clipped
+	// duplicate segments into the overlap forest (otherwise pair checks grow quadratically
+	// while vertex_count stays at 12 and never hits the buffer cap).
+	osc_pts := make([]Vec2, 2500)
+	defer delete(osc_pts)
+	for i in 0 ..< len(osc_pts) {
+		osc_pts[i] = {0.0, 0.0} if i % 2 == 0 else {20.0, 0.0}
+	}
+	w_osc := Work {
+		pts   = osc_pts,
+		verts = diag_verts,
+		width = 10.0,
+	}
+	run_ribbon(&w_osc)
+	testing.expect_value(t, w_osc.out_vtxs, 12)
+	testing.expectf(
+		t,
+		w_osc.out_checks <= 20000,
+		"oscillating fully-clipped ribbon performed quadratic pair checks: %d",
+		w_osc.out_checks,
 	)
 
 	// 2. 500-sample dense incoming leg feeding into a 90-degree split turn so hundreds of

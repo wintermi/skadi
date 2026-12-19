@@ -1266,7 +1266,7 @@ overlay_ribbon_tapered_impl :: proc(
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
 		pair_checks: ^int,
-	) {
+	) -> bool {
 		pb := poly_aabb(pts)
 		q_obb := obb_from_pts(pts, seg_dir)
 		sub_n := 0
@@ -1312,12 +1312,18 @@ overlay_ribbon_tapered_impl :: proc(
 				}
 			}
 		}
+		vtx_before := ov.vertex_count
 		if sub_n == 0 {
 			for i in 1 ..< len(pts) - 1 {
 				emit_tri_colored(ov, pts[0], pts[i], pts[i + 1], cols[0], cols[i], cols[i + 1])
 			}
 		} else {
 			emit_poly_subtract_list(ov, pts, cols, true, subs_buf[:sub_n], cur_polys, next_polys)
+		}
+		// Skip indexing polygons that emitted no visible triangles (fully covered or degenerate)
+		// so repeated retracing cannot grow the OBB forest without bound.
+		if ov.vertex_count == vtx_before {
+			return false
 		}
 
 		emitted_idx := emitted_n^
@@ -1371,6 +1377,7 @@ overlay_ribbon_tapered_impl :: proc(
 			forest.roots[forest.root_n - 2] = p_id
 			forest.root_n -= 1
 		}
+		return true
 	}
 
 	emit_semicircle :: proc(
@@ -1526,6 +1533,7 @@ overlay_ribbon_tapered_impl :: proc(
 	defer delete(next_polys)
 
 	just_split := false
+	prev_indexed := false
 
 	p_prev: Vec2
 	p_cur := points[0]
@@ -1615,11 +1623,13 @@ overlay_ribbon_tapered_impl :: proc(
 						if !can_clip {
 							emit_tri_colored(ov, prev_l, prev_r, in_r, prev_col, prev_col, col)
 							emit_tri_colored(ov, prev_l, in_r, in_l, prev_col, col, col)
+							prev_indexed = false
 						} else {
-							limit := emitted_n if just_split else max(0, emitted_n - 1)
+							limit :=
+								emitted_n if (just_split || !prev_indexed) else max(0, emitted_n - 1)
 							qp := [4]Vec2{prev_l, prev_r, in_r, in_l}
 							qc := [4]Color{prev_col, prev_col, col, col}
-							emit_poly(
+							prev_indexed = emit_poly(
 								ov,
 								qp[:],
 								qc[:],
@@ -1652,7 +1662,7 @@ overlay_ribbon_tapered_impl :: proc(
 								emit_tri_colored(ov, bp[0], bp[1], bp[2], col, col, col)
 							} else {
 								bc := [3]Color{col, col, col}
-								emit_poly(
+								_ = emit_poly(
 									ov,
 									bp[:],
 									bc[:],
@@ -1669,6 +1679,7 @@ overlay_ribbon_tapered_impl :: proc(
 							}
 						}
 						just_split = true
+						prev_indexed = false
 					} else if is_foldback {
 						just_split = false
 					}
@@ -1720,15 +1731,16 @@ overlay_ribbon_tapered_impl :: proc(
 				if !can_clip {
 					emit_tri_colored(ov, prev_l, prev_r, cur_r, prev_col, prev_col, col)
 					emit_tri_colored(ov, prev_l, cur_r, cur_l, prev_col, col, col)
+					prev_indexed = false
 				} else {
-					limit := emitted_n if just_split else max(0, emitted_n - 1)
+					limit := emitted_n if (just_split || !prev_indexed) else max(0, emitted_n - 1)
 					seg_d := p_cur - p_prev
 					seg_len := math.sqrt(seg_d.x * seg_d.x + seg_d.y * seg_d.y)
 					seg_dir :=
 						Vec2{seg_d.x / seg_len, seg_d.y / seg_len} if seg_len > 1e-6 else dir
 					qp := [4]Vec2{prev_l, prev_r, cur_r, cur_l}
 					qc := [4]Color{prev_col, prev_col, col, col}
-					emit_poly(
+					prev_indexed = emit_poly(
 						ov,
 						qp[:],
 						qc[:],
@@ -1808,7 +1820,8 @@ overlay_ribbon_tapered_impl :: proc(
 				max_y = last_pt.y + last_half,
 			}
 			sub_n := 0
-			for i in 0 ..< emitted_n - 1 {
+			end_cap_limit := max(0, emitted_n - 1) if prev_indexed else emitted_n
+			for i in 0 ..< end_cap_limit {
 				if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
 					subs_buf[sub_n] = Convex_Sub {
 						poly = emitted_polys[i].q[:emitted_polys[i].n],
