@@ -206,7 +206,9 @@ audio_engine_set_config_change_callback :: proc(
 		if existing != nil {
 			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
 			sync.mutex_lock(&ivars.lock)
-			if eng.shared && audio_config_observer_owner_is_destroyed_locked(ivars, eng.owner_id) {
+			if ivars.closing ||
+			   (eng.shared &&
+					   audio_config_observer_owner_is_destroyed_locked(ivars, eng.owner_id)) {
 				sync.mutex_unlock(&ivars.lock)
 				sync.mutex_unlock(&audio_config_observer_mutex)
 				return
@@ -1293,6 +1295,7 @@ Audio_Config_Observer_Ivars :: struct {
 	active_frame:   ^Audio_Config_Active_Frame,
 	engine:         ^AV.AudioEngine,
 	shared:         bool,
+	closing:        bool,
 	want_active:    bool,
 	callback:       Audio_Config_Change_Proc,
 	user_data:      rawptr,
@@ -1536,19 +1539,51 @@ audio_engine_detach_config_observer_for_owner :: proc(
 	sync.mutex_unlock(&ivars.lock)
 }
 
+@(private)
+audio_engine_config_observer_is_closing :: proc(raw: ^AV.AudioEngine) -> bool {
+	if raw == nil {
+		return false
+	}
+	scoped_autoreleasepool()
+	sync.mutex_lock(&audio_config_observer_mutex)
+	defer sync.mutex_unlock(&audio_config_observer_mutex)
+	existing := audio_engine_get_config_observer_locked(raw)
+	if existing == nil {
+		return false
+	}
+	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
+	sync.mutex_lock(&ivars.lock)
+	defer sync.mutex_unlock(&ivars.lock)
+	return ivars.closing
+}
+
 @(private = "file")
 audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
 	if raw == nil {
 		return
 	}
 	obs: ^NS.Object
+	detach_now := false
 	{
 		scoped_autoreleasepool()
 		sync.mutex_lock(&audio_config_observer_mutex)
 		obs = audio_engine_get_config_observer_locked(raw)
 		if obs != nil {
+			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
+			sync.mutex_lock(&ivars.lock)
+			ivars.closing = true
+			ivars.engine = nil
+			ivars.callback = nil
+			ivars.user_data = nil
+			ivars.callback_owner = 0
+			// Keep the observer associated while a delivery is active so same-thread
+			// callback re-registration sees `closing` and cannot attach a fresh observer.
+			detach_now = ivars.delivery_depth == 0
+			sync.mutex_unlock(&ivars.lock)
 			obs->retain()
-			ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
+			if detach_now {
+				ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
+			}
 		}
 		sync.mutex_unlock(&audio_config_observer_mutex)
 	}
@@ -1564,12 +1599,12 @@ audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
 	ivars.want_active = false
 	sync.mutex_unlock(&ivars.state_lock)
 
+	if detach_now {
+		return
+	}
+
 	cur_tid := sync.current_thread_id()
 	sync.mutex_lock(&ivars.lock)
-	ivars.engine = nil
-	ivars.callback = nil
-	ivars.user_data = nil
-	ivars.callback_owner = 0
 	for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 		sync.cond_wait(&ivars.cond, &ivars.lock)
 	}
@@ -1622,26 +1657,24 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		defer {
 			audio_config_active_frame = frame.prev
 			remove_obs := false
-			if shared {
-				// When the outermost delivery frame on a shared engine finishes with no callback
-				// left registered, detach the observer while eng_raw is still retained.
-				sync.mutex_lock(&audio_config_observer_mutex)
-				sync.mutex_lock(&ivars.lock)
-				if ivars.delivery_depth == 1 && ivars.callback == nil {
-					ivars.engine = nil
-					if audio_engine_get_config_observer_locked(eng_raw) == obs_obj {
-						ObjC.objc_setAssociatedObject(
-							eng_raw,
-							&audio_config_observer_key,
-							nil,
-							.Assign,
-						)
-						remove_obs = true
-					}
+			// Detach on the outermost delivery frame when closing or when a shared engine
+			// finishes with no callback left registered.
+			sync.mutex_lock(&audio_config_observer_mutex)
+			sync.mutex_lock(&ivars.lock)
+			if ivars.delivery_depth == 1 && (ivars.closing || (shared && ivars.callback == nil)) {
+				ivars.engine = nil
+				if audio_engine_get_config_observer_locked(eng_raw) == obs_obj {
+					ObjC.objc_setAssociatedObject(
+						eng_raw,
+						&audio_config_observer_key,
+						nil,
+						.Assign,
+					)
+					remove_obs = true
 				}
-				sync.mutex_unlock(&ivars.lock)
-				sync.mutex_unlock(&audio_config_observer_mutex)
 			}
+			sync.mutex_unlock(&ivars.lock)
+			sync.mutex_unlock(&audio_config_observer_mutex)
 			if frame.deferred_releases > 0 {
 				for _ in 0 ..< frame.deferred_releases {
 					eng_raw->release()
