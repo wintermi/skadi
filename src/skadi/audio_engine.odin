@@ -189,6 +189,7 @@ audio_engine_set_config_change_callback :: proc(
 			ivars.callback = nil
 			ivars.user_data = nil
 			ivars.callback_owner = 0
+			ivars.callback_gen += 1
 			for ivars.delivery_depth > 0 &&
 			    ivars.delivery_tid != cur_tid &&
 			    audio_config_active_frame == nil {
@@ -317,6 +318,7 @@ audio_engine_set_config_change_callback :: proc(
 						ivars.user_data = user_data
 						ivars.ctx = callback_context_capture(cb_context)
 						ivars.callback_owner = eng.owner_id
+						ivars.callback_gen += 1
 						sync.mutex_unlock(&ivars.lock)
 						sync.mutex_unlock(&audio_config_observer_mutex)
 						return
@@ -331,6 +333,7 @@ audio_engine_set_config_change_callback :: proc(
 			ivars.user_data = user_data
 			ivars.ctx = callback_context_capture(cb_context)
 			ivars.callback_owner = eng.owner_id
+			ivars.callback_gen += 1
 			sync.mutex_unlock(&ivars.lock)
 			sync.mutex_unlock(&audio_config_observer_mutex)
 			return
@@ -344,6 +347,7 @@ audio_engine_set_config_change_callback :: proc(
 			ivars.user_data = user_data
 			ivars.ctx = callback_context_capture(cb_context)
 			ivars.callback_owner = eng.owner_id
+			ivars.callback_gen += 1
 			sync.mutex_unlock(&ivars.lock)
 			sync.mutex_unlock(&audio_config_observer_mutex)
 			obs->release()
@@ -1412,6 +1416,7 @@ Audio_Config_Observer_Ivars :: struct {
 	user_data:            rawptr,
 	ctx:                  Callback_Context,
 	callback_owner:       u64,
+	callback_gen:         u64,
 }
 
 @(private = "file")
@@ -1608,6 +1613,7 @@ audio_engine_detach_config_observer_for_owner :: proc(
 				ivars.callback = nil
 				ivars.user_data = nil
 				ivars.callback_owner = 0
+				ivars.callback_gen += 1
 				// Keep the observer associated while a delivery or pending setter is active so
 				// teardown can still discover, cancel, and drain it before detachment.
 				if ivars.delivery_depth == 0 && ivars.pending_setters == 0 {
@@ -1770,6 +1776,7 @@ audio_engine_detach_config_observer :: proc(
 			ivars.callback = nil
 			ivars.user_data = nil
 			ivars.callback_owner = 0
+			ivars.callback_gen += 1
 			if ivars.pending_setters > 0 {
 				sync.cond_broadcast(&ivars.cond)
 			}
@@ -1844,6 +1851,7 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		}
 		shared := ivars.shared
 		owner_id := ivars.callback_owner
+		cb_gen := ivars.callback_gen
 		cb := ivars.callback
 		ud := ivars.user_data
 		cb_ctx := ivars.ctx
@@ -1939,12 +1947,7 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 			// block on `delivery_depth` until `cb` returns; cross-callback teardown does not wait
 			// to avoid AB-BA deadlocks (see audio_engine_destroy).
 			sync.mutex_lock(&ivars.lock)
-			valid :=
-				!ivars.closing &&
-				!frame.owner_destroyed &&
-				ivars.callback == cb &&
-				ivars.user_data == ud &&
-				ivars.callback_owner == owner_id
+			valid := !ivars.closing && !frame.owner_destroyed && ivars.callback_gen == cb_gen
 			sync.mutex_unlock(&ivars.lock)
 			if valid {
 				context = callback_context_resolve(cb_ctx)

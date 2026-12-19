@@ -8925,6 +8925,103 @@ test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
 		)
 		testing.expect_value(t, sync.atomic_load_explicit(&st.new_calls, .Acquire), 1)
 	}
+
+	// Case 3: Engine A's callback re-registers B with the same proc and user_data while changing
+	// only cb_context during B's recovery; B must suppress the stale context snapshot.
+	{
+		eng_a, ok_a := audio_engine_create()
+		testing.expect(t, ok_a)
+		defer audio_engine_destroy(&eng_a)
+		testing.expect(t, audio_engine_enable_offline(eng_a, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng_a))
+
+		eng_b, ok_b := audio_engine_create()
+		testing.expect(t, ok_b)
+		defer audio_engine_destroy(&eng_b)
+		testing.expect(t, audio_engine_enable_offline(eng_b, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng_b))
+
+		Context_Replace_During_Recovery :: struct {
+			eng_b:         Audio_Engine,
+			raw_b:         ^AV.AudioEngine,
+			cb:            Audio_Config_Change_Proc,
+			old_tag:       int,
+			new_tag:       int,
+			old_ctx_calls: int,
+			new_ctx_calls: int,
+		}
+		shared_cb :: proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			_ = restarted
+			s := (^Context_Replace_During_Recovery)(ud)
+			if context.user_ptr == &s.old_tag {
+				sync.atomic_add_explicit(&s.old_ctx_calls, 1, .Relaxed)
+			} else if context.user_ptr == &s.new_tag {
+				sync.atomic_add_explicit(&s.new_ctx_calls, 1, .Relaxed)
+			}
+		}
+		st := Context_Replace_During_Recovery {
+			eng_b = eng_b,
+			raw_b = eng_b.raw,
+			cb    = shared_cb,
+		}
+
+		old_ctx := context
+		old_ctx.user_ptr = &st.old_tag
+		audio_engine_set_config_change_callback(eng_b, shared_cb, &st, old_ctx)
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^Context_Replace_During_Recovery)(ud)
+				new_ctx := context
+				new_ctx.user_ptr = &s.new_tag
+				audio_engine_set_config_change_callback(s.eng_b, s.cb, s, new_ctx)
+			},
+			&st,
+		)
+
+		locked_obs := audio_engine_config_observer_lock_state(eng_b.raw)
+		testing.expect(t, locked_obs != nil)
+
+		t_b := thread.create_and_start_with_poly_data(
+			&st,
+			proc(s: ^Context_Replace_During_Recovery) {
+				scoped_autoreleasepool()
+				NS.NotificationCenter.defaultCenter()->postNotificationName(
+					AV.AudioEngineConfigurationChangeNotification,
+					s.raw_b,
+				)
+			},
+		)
+		testing.expect(t, t_b != nil)
+
+		d1 := time.tick_now()
+		for audio_engine_config_observer_delivery_depth(eng_b.raw) == 0 &&
+		    time.tick_since(d1) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect_value(t, audio_engine_config_observer_delivery_depth(eng_b.raw), 1)
+
+		// Re-register B with a new cb_context only from A's callback while B is in recovery.
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			eng_a.raw,
+		)
+
+		audio_engine_config_observer_unlock_state(locked_obs)
+		thread.join(t_b)
+		thread.destroy(t_b)
+
+		testing.expect_value(t, sync.atomic_load_explicit(&st.old_ctx_calls, .Acquire), 0)
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			eng_b.raw,
+		)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.old_ctx_calls, .Acquire), 0)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.new_ctx_calls, .Acquire), 1)
+	}
 }
 
 @(test)
