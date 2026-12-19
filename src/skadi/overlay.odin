@@ -715,7 +715,7 @@ overlay_arc :: proc(
 	   inner_radius >= outer_radius ||
 	   !is_finite(start_angle) ||
 	   !is_finite(end_angle) ||
-	   segments < 1 {
+	   segments < 3 {
 		return
 	}
 	sweep := clamp(end_angle - start_angle, -math.TAU, math.TAU)

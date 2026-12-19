@@ -6155,6 +6155,18 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 
 	short_right_turn := [3]Vec2{{0, 20}, {0, 0}, {3, 0}}
 	expect_untwisted(t, short_right_turn[:], 8.0, 8.0)
+
+	// overlay_arc requires at least 3 full-circle segments (matching overlay_ring) so a 270-deg
+	// or full-circle arc cannot invert or collapse into degenerate triangles.
+	arc_verts: [64]Overlay_Vertex
+	arc_ov: Overlay
+	arc_ov.vertices = arc_verts[:]
+	overlay_arc(&arc_ov, {0, 0}, 5, 10, 0, math.PI * 1.5, COLOR_WHITE, segments = 1)
+	overlay_arc(&arc_ov, {0, 0}, 5, 10, 0, math.TAU, COLOR_WHITE, segments = 2)
+	testing.expect_value(t, arc_ov.vertex_count, 0)
+
+	overlay_arc(&arc_ov, {0, 0}, 5, 10, 0, math.PI * 1.5, COLOR_WHITE, segments = 3)
+	testing.expect_value(t, arc_ov.vertex_count, 18)
 }
 
 @(test)
