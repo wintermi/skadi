@@ -6692,6 +6692,98 @@ test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc
 		)
 		testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 1)
 	}
+
+	// Case 3: A shared callback clears itself reentrantly via set_config_change_callback(e, nil)
+	// while still executing, and another thread destroys the owning handle before the callback
+	// returns. Destroy must still discover and drain the active callback, and the observer must
+	// detach once the outermost frame exits.
+	{
+		eng_a, ok_a := audio_engine_from_scene(sc)
+		testing.expect(t, ok_a)
+		raw_ref := eng_a.raw
+		raw_ref->retain()
+		defer raw_ref->release()
+
+		Clear_State :: struct {
+			lock:         sync.Mutex,
+			cond:         sync.Cond,
+			cleared:      bool,
+			release_a:    bool,
+			finished_a:   bool,
+			destroy_done: bool,
+			calls:        int,
+			eng_a:        ^Audio_Engine,
+			raw:          ^AV.AudioEngine,
+		}
+		st := Clear_State {
+			eng_a = &eng_a,
+			raw   = raw_ref,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = restarted
+				s := (^Clear_State)(ud)
+				sync.atomic_add_explicit(&s.calls, 1, .Relaxed)
+				audio_engine_set_config_change_callback(e, nil)
+				sync.mutex_lock(&s.lock)
+				s.cleared = true
+				sync.cond_broadcast(&s.cond)
+				for !s.release_a {
+					sync.cond_wait(&s.cond, &s.lock)
+				}
+				s.finished_a = true
+				sync.mutex_unlock(&s.lock)
+			},
+			&st,
+		)
+
+		t_notify := thread.create_and_start_with_poly_data(&st, proc(s: ^Clear_State) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw,
+			)
+		})
+		testing.expect(t, t_notify != nil)
+
+		sync.mutex_lock(&st.lock)
+		for !st.cleared {
+			sync.cond_wait(&st.cond, &st.lock)
+		}
+		sync.mutex_unlock(&st.lock)
+
+		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^Clear_State) {
+			scoped_autoreleasepool()
+			audio_engine_destroy(s.eng_a)
+			sync.atomic_store_explicit(&s.destroy_done, true, .Release)
+		})
+		testing.expect(t, t_destroy != nil)
+		time.sleep(20 * time.Millisecond)
+
+		testing.expect(t, !sync.atomic_load_explicit(&st.destroy_done, .Acquire))
+
+		sync.mutex_lock(&st.lock)
+		st.release_a = true
+		sync.cond_broadcast(&st.cond)
+		sync.mutex_unlock(&st.lock)
+
+		thread.join(t_notify)
+		thread.destroy(t_notify)
+		thread.join(t_destroy)
+		thread.destroy(t_destroy)
+
+		testing.expect(t, st.finished_a)
+		testing.expect(t, sync.atomic_load_explicit(&st.destroy_done, .Acquire))
+
+		// Observer must be detached after the outermost frame exited.
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			raw_ref,
+		)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.calls, .Acquire), 1)
+	}
 }
 
 @(test)

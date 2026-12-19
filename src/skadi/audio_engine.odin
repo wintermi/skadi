@@ -1449,6 +1449,7 @@ audio_engine_detach_config_observer_for_owner :: proc(raw: ^AV.AudioEngine, owne
 	}
 	obs: ^NS.Object
 	owns := false
+	detach_now := false
 	{
 		scoped_autoreleasepool()
 		sync.mutex_lock(&audio_config_observer_mutex)
@@ -1459,19 +1460,23 @@ audio_engine_detach_config_observer_for_owner :: proc(raw: ^AV.AudioEngine, owne
 			owns = ivars.callback_owner == owner_id
 			active_for_owner := audio_config_observer_has_active_owner_locked(ivars, owner_id)
 			if owns {
-				ivars.engine = nil
 				ivars.callback = nil
 				ivars.user_data = nil
 				ivars.callback_owner = 0
+				// Keep the observer associated while a delivery is active so another thread
+				// destroying the owning handle can still discover and drain it; the outermost
+				// frame detaches once delivery finishes if no new callback was registered.
+				if ivars.delivery_depth == 0 {
+					ivars.engine = nil
+					detach_now = true
+				}
 			}
 			sync.mutex_unlock(&ivars.lock)
-			if owns {
+			if detach_now {
 				existing->retain()
 				ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
 				obs = existing
-			} else if active_for_owner {
-				// Keep the current owner's registration attached, but still drain any in-flight
-				// callback belonging to `owner_id` before returning.
+			} else if owns || active_for_owner {
 				existing->retain()
 				obs = existing
 			}
@@ -1483,8 +1488,9 @@ audio_engine_detach_config_observer_for_owner :: proc(raw: ^AV.AudioEngine, owne
 	}
 	defer obs->release()
 
-	if owns {
+	if detach_now {
 		NS.NotificationCenter.defaultCenter()->removeObserver(obs)
+		return
 	}
 
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
@@ -1588,6 +1594,27 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		audio_config_active_frame = &frame
 		defer {
 			audio_config_active_frame = frame.prev
+			remove_obs := false
+			if shared {
+				// When the outermost delivery frame on a shared engine finishes with no callback
+				// left registered, detach the observer while eng_raw is still retained.
+				sync.mutex_lock(&audio_config_observer_mutex)
+				sync.mutex_lock(&ivars.lock)
+				if ivars.delivery_depth == 1 && ivars.callback == nil {
+					ivars.engine = nil
+					if audio_engine_get_config_observer_locked(eng_raw) == obs_obj {
+						ObjC.objc_setAssociatedObject(
+							eng_raw,
+							&audio_config_observer_key,
+							nil,
+							.Assign,
+						)
+						remove_obs = true
+					}
+				}
+				sync.mutex_unlock(&ivars.lock)
+				sync.mutex_unlock(&audio_config_observer_mutex)
+			}
 			if frame.deferred_releases > 0 {
 				for _ in 0 ..< frame.deferred_releases {
 					eng_raw->release()
@@ -1606,6 +1633,9 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 			}
 			sync.cond_broadcast(&ivars.cond)
 			sync.mutex_unlock(&ivars.lock)
+			if remove_obs {
+				NS.NotificationCenter.defaultCenter()->removeObserver(obs_obj)
+			}
 		}
 
 		restarted := false
