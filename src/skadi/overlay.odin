@@ -98,7 +98,9 @@ struct OverlayUniforms {
 struct OverlayClipUniforms {
 	float4 clip_rect;
 	uint   use_clip;
-	uint3  _pad;
+	uint   _pad0;
+	uint   _pad1;
+	uint   _pad2;
 };
 
 struct OverlayOut {
