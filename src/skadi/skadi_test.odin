@@ -6021,6 +6021,80 @@ test_audio_engine_config_change_serializes_with_pause_and_stop :: proc(t: ^testi
 }
 
 @(test)
+test_audio_engine_shared_config_callback_unregisters_on_handle_destroy :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	sc := scene_create({320, 240})
+	defer scene_destroy(&sc)
+
+	eng1, ok1 := audio_engine_from_scene(sc)
+	testing.expect(t, ok1)
+	eng2, ok2 := audio_engine_from_scene(sc)
+	testing.expect(t, ok2)
+	defer audio_engine_destroy(&eng2)
+
+	testing.expect(t, audio_engine_enable_offline(eng1, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng1))
+	testing.expect(t, audio_engine_is_running(eng2))
+
+	calls1 := 0
+	last_restarted := true
+	Ctx1 :: struct {
+		calls:          ^int,
+		last_restarted: ^bool,
+	}
+	ctx1 := Ctx1{&calls1, &last_restarted}
+	audio_engine_set_config_change_callback(
+		eng1,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			c := (^Ctx1)(ud)
+			c.calls^ += 1
+			c.last_restarted^ = restarted
+		},
+		&ctx1,
+	)
+
+	center := NS.NotificationCenter.defaultCenter()
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng2.raw)
+	testing.expect_value(t, calls1, 1)
+	testing.expect(t, !last_restarted)
+
+	// Destroying the owning shared handle must unregister its callback without stopping scene playback.
+	testing.expect(t, audio_engine_start(eng2))
+	testing.expect(t, audio_engine_is_running(eng2))
+	audio_engine_destroy(&eng1)
+	testing.expect(t, audio_engine_is_running(eng2))
+
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng2.raw)
+	testing.expect_value(t, calls1, 1)
+
+	// Destroying a non-owning shared handle must leave another handle's callback intact.
+	eng3, ok3 := audio_engine_from_scene(sc)
+	testing.expect(t, ok3)
+	calls2 := 0
+	audio_engine_set_config_change_callback(
+		eng2,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			_ = restarted
+			(^int)(ud)^ += 1
+		},
+		&calls2,
+	)
+	audio_engine_destroy(&eng3)
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng2.raw)
+	testing.expect_value(t, calls2, 1)
+
+	raw_ref := eng2.raw
+	raw_ref->retain()
+	defer raw_ref->release()
+	audio_engine_destroy(&eng2)
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, raw_ref)
+	testing.expect_value(t, calls2, 1)
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
