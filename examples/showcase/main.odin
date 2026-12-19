@@ -462,6 +462,8 @@ on_render_overlay :: proc(app: ^skadi.App, ov: ^skadi.Overlay) {
 
 on_will_terminate :: proc(app: ^skadi.App) {
 	_ = app
+	// Clear and drain route callbacks outside route_lock before tearing down the stream.
+	skadi.audio_engine_set_config_change_callback(demo.audio_eng, nil)
 	skadi.audio_stream_destroy(&demo.audio_stream, demo.audio_eng)
 	skadi.audio_engine_destroy(&demo.audio_eng)
 	skadi.sprite_pool_destroy(&demo.lit_pool)
@@ -561,8 +563,11 @@ on_ready :: proc(app: ^skadi.App) {
 		   stream_ok {
 			demo.audio_stream = stream
 			skadi.audio_stream_set_muted(stream, demo.audio_muted)
+			started := skadi.audio_engine_start(eng)
+			sync.mutex_lock(&demo.route_lock)
+			demo.audio_ready = started
+			sync.mutex_unlock(&demo.route_lock)
 			skadi.audio_engine_set_config_change_callback(eng, on_audio_config_change, &demo)
-			demo.audio_ready = skadi.audio_engine_start(eng)
 		}
 	}
 
