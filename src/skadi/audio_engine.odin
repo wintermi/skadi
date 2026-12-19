@@ -246,8 +246,22 @@ audio_engine_set_config_change_callback :: proc(
 					   audio_config_observer_owner_is_destroyed_locked(ivars, eng.owner_id)) ||
 			   ((ivars.delivery_tid == cur_tid || audio_config_active_frame != nil) &&
 					   audio_config_observer_owner_is_cleared_locked(ivars, eng.owner_id)) {
-				sync.mutex_unlock(&ivars.lock)
-				sync.mutex_unlock(&audio_config_observer_mutex)
+				need_drain :=
+					ivars.delivery_tid != cur_tid &&
+					audio_config_active_frame == nil &&
+					(audio_config_observer_has_active_owner_locked(ivars, eng.owner_id) if ivars.shared else (ivars.delivery_depth > 0))
+				if need_drain {
+					existing->retain()
+					sync.mutex_unlock(&audio_config_observer_mutex)
+					for (audio_config_observer_has_active_owner_locked(ivars, eng.owner_id) if ivars.shared else (ivars.delivery_depth > 0)) {
+						sync.cond_wait(&ivars.cond, &ivars.lock)
+					}
+					sync.mutex_unlock(&ivars.lock)
+					existing->release()
+				} else {
+					sync.mutex_unlock(&ivars.lock)
+					sync.mutex_unlock(&audio_config_observer_mutex)
+				}
 				return
 			}
 			// Wait for any other thread's active delivery before publishing unless this thread is
@@ -336,8 +350,19 @@ audio_engine_set_config_change_callback :: proc(
 								remove_obs = true
 							}
 						}
-						sync.mutex_unlock(&ivars.lock)
+						// Even when registration is cancelled, an external caller still relies on
+						// active deliveries for this handle finishing before returning so it can
+						// safely free the previous `user_data`. Unrelated idle shared owners do
+						// not match `has_active_owner` and return immediately without waiting.
+						need_drain :=
+							audio_config_observer_has_active_owner_locked(ivars, eng.owner_id) if ivars.shared else (ivars.delivery_depth > 0)
 						sync.mutex_unlock(&audio_config_observer_mutex)
+						if need_drain {
+							for (audio_config_observer_has_active_owner_locked(ivars, eng.owner_id) if ivars.shared else (ivars.delivery_depth > 0)) {
+								sync.cond_wait(&ivars.cond, &ivars.lock)
+							}
+						}
+						sync.mutex_unlock(&ivars.lock)
 						if remove_obs {
 							NS.NotificationCenter.defaultCenter()->removeObserver(existing)
 						}

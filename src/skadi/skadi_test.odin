@@ -10217,6 +10217,372 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 }
 
 @(test)
+test_audio_engine_cancelled_external_replacement_drains_active_same_owner :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Case 1: Standalone external replacement waiting on an active callback (plus an external
+	// replacement arriving after teardown sets `closing`) must still drain the active callback
+	// before returning so callers never free `user_data` while the callback is still running.
+	{
+		eng, ok := audio_engine_create()
+		testing.expect(t, ok)
+		testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng))
+
+		raw_ref := eng.raw
+		raw_ref->retain()
+		defer raw_ref->release()
+
+		State :: struct {
+			lock:                    sync.Mutex,
+			cond:                    sync.Cond,
+			entered:                 bool,
+			release:                 bool,
+			cb_finished:             bool,
+			replace_done:            bool,
+			replace_saw_cb_finished: bool,
+			early_done:              bool,
+			early_saw_cb_finished:   bool,
+			replaced_calls:          int,
+			eng:                     ^Audio_Engine,
+			eng_val:                 Audio_Engine,
+			raw:                     ^AV.AudioEngine,
+		}
+		st := State {
+			eng     = &eng,
+			eng_val = eng,
+			raw     = raw_ref,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^State)(ud)
+				sync.mutex_lock(&s.lock)
+				s.entered = true
+				sync.cond_broadcast(&s.cond)
+				for !s.release {
+					sync.cond_wait(&s.cond, &s.lock)
+				}
+				sync.mutex_unlock(&s.lock)
+				sync.atomic_store_explicit(&s.cb_finished, true, .Release)
+			},
+			&st,
+		)
+
+		t_notify := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw,
+			)
+		})
+		if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.entered) {
+			testing.expect(t, false, "timed out waiting for standalone callback entry")
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+			audio_engine_destroy(&eng)
+			return
+		}
+
+		t_replace := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(
+				s.eng_val,
+				proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+					_ = e
+					_ = restarted
+					sync.atomic_add_explicit(&(^State)(ud).replaced_calls, 1, .Relaxed)
+				},
+				s,
+			)
+			finished := sync.atomic_load_explicit(&s.cb_finished, .Acquire)
+			sync.atomic_store_explicit(&s.replace_saw_cb_finished, finished, .Release)
+			sync.atomic_store_explicit(&s.replace_done, true, .Release)
+		})
+		if !testing.expect(t, t_replace != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+			audio_engine_destroy(&eng)
+			return
+		}
+
+		d1 := time.tick_now()
+		for audio_engine_config_observer_pending_setters(raw_ref) == 0 &&
+		    time.tick_since(d1) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		if !testing.expect_value(t, audio_engine_config_observer_pending_setters(raw_ref), 1) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify, t_replace)
+			audio_engine_destroy(&eng)
+			return
+		}
+
+		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_destroy(s.eng)
+		})
+		if !testing.expect(t, t_destroy != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify, t_replace)
+			audio_engine_destroy(&eng)
+			return
+		}
+
+		// Wait until teardown marks `closing` and `t_replace` wakes and unlinks its pending node.
+		d2 := time.tick_now()
+		for (!audio_engine_config_observer_is_closing(raw_ref) ||
+			    audio_engine_config_observer_pending_setters(raw_ref) != 0) &&
+		    time.tick_since(d2) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, audio_engine_config_observer_is_closing(raw_ref))
+		testing.expect_value(t, audio_engine_config_observer_pending_setters(raw_ref), 0)
+
+		// Also spawn a second external replacement after `closing` is already set.
+		t_early := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(
+				s.eng_val,
+				proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+					_ = e
+					_ = restarted
+					sync.atomic_add_explicit(&(^State)(ud).replaced_calls, 1, .Relaxed)
+				},
+				s,
+			)
+			finished := sync.atomic_load_explicit(&s.cb_finished, .Acquire)
+			sync.atomic_store_explicit(&s.early_saw_cb_finished, finished, .Release)
+			sync.atomic_store_explicit(&s.early_done, true, .Release)
+		})
+		if !testing.expect(t, t_early != nil) {
+			test_release_cond_and_join(
+				&st.lock,
+				&st.cond,
+				&st.release,
+				t_notify,
+				t_destroy,
+				t_replace,
+			)
+			return
+		}
+
+		// Give both cancelled replacements a moment to return prematurely if broken.
+		time.sleep(20 * time.Millisecond)
+		testing.expect(
+			t,
+			!sync.atomic_load_explicit(&st.replace_done, .Acquire),
+			"cancelled standalone replacement returned while active callback was still running",
+		)
+		testing.expect(
+			t,
+			!sync.atomic_load_explicit(&st.early_done, .Acquire),
+			"post-closing standalone replacement returned while active callback was still running",
+		)
+
+		test_release_cond_and_join(
+			&st.lock,
+			&st.cond,
+			&st.release,
+			t_notify,
+			t_destroy,
+			t_replace,
+			t_early,
+		)
+
+		testing.expect(t, sync.atomic_load_explicit(&st.cb_finished, .Acquire))
+		testing.expect(t, sync.atomic_load_explicit(&st.replace_done, .Acquire))
+		testing.expect(t, sync.atomic_load_explicit(&st.replace_saw_cb_finished, .Acquire))
+		testing.expect(t, sync.atomic_load_explicit(&st.early_done, .Acquire))
+		testing.expect(t, sync.atomic_load_explicit(&st.early_saw_cb_finished, .Acquire))
+
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			raw_ref,
+		)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.replaced_calls, .Acquire), 0)
+	}
+
+	// Case 2: Shared same-owner external replacement cancelled by destroy must drain active
+	// deliveries for that same owner before returning.
+	{
+		sc := scene_create({320, 240})
+		defer scene_destroy(&sc)
+
+		eng_a, ok_a := audio_engine_from_scene(sc)
+		testing.expect(t, ok_a)
+		owner_a := eng_a.owner_id
+		raw_ref := eng_a.raw
+		raw_ref->retain()
+		defer raw_ref->release()
+
+		Shared_State :: struct {
+			lock:                    sync.Mutex,
+			cond:                    sync.Cond,
+			entered:                 bool,
+			release:                 bool,
+			cb_finished:             bool,
+			replace_done:            bool,
+			replace_saw_cb_finished: bool,
+			early_done:              bool,
+			early_saw_cb_finished:   bool,
+			replaced_calls:          int,
+			eng_a:                   ^Audio_Engine,
+			eng_a_val:               Audio_Engine,
+			raw:                     ^AV.AudioEngine,
+		}
+		st := Shared_State {
+			eng_a     = &eng_a,
+			eng_a_val = eng_a,
+			raw       = raw_ref,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^Shared_State)(ud)
+				sync.mutex_lock(&s.lock)
+				s.entered = true
+				sync.cond_broadcast(&s.cond)
+				for !s.release {
+					sync.cond_wait(&s.cond, &s.lock)
+				}
+				sync.mutex_unlock(&s.lock)
+				sync.atomic_store_explicit(&s.cb_finished, true, .Release)
+			},
+			&st,
+		)
+
+		t_notify := thread.create_and_start_with_poly_data(&st, proc(s: ^Shared_State) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw,
+			)
+		})
+		if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.entered) {
+			testing.expect(t, false, "timed out waiting for shared callback entry")
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
+		}
+
+		t_replace := thread.create_and_start_with_poly_data(&st, proc(s: ^Shared_State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(
+				s.eng_a_val,
+				proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+					_ = e
+					_ = restarted
+					sync.atomic_add_explicit(&(^Shared_State)(ud).replaced_calls, 1, .Relaxed)
+				},
+				s,
+			)
+			finished := sync.atomic_load_explicit(&s.cb_finished, .Acquire)
+			sync.atomic_store_explicit(&s.replace_saw_cb_finished, finished, .Release)
+			sync.atomic_store_explicit(&s.replace_done, true, .Release)
+		})
+		if !testing.expect(t, t_replace != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
+		}
+
+		d1 := time.tick_now()
+		for audio_engine_config_observer_pending_setters(raw_ref) == 0 &&
+		    time.tick_since(d1) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		if !testing.expect_value(t, audio_engine_config_observer_pending_setters(raw_ref), 1) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify, t_replace)
+			audio_engine_destroy(&eng_a)
+			return
+		}
+
+		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^Shared_State) {
+			scoped_autoreleasepool()
+			audio_engine_destroy(s.eng_a)
+		})
+		if !testing.expect(t, t_destroy != nil) {
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify, t_replace)
+			audio_engine_destroy(&eng_a)
+			return
+		}
+
+		d2 := time.tick_now()
+		for (!audio_engine_config_observer_owner_is_destroying(raw_ref, owner_a) ||
+			    audio_engine_config_observer_pending_setters(raw_ref) != 0) &&
+		    time.tick_since(d2) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, audio_engine_config_observer_owner_is_destroying(raw_ref, owner_a))
+		testing.expect_value(t, audio_engine_config_observer_pending_setters(raw_ref), 0)
+
+		t_early := thread.create_and_start_with_poly_data(&st, proc(s: ^Shared_State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(
+				s.eng_a_val,
+				proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+					_ = e
+					_ = restarted
+					sync.atomic_add_explicit(&(^Shared_State)(ud).replaced_calls, 1, .Relaxed)
+				},
+				s,
+			)
+			finished := sync.atomic_load_explicit(&s.cb_finished, .Acquire)
+			sync.atomic_store_explicit(&s.early_saw_cb_finished, finished, .Release)
+			sync.atomic_store_explicit(&s.early_done, true, .Release)
+		})
+		if !testing.expect(t, t_early != nil) {
+			test_release_cond_and_join(
+				&st.lock,
+				&st.cond,
+				&st.release,
+				t_notify,
+				t_destroy,
+				t_replace,
+			)
+			return
+		}
+
+		time.sleep(20 * time.Millisecond)
+		testing.expect(
+			t,
+			!sync.atomic_load_explicit(&st.replace_done, .Acquire),
+			"cancelled shared replacement returned while same-owner callback was still running",
+		)
+		testing.expect(
+			t,
+			!sync.atomic_load_explicit(&st.early_done, .Acquire),
+			"post-destroy shared replacement returned while same-owner callback was still running",
+		)
+
+		test_release_cond_and_join(
+			&st.lock,
+			&st.cond,
+			&st.release,
+			t_notify,
+			t_destroy,
+			t_replace,
+			t_early,
+		)
+
+		testing.expect(t, sync.atomic_load_explicit(&st.cb_finished, .Acquire))
+		testing.expect(t, sync.atomic_load_explicit(&st.replace_done, .Acquire))
+		testing.expect(t, sync.atomic_load_explicit(&st.replace_saw_cb_finished, .Acquire))
+		testing.expect(t, sync.atomic_load_explicit(&st.early_done, .Acquire))
+		testing.expect(t, sync.atomic_load_explicit(&st.early_saw_cb_finished, .Acquire))
+
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			raw_ref,
+		)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.replaced_calls, .Acquire), 0)
+	}
+}
+
+@(test)
 test_audio_engine_shared_destroy_of_idle_owner_does_not_wait_on_active_other_owner :: proc(
 	t: ^testing.T,
 ) {
