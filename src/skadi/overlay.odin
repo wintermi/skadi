@@ -732,8 +732,12 @@ overlay_arc :: proc(
 	if math.abs(sweep) <= 1e-9 {
 		return
 	}
-	frac := math.abs(sweep) / math.TAU
-	steps := clamp(int(math.ceil(f64(segments) * frac)), 1, segments)
+	raw_steps := f64(segments) * (math.abs(sweep) / math.TAU)
+	nearest := math.round(raw_steps)
+	if math.abs(raw_steps - nearest) <= 1e-9 {
+		raw_steps = nearest
+	}
+	steps := clamp(int(math.ceil(raw_steps)), 1, segments)
 	step := sweep / f64(steps)
 	dir0 := Vec2{math.cos(start_angle), math.sin(start_angle)}
 	p_in := center + dir0 * inner_radius

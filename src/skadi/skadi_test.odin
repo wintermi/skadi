@@ -7679,6 +7679,36 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	}
 	testing.expect(t, closed_outer, "full-turn segments=13 arc failed to close in 78 vertices")
 
+	// Rotated partial arc (start=20, end=20+PI/2, segments=28) must snap near-integral step
+	// counts (7.000000000000008 -> 7) so it emits 42 vertices and completes in a 42-vertex budget.
+	rot_start := 20.0
+	rot_end := 20.0 + math.PI * 0.5
+	q_v64: [64]Overlay_Vertex
+	q_ov64: Overlay
+	q_ov64.vertices = q_v64[:]
+	overlay_arc(&q_ov64, {0, 0}, 5, 10, rot_start, rot_end, COLOR_WHITE, segments = 28)
+	testing.expect_value(t, q_ov64.vertex_count, 42)
+
+	q_v42: [42]Overlay_Vertex
+	q_ov42: Overlay
+	q_ov42.vertices = q_v42[:]
+	overlay_arc(&q_ov42, {0, 0}, 5, 10, rot_start, rot_end, COLOR_WHITE, segments = 28)
+	testing.expect_value(t, q_ov42.vertex_count, 42)
+	end_x := 10.0 * math.cos(rot_end)
+	end_y := 10.0 * math.sin(rot_end)
+	reached_end := false
+	for i in 36 ..< 42 {
+		p := q_v42[i].pos
+		if math.abs(f64(p.x) - end_x) < 1e-4 && math.abs(f64(p.y) - end_y) < 1e-4 {
+			reached_end = true
+		}
+	}
+	testing.expect(
+		t,
+		reached_end,
+		"rotated quarter-circle arc truncated before end_angle in 42 verts",
+	)
+
 	// Fully rounded rectangle (10x10, radius 5, 1 segment/corner) has 4 distinct corners
 	// (4 triangles = 12 verts) and must skip coincident corner/closing edges.
 	rr_v12: [12]Overlay_Vertex
