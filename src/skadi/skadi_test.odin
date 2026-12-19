@@ -6102,6 +6102,44 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect(t, rev_bevel[0] >= 122 && rev_bevel[0] <= 134)
 	testing.expect(t, rev_miss[0] < 5)
 
+	// 5d. Round caps on short turns must be clipped against the adjacent leg so neither the
+	// end cap at (35,34) nor the start cap at (29,34) double-blends over the incoming/outgoing leg.
+	cmd2d := queue->commandBuffer()
+	testing.expect(t, cmd2d != nil)
+	enc2d := cmd2d->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2d->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, turn_pts[:], 8, 8, half_white, half_white, round_caps = true)
+	testing.expect(t, overlay_encode(ov, cmd2d, out_tex))
+	cmd2d->commit()
+	cmd2d->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	end_cap_overlap := at_yup(px[:], 35, 34)
+	end_cap_outer := at_yup(px[:], 37, 32)
+	testing.expect(t, end_cap_overlap[0] >= 122 && end_cap_overlap[0] <= 134)
+	testing.expect(t, end_cap_outer[0] >= 122 && end_cap_outer[0] <= 134)
+
+	cmd2e := queue->commandBuffer()
+	testing.expect(t, cmd2e != nil)
+	enc2e := cmd2e->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2e->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, rev_turn_pts[:], 8, 8, half_white, half_white, round_caps = true)
+	testing.expect(t, overlay_encode(ov, cmd2e, out_tex))
+	cmd2e->commit()
+	cmd2e->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	start_cap_overlap := at_yup(px[:], 29, 34)
+	start_cap_outer := at_yup(px[:], 27, 32)
+	testing.expect(t, start_cap_overlap[0] >= 122 && start_cap_overlap[0] <= 134)
+	testing.expect(t, start_cap_outer[0] >= 122 && start_cap_outer[0] <= 134)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)

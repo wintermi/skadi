@@ -857,77 +857,6 @@ overlay_ribbon_tapered :: proc(
 		run.count += 3
 	}
 
-	emit_semicircle :: proc(
-		ov: ^Overlay,
-		center: Vec2,
-		radius: f64,
-		start_angle: f64,
-		p_start, p_end: Vec2,
-		col: Color,
-		segments := 6,
-	) {
-		if segments < 2 {
-			return
-		}
-		step := math.PI / f64(segments)
-		prev :=
-			center +
-			Vec2{math.cos(start_angle + step) * radius, math.sin(start_angle + step) * radius}
-		for k in 2 ..= segments {
-			cur := p_end
-			if k < segments {
-				ang := start_angle + f64(k) * step
-				cur = center + Vec2{math.cos(ang) * radius, math.sin(ang) * radius}
-			}
-			overlay_triangle(ov, p_start, prev, cur, col)
-			prev = cur
-		}
-	}
-
-	next_distinct :: proc(
-		points: []Vec2,
-		start_idx: int,
-		ref_pt: Vec2,
-	) -> (
-		pt: Vec2,
-		idx: int,
-		ok: bool,
-	) {
-		for j in start_idx ..< len(points) {
-			d := points[j] - ref_pt
-			if d.x * d.x + d.y * d.y > 1e-12 {
-				return points[j], j, true
-			}
-		}
-		return {}, len(points), false
-	}
-
-	// Count consecutive distinct positions so repeated trail samples preserve t=0 and t=1 endpoints.
-	distinct_count := 1
-	last_distinct := points[0]
-	for i := 1; i < len(points); {
-		pt, next_i, ok := next_distinct(points, i, last_distinct)
-		if !ok {
-			break
-		}
-		distinct_count += 1
-		last_distinct = pt
-		i = next_i + 1
-	}
-	if distinct_count < 2 {
-		return
-	}
-
-	prev_l, prev_r: Vec2
-	prev_col: Color
-	first_pt, last_pt: Vec2
-	first_l, first_r, last_l, last_r: Vec2
-	first_dir, last_dir: Vec2
-	first_half, last_half: f64
-	first_col, last_col: Color
-	has_prev := false
-	denom := f64(distinct_count - 1)
-
 	tri_cross :: proc(a, b, c: Vec2) -> f64 {
 		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 	}
@@ -984,25 +913,22 @@ overlay_ribbon_tapered :: proc(
 		}
 		return out_n
 	}
-	emit_quad :: proc(
+	// Subtracts the convex CW quad `sub_quad` from a 3- or 4-vertex convex polygon edge-by-edge,
+	// emitting only the non-overlapping exterior pieces.
+	emit_poly_subtract_quad :: proc(
 		ov: ^Overlay,
-		p0, p1, p2, p3: Vec2,
-		c0, c1, c2, c3: Color,
-		subtract_active: bool,
+		init_p: []Vec2,
+		init_c: []Color,
 		sub_quad: [4]Vec2,
 	) {
-		if !subtract_active {
-			emit_tri_colored(ov, p0, p1, p2, c0, c1, c2)
-			emit_tri_colored(ov, p0, p2, p3, c0, c2, c3)
-			return
-		}
 		rem_p: [8]Vec2
 		rem_c: [8]Color
-		rem_p[0], rem_p[1], rem_p[2], rem_p[3] = p0, p1, p2, p3
-		rem_c[0], rem_c[1], rem_c[2], rem_c[3] = c0, c1, c2, c3
-		rem_n := 4
+		rem_n := min(len(init_p), 8)
+		for i in 0 ..< rem_n {
+			rem_p[i] = init_p[i]
+			rem_c[i] = init_c[i]
+		}
 
-		// Subtract the convex CW incoming quad edge-by-edge so only the exact overlap is dropped.
 		for e in 0 ..< 4 {
 			if rem_n < 3 {
 				break
@@ -1026,7 +952,7 @@ overlay_ribbon_tapered :: proc(
 				ext_c[:],
 			)
 			for i in 1 ..< ext_n - 1 {
-				if tri_cross(ext_p[0], ext_p[i], ext_p[i + 1]) < -1e-9 {
+				if math.abs(tri_cross(ext_p[0], ext_p[i], ext_p[i + 1])) > 1e-9 {
 					emit_tri_colored(
 						ov,
 						ext_p[0],
@@ -1054,9 +980,108 @@ overlay_ribbon_tapered :: proc(
 			}
 		}
 	}
+	emit_quad :: proc(
+		ov: ^Overlay,
+		p0, p1, p2, p3: Vec2,
+		c0, c1, c2, c3: Color,
+		subtract_active: bool,
+		sub_quad: [4]Vec2,
+	) {
+		if !subtract_active {
+			emit_tri_colored(ov, p0, p1, p2, c0, c1, c2)
+			emit_tri_colored(ov, p0, p2, p3, c0, c2, c3)
+			return
+		}
+		qp := [4]Vec2{p0, p1, p2, p3}
+		qc := [4]Color{c0, c1, c2, c3}
+		emit_poly_subtract_quad(ov, qp[:], qc[:], sub_quad)
+	}
+
+	emit_semicircle :: proc(
+		ov: ^Overlay,
+		center: Vec2,
+		radius: f64,
+		start_angle: f64,
+		p_start, p_end: Vec2,
+		col: Color,
+		has_sub := false,
+		sub_quad := [4]Vec2{},
+		segments := 6,
+	) {
+		if segments < 2 {
+			return
+		}
+		step := math.PI / f64(segments)
+		prev :=
+			center +
+			Vec2{math.cos(start_angle + step) * radius, math.sin(start_angle + step) * radius}
+		for k in 2 ..= segments {
+			cur := p_end
+			if k < segments {
+				ang := start_angle + f64(k) * step
+				cur = center + Vec2{math.cos(ang) * radius, math.sin(ang) * radius}
+			}
+			if has_sub {
+				tp := [3]Vec2{p_start, prev, cur}
+				tc := [3]Color{col, col, col}
+				emit_poly_subtract_quad(ov, tp[:], tc[:], sub_quad)
+			} else {
+				overlay_triangle(ov, p_start, prev, cur, col)
+			}
+			prev = cur
+		}
+	}
+
+	next_distinct :: proc(
+		points: []Vec2,
+		start_idx: int,
+		ref_pt: Vec2,
+	) -> (
+		pt: Vec2,
+		idx: int,
+		ok: bool,
+	) {
+		for j in start_idx ..< len(points) {
+			d := points[j] - ref_pt
+			if d.x * d.x + d.y * d.y > 1e-12 {
+				return points[j], j, true
+			}
+		}
+		return {}, len(points), false
+	}
+
+	// Count consecutive distinct positions so repeated trail samples preserve t=0 and t=1 endpoints.
+	distinct_count := 1
+	last_distinct := points[0]
+	for i := 1; i < len(points); {
+		pt, next_i, ok := next_distinct(points, i, last_distinct)
+		if !ok {
+			break
+		}
+		distinct_count += 1
+		last_distinct = pt
+		i = next_i + 1
+	}
+	if distinct_count < 2 {
+		return
+	}
+
+	prev_l, prev_r: Vec2
+	prev_col: Color
+	first_pt, last_pt: Vec2
+	first_l, first_r, last_l, last_r: Vec2
+	first_dir, last_dir: Vec2
+	first_half, last_half: f64
+	first_col, last_col: Color
+	has_prev := false
+	denom := f64(distinct_count - 1)
 
 	subtract_active := false
 	sub_quad: [4]Vec2
+	seg_count := 0
+	prev_seg_quad: [4]Vec2
+	first_adj_quad, last_adj_quad: [4]Vec2
+	has_first_adj, has_last_adj: bool
 
 	p_prev: Vec2
 	p_cur := points[0]
@@ -1126,6 +1151,16 @@ overlay_ribbon_tapered :: proc(
 							sub_quad,
 						)
 						subtract_active = false
+						if seg_count == 1 {
+							first_adj_quad = in_quad
+							has_first_adj = true
+						}
+						if seg_count >= 1 {
+							last_adj_quad = prev_seg_quad
+							has_last_adj = true
+						}
+						prev_seg_quad = in_quad
+						seg_count += 1
 					}
 					out_n := Vec2{-out_dir.y * half, out_dir.x * half}
 					out_l := p_cur - out_n
@@ -1187,6 +1222,7 @@ overlay_ribbon_tapered :: proc(
 				first_half = half
 				first_col = col
 			} else {
+				seg_quad := [4]Vec2{prev_l, prev_r, cur_r, cur_l}
 				emit_quad(
 					ov,
 					prev_l,
@@ -1201,6 +1237,16 @@ overlay_ribbon_tapered :: proc(
 					sub_quad,
 				)
 				subtract_active = false
+				if seg_count == 1 {
+					first_adj_quad = seg_quad
+					has_first_adj = true
+				}
+				if seg_count >= 1 {
+					last_adj_quad = prev_seg_quad
+					has_last_adj = true
+				}
+				prev_seg_quad = seg_quad
+				seg_count += 1
 			}
 			prev_l, prev_r = cur_l, cur_r
 			prev_col = col
@@ -1231,6 +1277,8 @@ overlay_ribbon_tapered :: proc(
 				first_r,
 				first_l,
 				first_col,
+				has_first_adj,
+				first_adj_quad,
 			)
 		}
 		if last_half > 0 {
@@ -1242,6 +1290,8 @@ overlay_ribbon_tapered :: proc(
 				last_l,
 				last_r,
 				last_col,
+				has_last_adj,
+				last_adj_quad,
 			)
 		}
 	}
