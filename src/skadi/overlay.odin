@@ -950,92 +950,149 @@ overlay_ribbon_tapered :: proc(
 			b.max_y > a.min_y + 1e-6 \
 		)
 	}
-	// Subtracts each convex polygon in `subs` from a convex polygon edge-by-edge, skipping
-	// non-overlapping subtractors by AABB and emitting only the non-overlapping exterior pieces.
+	Clip_Poly :: struct {
+		p:    [32]Vec2,
+		c:    [32]Color,
+		n:    int,
+		aabb: AABB,
+	}
+	separated_by_edges :: proc(a: []Vec2, a_cw: bool, b: []Vec2) -> bool {
+		an := len(a)
+		for i in 0 ..< an {
+			ea := a[i]
+			eb := a[(i + 1) % an]
+			dx := eb.x - ea.x
+			dy := eb.y - ea.y
+			scale := math.abs(dx) + math.abs(dy)
+			if scale <= 1e-6 {
+				continue
+			}
+			ox := -dy if a_cw else dy
+			oy := dx if a_cw else -dx
+			tol := -1e-7 * scale
+			all_out := true
+			for v in b {
+				if (v.x - ea.x) * ox + (v.y - ea.y) * oy < tol {
+					all_out = false
+					break
+				}
+			}
+			if all_out {
+				return true
+			}
+		}
+		return false
+	}
+	convex_disjoint :: proc(a: []Vec2, a_cw: bool, b: []Vec2, b_cw: bool) -> bool {
+		return separated_by_edges(a, a_cw, b) || separated_by_edges(b, b_cw, a)
+	}
+	// Iteratively subtracts each convex polygon in `subs` from a convex polygon edge-by-edge using
+	// ping-pong worklists (O(1) stack depth regardless of sample count).
 	emit_poly_subtract_list :: proc(
 		ov: ^Overlay,
 		init_p: []Vec2,
 		init_c: []Color,
+		init_cw: bool,
 		subs: []Convex_Sub,
+		cur_polys: ^[dynamic]Clip_Poly,
+		next_polys: ^[dynamic]Clip_Poly,
 	) {
 		if len(init_p) < 3 {
 			return
 		}
-		if len(subs) == 0 {
-			for i in 1 ..< len(init_p) - 1 {
-				if math.abs(tri_cross(init_p[0], init_p[i], init_p[i + 1])) > 1e-9 {
-					emit_tri_colored(
-						ov,
-						init_p[0],
-						init_p[i],
-						init_p[i + 1],
-						init_c[0],
-						init_c[i],
-						init_c[i + 1],
-					)
-				}
-			}
-			return
+		clear(cur_polys)
+		init_poly: Clip_Poly
+		init_poly.n = min(len(init_p), len(init_poly.p))
+		for i in 0 ..< init_poly.n {
+			init_poly.p[i] = init_p[i]
+			init_poly.c[i] = init_c[i]
 		}
-		sub := subs[0]
-		rest := subs[1:]
-		if len(sub.poly) < 3 || !aabb_overlaps(poly_aabb(init_p), sub.aabb) {
-			emit_poly_subtract_list(ov, init_p, init_c, rest)
-			return
-		}
-		rem_p: [32]Vec2
-		rem_c: [32]Color
-		rem_n := min(len(init_p), len(rem_p))
-		for i in 0 ..< rem_n {
-			rem_p[i] = init_p[i]
-			rem_c[i] = init_c[i]
-		}
+		init_poly.aabb = poly_aabb(init_poly.p[:init_poly.n])
+		append(cur_polys, init_poly)
 
-		sub_n := len(sub.poly)
-		for e in 0 ..< sub_n {
-			if rem_n < 3 {
+		rem: Clip_Poly
+		ext: Clip_Poly
+		nxt: Clip_Poly
+
+		for sub in subs {
+			if len(cur_polys^) == 0 {
 				break
 			}
-			ea := sub.poly[e]
-			eb := sub.poly[(e + 1) % sub_n]
-			edge := eb - ea
-			elen := math.sqrt(edge.x * edge.x + edge.y * edge.y)
-			if elen <= 1e-6 {
+			if len(sub.poly) < 3 {
 				continue
 			}
-			out_n :=
-				Vec2{-edge.y / elen, edge.x / elen} if sub.cw else Vec2{edge.y / elen, -edge.x / elen}
-			ext_p: [32]Vec2
-			ext_c: [32]Color
-			ext_n := clip_poly_halfplane(
-				rem_p[:rem_n],
-				rem_c[:rem_n],
-				ea,
-				out_n,
-				ext_p[:],
-				ext_c[:],
-			)
-			if ext_n >= 3 {
-				emit_poly_subtract_list(ov, ext_p[:ext_n], ext_c[:ext_n], rest)
+			clear(next_polys)
+			sub_n := len(sub.poly)
+			for pi in 0 ..< len(cur_polys^) {
+				poly := &cur_polys^[pi]
+				if !aabb_overlaps(poly.aabb, sub.aabb) ||
+				   convex_disjoint(poly.p[:poly.n], init_cw, sub.poly, sub.cw) {
+					append(next_polys, poly^)
+					continue
+				}
+				rem = poly^
+				for e in 0 ..< sub_n {
+					if rem.n < 3 {
+						break
+					}
+					ea := sub.poly[e]
+					eb := sub.poly[(e + 1) % sub_n]
+					edge := eb - ea
+					elen := math.sqrt(edge.x * edge.x + edge.y * edge.y)
+					if elen <= 1e-6 {
+						continue
+					}
+					out_n :=
+						Vec2{-edge.y / elen, edge.x / elen} if sub.cw else Vec2{edge.y / elen, -edge.x / elen}
+					ext.n = clip_poly_halfplane(
+						rem.p[:rem.n],
+						rem.c[:rem.n],
+						ea,
+						out_n,
+						ext.p[:],
+						ext.c[:],
+					)
+					if ext.n >= 3 {
+						ext.aabb = poly_aabb(ext.p[:ext.n])
+						append(next_polys, ext)
+					}
+					nxt.n = clip_poly_halfplane(
+						rem.p[:rem.n],
+						rem.c[:rem.n],
+						ea,
+						Vec2{-out_n.x, -out_n.y},
+						nxt.p[:],
+						nxt.c[:],
+					)
+					rem.n = nxt.n
+					for i in 0 ..< rem.n {
+						rem.p[i] = nxt.p[i]
+						rem.c[i] = nxt.c[i]
+					}
+				}
 			}
-			next_p: [32]Vec2
-			next_c: [32]Color
-			rem_n = clip_poly_halfplane(
-				rem_p[:rem_n],
-				rem_c[:rem_n],
-				ea,
-				Vec2{-out_n.x, -out_n.y},
-				next_p[:],
-				next_c[:],
-			)
-			for i in 0 ..< rem_n {
-				rem_p[i] = next_p[i]
-				rem_c[i] = next_c[i]
+			cur_polys^, next_polys^ = next_polys^, cur_polys^
+		}
+
+		for pi in 0 ..< len(cur_polys^) {
+			poly := &cur_polys^[pi]
+			for i in 1 ..< poly.n - 1 {
+				if math.abs(tri_cross(poly.p[0], poly.p[i], poly.p[i + 1])) > 1e-9 {
+					emit_tri_colored(
+						ov,
+						poly.p[0],
+						poly.p[i],
+						poly.p[i + 1],
+						poly.c[0],
+						poly.c[i],
+						poly.c[i + 1],
+					)
+				}
 			}
 		}
 	}
 	// Emits a segment quad clipped against every earlier emitted segment in `clip_floor ..< limit`
-	// whose AABB overlaps it.
+	// that intersects it.
 	emit_quad :: proc(
 		ov: ^Overlay,
 		p0, p1, p2, p3: Vec2,
@@ -1044,12 +1101,15 @@ overlay_ribbon_tapered :: proc(
 		clip_floor: int,
 		limit: int,
 		subs_buf: []Convex_Sub,
+		cur_polys: ^[dynamic]Clip_Poly,
+		next_polys: ^[dynamic]Clip_Poly,
 	) -> Emitted_Quad {
 		qp := [4]Vec2{p0, p1, p2, p3}
 		qb := poly_aabb(qp[:])
 		sub_n := 0
 		for i := clip_floor; i < limit; i += 1 {
-			if aabb_overlaps(qb, emitted[i].aabb) {
+			if aabb_overlaps(qb, emitted[i].aabb) &&
+			   !convex_disjoint(qp[:], true, emitted[i].q[:], true) {
 				subs_buf[sub_n] = Convex_Sub {
 					poly = emitted[i].q[:],
 					aabb = emitted[i].aabb,
@@ -1063,7 +1123,15 @@ overlay_ribbon_tapered :: proc(
 			emit_tri_colored(ov, p0, p2, p3, c0, c2, c3)
 		} else {
 			qc := [4]Color{c0, c1, c2, c3}
-			emit_poly_subtract_list(ov, qp[:], qc[:], subs_buf[:sub_n])
+			emit_poly_subtract_list(
+				ov,
+				qp[:],
+				qc[:],
+				true,
+				subs_buf[:sub_n],
+				cur_polys,
+				next_polys,
+			)
 		}
 		return Emitted_Quad{q = qp, aabb = qb}
 	}
@@ -1075,6 +1143,8 @@ overlay_ribbon_tapered :: proc(
 		start_angle: f64,
 		p_start, p_end: Vec2,
 		col: Color,
+		cur_polys: ^[dynamic]Clip_Poly,
+		next_polys: ^[dynamic]Clip_Poly,
 		subs: []Convex_Sub = nil,
 		out_poly: []Vec2 = nil,
 		segments := 6,
@@ -1105,7 +1175,7 @@ overlay_ribbon_tapered :: proc(
 			if len(subs) > 0 {
 				tp := [3]Vec2{p_start, prev, cur}
 				tc := [3]Color{col, col, col}
-				emit_poly_subtract_list(ov, tp[:], tc[:], subs)
+				emit_poly_subtract_list(ov, tp[:], tc[:], false, subs, cur_polys, next_polys)
 			} else {
 				overlay_triangle(ov, p_start, prev, cur, col)
 			}
@@ -1181,6 +1251,11 @@ overlay_ribbon_tapered :: proc(
 	defer if heap_subs != nil {
 		delete(heap_subs)
 	}
+
+	cur_polys: [dynamic]Clip_Poly
+	next_polys: [dynamic]Clip_Poly
+	defer delete(cur_polys)
+	defer delete(next_polys)
 
 	clip_floor := 0
 	just_split := false
@@ -1275,6 +1350,8 @@ overlay_ribbon_tapered :: proc(
 							clip_floor,
 							limit,
 							subs_buf,
+							&cur_polys,
+							&next_polys,
 						)
 						emitted_n += 1
 						just_split = false
@@ -1356,6 +1433,8 @@ overlay_ribbon_tapered :: proc(
 					clip_floor,
 					limit,
 					subs_buf,
+					&cur_polys,
+					&next_polys,
 				)
 				emitted_n += 1
 				just_split = false
@@ -1409,6 +1488,8 @@ overlay_ribbon_tapered :: proc(
 				first_r,
 				first_l,
 				first_col,
+				&cur_polys,
+				&next_polys,
 				subs = subs_buf[:sub_n],
 				out_poly = start_cap_poly[:],
 			)
@@ -1451,6 +1532,8 @@ overlay_ribbon_tapered :: proc(
 				last_l,
 				last_r,
 				last_col,
+				&cur_polys,
+				&next_polys,
 				subs = subs_buf[:sub_n],
 			)
 		}

@@ -6858,6 +6858,74 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 }
 
 @(test)
+test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^testing.T) {
+	// Run on a worker thread (512 KB stack on macOS) so unbounded per-sample recursion in
+	// ribbon clipping would immediately overflow the stack.
+	Work :: struct {
+		pts:      []Vec2,
+		verts:    []Overlay_Vertex,
+		width:    f64,
+		out_vtxs: int,
+	}
+	run_ribbon :: proc(w: ^Work) {
+		ov: Overlay
+		ov.vertices = w.verts
+		overlay_ribbon_tapered(
+			&ov,
+			w.pts,
+			w.width,
+			w.width,
+			COLOR_RED,
+			COLOR_BLUE,
+			round_caps = false,
+		)
+		w.out_vtxs = ov.vertex_count
+	}
+
+	// 1. 2,500-sample width-40 diagonal trail whose segment AABBs all overlap despite disjoint quads.
+	diag_pts := make([]Vec2, 2500)
+	defer delete(diag_pts)
+	for i in 0 ..< len(diag_pts) {
+		diag_pts[i] = {f64(i) * 0.005, f64(i) * 0.005}
+	}
+	diag_verts := make([]Overlay_Vertex, 20000)
+	defer delete(diag_verts)
+	w1 := Work {
+		pts   = diag_pts,
+		verts = diag_verts,
+		width = 40.0,
+	}
+	t1 := thread.create_and_start_with_poly_data(&w1, run_ribbon)
+	testing.expect(t, t1 != nil)
+	if t1 != nil {
+		thread.join(t1)
+		thread.destroy(t1)
+	}
+	testing.expect_value(t, w1.out_vtxs, 2499 * 6)
+
+	// 2. 500-sample dense incoming leg feeding into a 90-degree split turn so hundreds of
+	// segments genuinely overlap the outgoing quad and exercise the iterative clipping worklist.
+	turn_pts := make([]Vec2, 502)
+	defer delete(turn_pts)
+	for i in 0 ..< 501 {
+		turn_pts[i] = {f64(i) * 0.04, 10.0}
+	}
+	turn_pts[501] = {20.0, 40.0}
+	w2 := Work {
+		pts   = turn_pts,
+		verts = diag_verts,
+		width = 40.0,
+	}
+	t2 := thread.create_and_start_with_poly_data(&w2, run_ribbon)
+	testing.expect(t, t2 != nil)
+	if t2 != nil {
+		thread.join(t2)
+		thread.destroy(t2)
+	}
+	testing.expect(t, w2.out_vtxs > 500 * 6 && w2.out_vtxs % 3 == 0)
+}
+
+@(test)
 test_shape_path_in_place_updates_and_stroke_styles :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
