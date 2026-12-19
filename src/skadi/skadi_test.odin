@@ -8319,8 +8319,6 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 				_ = e
 				_ = restarted
 				c := (^Destroy_Capture)(ud)
-				sync.atomic_store_explicit(&c.state.in_callback, true, .Release)
-				defer sync.atomic_store_explicit(&c.state.in_callback, false, .Release)
 				c.calls += 1
 				audio_engine_destroy(c.eng_ptr)
 			},
@@ -8349,12 +8347,9 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 		if !b_deallocated {
 			return
 		}
-		testing.expectf(
-			t,
-			!b_state.dealloc_cb,
-			"idle cross-engine variant %d deallocated synchronously inside A's callback",
-			variant,
-		)
+		// Idle cross-engine teardown submits stop/release to a background queue immediately, so
+		// the worker thread may legitimately deallocate B while A's callback is still returning;
+		// thread identity is the race-free check for the off-queue guarantee.
 		testing.expectf(
 			t,
 			!b_state.same_thread,
