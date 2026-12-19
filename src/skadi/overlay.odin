@@ -1649,19 +1649,9 @@ overlay_ribbon_tapered_impl :: proc(
 		return {}, len(points), false
 	}
 
-	// Derive geometric tolerances from the ribbon's own scale so small coordinate spaces retain
+	// Derive geometric tolerances from the ribbon width so small coordinate spaces retain
 	// accurate overlap clipping and deduplication while preserving pixel-scale constants.
-	geom_extent := max(start_width, end_width)
-	min_px, max_px := points[0].x, points[0].x
-	min_py, max_py := points[0].y, points[0].y
-	for p in points[1:] {
-		min_px = min(min_px, p.x)
-		max_px = max(max_px, p.x)
-		min_py = min(min_py, p.y)
-		max_py = max(max_py, p.y)
-	}
-	geom_extent = max(geom_extent, max(max_px - min_px, max_py - min_py))
-	eps_scale := min(geom_extent, max(start_width, end_width))
+	eps_scale := max(start_width, end_width)
 	eps := Ribbon_Eps {
 		pos   = min(1e-6, eps_scale * 1e-6),
 		obb   = min(1e-7, eps_scale * 1e-7),
