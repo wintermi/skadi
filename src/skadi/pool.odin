@@ -175,7 +175,7 @@ sprite_pool_emit :: proc(
 	sp = slot.sprite
 
 	tex := params.texture if params.texture.raw != nil else pool.default_tex
-	if tex.raw != slot.texture {
+	if tex.raw != slot.texture || sprite_raw(sp)->texture() != tex.raw {
 		sprite_set_texture(sp, tex)
 		slot.texture = tex.raw
 	}
@@ -293,7 +293,8 @@ sprite_pool_release_unused_textures :: proc(pool: ^Sprite_Pool) {
 	}
 	for i in pool.active ..< len(pool.slots) {
 		slot := &pool.slots[i]
-		if slot.texture != pool.default_tex.raw {
+		if slot.texture != pool.default_tex.raw ||
+		   sprite_raw(slot.sprite)->texture() != pool.default_tex.raw {
 			sprite_set_texture(slot.sprite, pool.default_tex)
 			slot.texture = pool.default_tex.raw
 		}

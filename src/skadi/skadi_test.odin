@@ -11368,6 +11368,39 @@ test_sprite_pool_release_unused_textures_detaches_hidden_slots_only :: proc(t: ^
 	t_rebound, has_rebound := sprite_texture(sp_rebound)
 	testing.expect(t, has_rebound && t_rebound.raw == tex_a.raw)
 	sprite_pool_end_frame(pool)
+
+	// Directly swapping a pooled sprite's texture (e.g. via sprite_set_texture or texture action)
+	// must still be reset by sprite_pool_release_unused_textures AND by subsequent default emits.
+	def_pool, def_ok := sprite_pool_create(1, default_texture = tex_a)
+	testing.expect(t, def_ok)
+	defer sprite_pool_destroy(&def_pool)
+
+	def_p := SPRITE_EMIT_DEFAULT
+	def_p.size = {8, 8}
+	sprite_pool_begin_frame(def_pool)
+	dsp1, dok1 := sprite_pool_emit(def_pool, def_p)
+	testing.expect(t, dok1)
+	sprite_set_texture(dsp1, tex_b)
+	sprite_pool_end_frame(def_pool)
+
+	sprite_pool_clear(def_pool)
+	sprite_pool_release_unused_textures(def_pool)
+	td_rel, has_rel := sprite_texture(dsp1)
+	testing.expect(t, has_rel && td_rel.raw == tex_a.raw)
+
+	// Direct swap followed by next-frame default emit (without explicit release) must also restore.
+	sprite_pool_begin_frame(def_pool)
+	dsp2, dok2 := sprite_pool_emit(def_pool, def_p)
+	testing.expect(t, dok2)
+	sprite_set_texture(dsp2, tex_b)
+	sprite_pool_end_frame(def_pool)
+
+	sprite_pool_begin_frame(def_pool)
+	dsp3, dok3 := sprite_pool_emit(def_pool, def_p)
+	testing.expect(t, dok3)
+	sprite_pool_end_frame(def_pool)
+	td_reemit, has_reemit := sprite_texture(dsp3)
+	testing.expect(t, has_reemit && td_reemit.raw == tex_a.raw)
 }
 
 @(test)
