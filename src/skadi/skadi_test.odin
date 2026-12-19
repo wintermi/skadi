@@ -6450,23 +6450,50 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 
 @(test)
 test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: ^testing.T) {
+	expect_cw_winding :: proc(t: ^testing.T, verts: []Overlay_Vertex) {
+		testing.expect(t, len(verts) > 0 && len(verts) % 3 == 0)
+		for i := 0; i < len(verts); i += 3 {
+			a := verts[i + 0].pos
+			b := verts[i + 1].pos
+			c := verts[i + 2].pos
+			cross := f64(b.x - a.x) * f64(c.y - a.y) - f64(b.y - a.y) * f64(c.x - a.x)
+			testing.expect(t, cross < -1e-4)
+		}
+	}
+
 	check_endpoints :: proc(t: ^testing.T, pts: []Vec2) {
 		verts: [64]Overlay_Vertex
 		ov: Overlay
 		ov.vertices = verts[:]
 		overlay_ribbon_tapered(&ov, pts, 10.0, 2.0, COLOR_RED, COLOR_BLUE, round_caps = false)
-		testing.expect_value(t, ov.vertex_count, 6)
+		emitted := ov.vertices[:ov.vertex_count]
+		testing.expect_value(t, len(emitted), 6)
+		expect_cw_winding(t, emitted)
 
-		// First quad triangle is (start_l, start_r, end_r); second is (start_l, end_r, end_l).
-		start_l := ov.vertices[0]
-		start_r := ov.vertices[1]
-		end_r := ov.vertices[2]
-		end_l := ov.vertices[5]
-
-		testing.expect(t, math.abs(start_r.pos.y - start_l.pos.y - 10.0) < 1e-4)
-		testing.expect(t, math.abs(end_r.pos.y - end_l.pos.y - 2.0) < 1e-4)
-		testing.expect(t, math.abs(start_l.color[0] - 1.0) < 1e-4 && start_l.color[2] < 1e-4)
-		testing.expect(t, math.abs(end_l.color[2] - 1.0) < 1e-4 && end_l.color[0] < 1e-4)
+		start_n, end_n: int
+		start_min_y, start_max_y := max(f64), min(f64)
+		end_min_y, end_max_y := max(f64), min(f64)
+		for v in emitted {
+			x, y := f64(v.pos.x), f64(v.pos.y)
+			if math.abs(x - 0.0) < 1e-4 {
+				start_n += 1
+				start_min_y = min(start_min_y, y)
+				start_max_y = max(start_max_y, y)
+				testing.expect(t, math.abs(v.color[0] - 1.0) < 1e-4 && v.color[2] < 1e-4)
+			} else if math.abs(x - 20.0) < 1e-4 {
+				end_n += 1
+				end_min_y = min(end_min_y, y)
+				end_max_y = max(end_max_y, y)
+				testing.expect(t, math.abs(v.color[2] - 1.0) < 1e-4 && v.color[0] < 1e-4)
+			} else {
+				testing.expectf(t, false, "unexpected endpoint x=%f", x)
+			}
+		}
+		testing.expect(t, start_n >= 2 && end_n >= 2)
+		testing.expect(t, math.abs(start_min_y - (-5.0)) < 1e-4)
+		testing.expect(t, math.abs(start_max_y - 5.0) < 1e-4)
+		testing.expect(t, math.abs(end_min_y - (-1.0)) < 1e-4)
+		testing.expect(t, math.abs(end_max_y - 1.0) < 1e-4)
 	}
 
 	// Leading and trailing repeated positions must still emit full start (t=0) and end (t=1) values.
@@ -6501,22 +6528,47 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 		COLOR_BLUE,
 		round_caps = false,
 	)
-	testing.expect_value(t, rev_ov.vertex_count, 12)
-	// First segment ends at x=20 with midpoint width 6 (y in [-3, +3]) and midpoint color.
-	testing.expect(t, math.abs(rev_ov.vertices[2].pos.x - 20.0) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[2].pos.y - 3.0) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[5].pos.x - 20.0) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[5].pos.y - (-3.0)) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[2].color[0] - 0.5) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[2].color[2] - 0.5) < 1e-4)
-	// Second segment starts at x=20 (top=+3, bottom=-3) and returns untwisted to x=0 (top=+1, bottom=-1).
-	testing.expect(t, math.abs(rev_ov.vertices[6].pos.x - 20.0) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[6].pos.y - 3.0) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[7].pos.y - (-3.0)) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[8].pos.x - 0.0) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[8].pos.y - (-1.0)) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[11].pos.x - 0.0) < 1e-4)
-	testing.expect(t, math.abs(rev_ov.vertices[11].pos.y - 1.0) < 1e-4)
+	rev_emitted := rev_ov.vertices[:rev_ov.vertex_count]
+	testing.expect_value(t, len(rev_emitted), 12)
+	expect_cw_winding(t, rev_emitted)
+
+	turn_n, start_n, end_n: int
+	turn_min_y, turn_max_y := max(f64), min(f64)
+	start_min_y, start_max_y := max(f64), min(f64)
+	end_min_y, end_max_y := max(f64), min(f64)
+	for v in rev_emitted {
+		x, y := f64(v.pos.x), f64(v.pos.y)
+		if math.abs(x - 20.0) < 1e-4 {
+			turn_n += 1
+			turn_min_y = min(turn_min_y, y)
+			turn_max_y = max(turn_max_y, y)
+			testing.expect(t, math.abs(v.color[0] - 0.5) < 1e-4)
+			testing.expect(t, math.abs(v.color[2] - 0.5) < 1e-4)
+		} else if math.abs(x - 0.0) < 1e-4 {
+			if v.color[0] > 0.9 && v.color[2] < 0.1 {
+				start_n += 1
+				start_min_y = min(start_min_y, y)
+				start_max_y = max(start_max_y, y)
+			} else if v.color[2] > 0.9 && v.color[0] < 0.1 {
+				end_n += 1
+				end_min_y = min(end_min_y, y)
+				end_max_y = max(end_max_y, y)
+			} else {
+				testing.expectf(t, false, "unexpected origin color: %v", v.color)
+			}
+		} else {
+			testing.expectf(t, false, "unexpected reversal vertex x=%f", x)
+		}
+	}
+	// Turning point at x=20 must have midpoint width 6 ([-3, +3]); origin has start width 10
+	// ([-5, +5]) and end width 2 ([-1, +1]).
+	testing.expect(t, turn_n >= 4 && start_n >= 2 && end_n >= 2)
+	testing.expect(t, math.abs(turn_min_y - (-3.0)) < 1e-4)
+	testing.expect(t, math.abs(turn_max_y - 3.0) < 1e-4)
+	testing.expect(t, math.abs(start_min_y - (-5.0)) < 1e-4)
+	testing.expect(t, math.abs(start_max_y - 5.0) < 1e-4)
+	testing.expect(t, math.abs(end_min_y - (-1.0)) < 1e-4)
+	testing.expect(t, math.abs(end_max_y - 1.0) < 1e-4)
 
 	// Unevenly spaced sharp turns must keep consistent winding on every emitted triangle.
 	expect_untwisted :: proc(t: ^testing.T, pts: []Vec2, w0, w1: f64) {
@@ -6524,14 +6576,8 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 		o: Overlay
 		o.vertices = v[:]
 		overlay_ribbon_tapered(&o, pts, w0, w1, COLOR_RED, COLOR_BLUE, round_caps = false)
-		testing.expect(t, o.vertex_count >= 12 && o.vertex_count % 3 == 0)
-		for i := 0; i < o.vertex_count; i += 3 {
-			a := o.vertices[i + 0].pos
-			b := o.vertices[i + 1].pos
-			c := o.vertices[i + 2].pos
-			cross := f64(b.x - a.x) * f64(c.y - a.y) - f64(b.y - a.y) * f64(c.x - a.x)
-			testing.expect(t, cross < -1e-4)
-		}
+		testing.expect(t, o.vertex_count >= 12)
+		expect_cw_winding(t, o.vertices[:o.vertex_count])
 	}
 
 	uneven_turn := [3]Vec2{{0, 0}, {100, 0}, {90, 10}}
