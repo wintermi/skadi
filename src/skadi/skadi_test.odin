@@ -7133,7 +7133,7 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	testing.expect_value(t, w1.out_vtxs, 2499 * 6)
 	testing.expectf(
 		t,
-		w1.out_checks <= len(diag_pts),
+		w1.out_checks <= 25000,
 		"2500-point diagonal trail performed quadratic pair checks: %d",
 		w1.out_checks,
 	)
@@ -7216,19 +7216,20 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	testing.expect_value(t, w_conc.out_vtxs, 2499 * 6)
 	testing.expectf(
 		t,
-		w_bent.out_checks <= 10000,
+		w_bent.out_checks <= 25000,
 		"bent diagonal trail performed quadratic pair checks: %d",
 		w_bent.out_checks,
 	)
 	testing.expectf(
 		t,
-		w_conc.out_checks <= len(diag_pts),
-		"concurrent diagonal trail pair checks corrupted: %d",
+		w_conc.out_checks == w1.out_checks,
+		"concurrent diagonal trail pair checks corrupted: got %d, want %d",
 		w_conc.out_checks,
+		w1.out_checks,
 	)
 
-	// 1e. Shallow bends (26.6 deg and 0.5 deg) into a dense 2,500-sample leg must realign
-	// monotone-run pruning to the new travel direction instead of falling back to O(N^2).
+	// 1e. Shallow bends (26.6 deg and 0.5 deg) into a dense 2,500-sample leg must stay O(N log N)
+	// instead of falling back to O(N^2).
 	shallow_pts := make([]Vec2, 2503)
 	defer delete(shallow_pts)
 	shallow_pts[0] = {-100.0, 0.0}
@@ -7246,7 +7247,7 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	testing.expect_value(t, w_shallow.out_vtxs, 2502 * 6)
 	testing.expectf(
 		t,
-		w_shallow.out_checks <= 10000,
+		w_shallow.out_checks <= 25000,
 		"shallow 26.6-deg bend trail performed quadratic pair checks: %d",
 		w_shallow.out_checks,
 	)
@@ -7264,9 +7265,49 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 	testing.expect_value(t, w_ultra.out_vtxs, 2502 * 6)
 	testing.expectf(
 		t,
-		w_ultra.out_checks <= 10000,
+		w_ultra.out_checks <= 25000,
 		"ultra-shallow 0.5-deg bend trail performed quadratic pair checks: %d",
 		w_ultra.out_checks,
+	)
+
+	// 1f. Smooth curves (both a gently curving radius-700 dense arc starting at 45 deg and a
+	// 180-deg macro-curvature arc) must stay O(N log N) rather than degrading to quadratic scans.
+	arc_pts := make([]Vec2, 2500)
+	defer delete(arc_pts)
+	for i in 0 ..< len(arc_pts) {
+		a := -math.PI * 0.25 + f64(i) * 0.00001
+		arc_pts[i] = {700.0 * math.cos(a), 700.0 * math.sin(a)}
+	}
+	w_arc := Work {
+		pts   = arc_pts,
+		verts = diag_verts,
+		width = 40.0,
+	}
+	run_ribbon(&w_arc)
+	testing.expect_value(t, w_arc.out_vtxs, 2499 * 6)
+	testing.expectf(
+		t,
+		w_arc.out_checks <= 40000,
+		"smooth radius-700 arc performed quadratic pair checks: %d",
+		w_arc.out_checks,
+	)
+
+	for i in 0 ..< len(arc_pts) {
+		a := f64(i) * (math.PI / f64(len(arc_pts) - 1))
+		arc_pts[i] = {100.0 * math.cos(a), 100.0 * math.sin(a)}
+	}
+	w_semicircle := Work {
+		pts   = arc_pts,
+		verts = diag_verts,
+		width = 20.0,
+	}
+	run_ribbon(&w_semicircle)
+	testing.expect_value(t, w_semicircle.out_vtxs, 2499 * 6)
+	testing.expectf(
+		t,
+		w_semicircle.out_checks <= 40000,
+		"smooth 180-deg arc performed quadratic pair checks: %d",
+		w_semicircle.out_checks,
 	)
 
 	// 2. 500-sample dense incoming leg feeding into a 90-degree split turn so hundreds of

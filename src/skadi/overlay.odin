@@ -943,22 +943,114 @@ overlay_ribbon_tapered_impl :: proc(
 		min_x, max_x, min_y, max_y: f64,
 	}
 	Emitted_Poly :: struct {
-		q:              [4]Vec2,
-		n:              int,
-		aabb:           AABB,
-		run_prefix_max: f64,
+		q:    [4]Vec2,
+		n:    int,
+		aabb: AABB,
 	}
-	Mono_Run :: struct {
-		start:       int,
-		end:         int,
-		dir:         Vec2,
-		aabb:        AABB,
-		prefix_aabb: AABB,
+	OBB :: struct {
+		center: Vec2,
+		dir:    Vec2, // unit u-axis; v-axis is {-dir.y, dir.x}
+		half_u: f64,
+		half_v: f64,
+	}
+	OBB_Node :: struct {
+		obb:    OBB,
+		aabb:   AABB,
+		start:  int, // inclusive index in emitted_polys
+		end:    int, // exclusive index in emitted_polys
+		left:   int, // -1 for leaf
+		right:  int,
+		height: int,
+	}
+	OBB_Forest :: struct {
+		nodes:  []OBB_Node,
+		node_n: int,
+		roots:  [32]int,
+		root_n: int,
 	}
 	Convex_Sub :: struct {
 		poly: []Vec2,
 		aabb: AABB,
 		cw:   bool,
+	}
+	obb_from_pts :: proc(pts: []Vec2, dir: Vec2) -> OBB {
+		dlen := math.sqrt(dir.x * dir.x + dir.y * dir.y)
+		u := Vec2{dir.x / dlen, dir.y / dlen} if dlen > 1e-9 else Vec2{1, 0}
+		v := Vec2{-u.y, u.x}
+		min_u := pts[0].x * u.x + pts[0].y * u.y
+		max_u := min_u
+		min_v := pts[0].x * v.x + pts[0].y * v.y
+		max_v := min_v
+		for i in 1 ..< len(pts) {
+			pu := pts[i].x * u.x + pts[i].y * u.y
+			pv := pts[i].x * v.x + pts[i].y * v.y
+			min_u = min(min_u, pu)
+			max_u = max(max_u, pu)
+			min_v = min(min_v, pv)
+			max_v = max(max_v, pv)
+		}
+		cu := 0.5 * (min_u + max_u)
+		cv := 0.5 * (min_v + max_v)
+		return OBB {
+			center = {cu * u.x + cv * v.x, cu * u.y + cv * v.y},
+			dir = u,
+			half_u = 0.5 * (max_u - min_u),
+			half_v = 0.5 * (max_v - min_v),
+		}
+	}
+	obb_from_range :: proc(emitted: []Emitted_Poly, start, end: int, dir: Vec2) -> OBB {
+		dlen := math.sqrt(dir.x * dir.x + dir.y * dir.y)
+		u := Vec2{dir.x / dlen, dir.y / dlen} if dlen > 1e-9 else Vec2{1, 0}
+		v := Vec2{-u.y, u.x}
+		first := emitted[start].q[0]
+		min_u := first.x * u.x + first.y * u.y
+		max_u := min_u
+		min_v := first.x * v.x + first.y * v.y
+		max_v := min_v
+		for idx in start ..< end {
+			ep := &emitted[idx]
+			for j in 0 ..< ep.n {
+				p := ep.q[j]
+				pu := p.x * u.x + p.y * u.y
+				pv := p.x * v.x + p.y * v.y
+				min_u = min(min_u, pu)
+				max_u = max(max_u, pu)
+				min_v = min(min_v, pv)
+				max_v = max(max_v, pv)
+			}
+		}
+		cu := 0.5 * (min_u + max_u)
+		cv := 0.5 * (min_v + max_v)
+		return OBB {
+			center = {cu * u.x + cv * v.x, cu * u.y + cv * v.y},
+			dir = u,
+			half_u = 0.5 * (max_u - min_u),
+			half_v = 0.5 * (max_v - min_v),
+		}
+	}
+	obb_overlaps :: proc(a, b: OBB) -> bool {
+		dx := b.center.x - a.center.x
+		dy := b.center.y - a.center.y
+		cos_t := math.abs(a.dir.x * b.dir.x + a.dir.y * b.dir.y)
+		sin_t := math.abs(a.dir.x * b.dir.y - a.dir.y * b.dir.x)
+		tol :: 1e-7
+		if math.abs(dx * a.dir.x + dy * a.dir.y) >=
+		   a.half_u + b.half_u * cos_t + b.half_v * sin_t - tol {
+			return false
+		}
+		if math.abs(dx * (-a.dir.y) + dy * a.dir.x) >=
+		   a.half_v + b.half_u * sin_t + b.half_v * cos_t - tol {
+			return false
+		}
+		if math.abs(dx * b.dir.x + dy * b.dir.y) >=
+		   b.half_u + a.half_u * cos_t + a.half_v * sin_t - tol {
+			return false
+		}
+		if math.abs(dx * (-b.dir.y) + dy * b.dir.x) >=
+		   b.half_v + a.half_u * sin_t + a.half_v * cos_t - tol {
+			return false
+		}
+		return true
 	}
 	poly_aabb :: proc(pts: []Vec2) -> AABB {
 		b := AABB {
@@ -1159,53 +1251,64 @@ overlay_ribbon_tapered_impl :: proc(
 	}
 	// Emits a CW convex polygon (3-vert bevel triangle or 4-vert body quad) clipped against
 	// every earlier emitted polygon in `0 ..< limit` that intersects it.
-	// Groups history into piecewise-monotone runs (`Mono_Run`) so trails that bend into a new
-	// travel direction prune non-overlapping runs via `prefix_aabb`/`aabb` and prune within each
-	// run along that run's own direction `run.dir` in O(1).
+	// Uses an incremental power-of-two OBB binary forest so straight, bent, and smoothly curved
+	// trails prune disjoint subtrees in O(log N) per query without angle/run heuristics.
 	emit_poly :: proc(
 		ov: ^Overlay,
 		pts: []Vec2,
 		cols: []Color,
 		emitted: []Emitted_Poly,
+		emitted_n: ^int,
 		limit: int,
 		seg_dir: Vec2,
-		runs: []Mono_Run,
-		run_n: ^int,
+		forest: ^OBB_Forest,
 		subs_buf: []Convex_Sub,
 		cur_polys: ^[dynamic]Clip_Poly,
 		next_polys: ^[dynamic]Clip_Poly,
 		pair_checks: ^int,
-	) -> Emitted_Poly {
+	) {
 		pb := poly_aabb(pts)
+		q_obb := obb_from_pts(pts, seg_dir)
 		sub_n := 0
-		for r := run_n^ - 1; r >= 0; r -= 1 {
-			run := runs[r]
-			if !aabb_overlaps(pb, run.prefix_aabb) {
-				break
-			}
-			hi := min(limit, run.end)
-			if hi <= run.start || !aabb_overlaps(pb, run.aabb) {
-				continue
-			}
-			q_min_proj := pts[0].x * run.dir.x + pts[0].y * run.dir.y
-			for i in 1 ..< len(pts) {
-				q_min_proj = min(q_min_proj, pts[i].x * run.dir.x + pts[i].y * run.dir.y)
-			}
-			for i := hi - 1; i >= run.start; i -= 1 {
-				if pair_checks != nil {
-					pair_checks^ += 1
+		if limit > 0 {
+			dfs_stack: [32]int
+			for r := forest.root_n - 1; r >= 0; r -= 1 {
+				root_id := forest.roots[r]
+				if forest.nodes[root_id].start >= limit {
+					continue
 				}
-				if emitted[i].run_prefix_max <= q_min_proj + 1e-7 {
-					break
-				}
-				if aabb_overlaps(pb, emitted[i].aabb) &&
-				   !convex_disjoint(pts, true, emitted[i].q[:emitted[i].n], true) {
-					subs_buf[sub_n] = Convex_Sub {
-						poly = emitted[i].q[:emitted[i].n],
-						aabb = emitted[i].aabb,
-						cw   = true,
+				sp := 0
+				dfs_stack[sp] = root_id
+				sp += 1
+				for sp > 0 {
+					sp -= 1
+					nid := dfs_stack[sp]
+					node := &forest.nodes[nid]
+					if pair_checks != nil {
+						pair_checks^ += 1
 					}
-					sub_n += 1
+					if !aabb_overlaps(pb, node.aabb) || !obb_overlaps(node.obb, q_obb) {
+						continue
+					}
+					if node.left < 0 {
+						ep := &emitted[node.start]
+						if !convex_disjoint(pts, true, ep.q[:ep.n], true) {
+							subs_buf[sub_n] = Convex_Sub {
+								poly = ep.q[:ep.n],
+								aabb = ep.aabb,
+								cw   = true,
+							}
+							sub_n += 1
+						}
+					} else {
+						// Push left then right so newer geometry is visited first.
+						dfs_stack[sp] = node.left
+						sp += 1
+						if forest.nodes[node.right].start < limit {
+							dfs_stack[sp] = node.right
+							sp += 1
+						}
+					}
 				}
 			}
 		}
@@ -1217,58 +1320,57 @@ overlay_ribbon_tapered_impl :: proc(
 			emit_poly_subtract_list(ov, pts, cols, true, subs_buf[:sub_n], cur_polys, next_polys)
 		}
 
-		emitted_idx := len(emitted)
-		start_new := run_n^ == 0
-		if !start_new {
-			cur := runs[run_n^ - 1]
-			dir_dot := seg_dir.x * cur.dir.x + seg_dir.y * cur.dir.y
-			if dir_dot < 0.999 {
-				start_new = true
-			} else if dir_dot < 1.0 - 1e-12 && cur.end - cur.start >= 4 {
-				// Even sub-degree bends can cause dense wide cross-sections to overlap along the
-				// old run axis; realign once projection along `cur.dir` fails to clear history.
-				p_min := pts[0].x * cur.dir.x + pts[0].y * cur.dir.y
-				for i in 1 ..< len(pts) {
-					p_min = min(p_min, pts[i].x * cur.dir.x + pts[i].y * cur.dir.y)
-				}
-				if p_min < emitted[emitted_idx - 1].run_prefix_max - 1e-7 {
-					start_new = true
-				}
-			}
-		}
-		run_dir := seg_dir if start_new else runs[run_n^ - 1].dir
-		poly_max_proj := pts[0].x * run_dir.x + pts[0].y * run_dir.y
-		for i in 1 ..< len(pts) {
-			poly_max_proj = max(poly_max_proj, pts[i].x * run_dir.x + pts[i].y * run_dir.y)
-		}
-		run_prefix_max := poly_max_proj
-		if start_new {
-			prefix_aabb := pb if run_n^ == 0 else aabb_union(runs[run_n^ - 1].prefix_aabb, pb)
-			runs[run_n^] = Mono_Run {
-				start       = emitted_idx,
-				end         = emitted_idx + 1,
-				dir         = seg_dir,
-				aabb        = pb,
-				prefix_aabb = prefix_aabb,
-			}
-			run_n^ += 1
-		} else {
-			cur := &runs[run_n^ - 1]
-			cur.end = emitted_idx + 1
-			cur.aabb = aabb_union(cur.aabb, pb)
-			cur.prefix_aabb = aabb_union(cur.prefix_aabb, pb)
-			run_prefix_max = max(emitted[emitted_idx - 1].run_prefix_max, poly_max_proj)
-		}
-
+		emitted_idx := emitted_n^
 		ep := Emitted_Poly {
-			n              = len(pts),
-			aabb           = pb,
-			run_prefix_max = run_prefix_max,
+			n    = len(pts),
+			aabb = pb,
 		}
 		for i in 0 ..< len(pts) {
 			ep.q[i] = pts[i]
 		}
-		return ep
+		emitted[emitted_idx] = ep
+		emitted_n^ = emitted_idx + 1
+
+		leaf_id := forest.node_n
+		forest.nodes[leaf_id] = OBB_Node {
+			obb    = q_obb,
+			aabb   = pb,
+			start  = emitted_idx,
+			end    = emitted_idx + 1,
+			left   = -1,
+			right  = -1,
+			height = 0,
+		}
+		forest.node_n += 1
+		forest.roots[forest.root_n] = leaf_id
+		forest.root_n += 1
+
+		for forest.root_n >= 2 {
+			r_id := forest.roots[forest.root_n - 1]
+			l_id := forest.roots[forest.root_n - 2]
+			l_node := forest.nodes[l_id]
+			r_node := forest.nodes[r_id]
+			if l_node.height != r_node.height {
+				break
+			}
+			avg_dir := l_node.obb.dir + r_node.obb.dir
+			if avg_dir.x * avg_dir.x + avg_dir.y * avg_dir.y <= 1e-12 {
+				avg_dir = l_node.obb.dir
+			}
+			p_id := forest.node_n
+			forest.nodes[p_id] = OBB_Node {
+				obb    = obb_from_range(emitted, l_node.start, r_node.end, avg_dir),
+				aabb   = aabb_union(l_node.aabb, r_node.aabb),
+				start  = l_node.start,
+				end    = r_node.end,
+				left   = l_id,
+				right  = r_id,
+				height = l_node.height + 1,
+			}
+			forest.node_n += 1
+			forest.roots[forest.root_n - 2] = p_id
+			forest.root_n -= 1
+		}
 	}
 
 	emit_semicircle :: proc(
@@ -1399,22 +1501,24 @@ overlay_ribbon_tapered_impl :: proc(
 		delete(heap_subs)
 	}
 
-	stack_runs: [128]Mono_Run
-	heap_runs: []Mono_Run
-	runs := stack_runs[:]
-	if can_clip && max_polys > len(stack_runs) {
+	stack_nodes: [256]OBB_Node
+	heap_nodes: []OBB_Node
+	forest := OBB_Forest {
+		nodes = stack_nodes[:],
+	}
+	max_nodes := 2 * max_polys
+	if can_clip && max_nodes > len(stack_nodes) {
 		alloc_err: runtime.Allocator_Error
-		heap_runs, alloc_err = make([]Mono_Run, max_polys)
-		if alloc_err != nil || len(heap_runs) < max_polys {
+		heap_nodes, alloc_err = make([]OBB_Node, max_nodes)
+		if alloc_err != nil || len(heap_nodes) < max_nodes {
 			can_clip = false
 		} else {
-			runs = heap_runs
+			forest.nodes = heap_nodes
 		}
 	}
-	defer if heap_runs != nil {
-		delete(heap_runs)
+	defer if heap_nodes != nil {
+		delete(heap_nodes)
 	}
-	run_n := 0
 
 	cur_polys: [dynamic]Clip_Poly
 	next_polys: [dynamic]Clip_Poly
@@ -1515,21 +1619,20 @@ overlay_ribbon_tapered_impl :: proc(
 							limit := emitted_n if just_split else max(0, emitted_n - 1)
 							qp := [4]Vec2{prev_l, prev_r, in_r, in_l}
 							qc := [4]Color{prev_col, prev_col, col, col}
-							emitted_polys[emitted_n] = emit_poly(
+							emit_poly(
 								ov,
 								qp[:],
 								qc[:],
-								emitted_polys[:emitted_n],
+								emitted_polys,
+								&emitted_n,
 								limit,
 								in_dir,
-								runs,
-								&run_n,
+								&forest,
 								subs_buf,
 								&cur_polys,
 								&next_polys,
 								out_pair_checks,
 							)
-							emitted_n += 1
 						}
 						just_split = false
 					}
@@ -1549,21 +1652,20 @@ overlay_ribbon_tapered_impl :: proc(
 								emit_tri_colored(ov, bp[0], bp[1], bp[2], col, col, col)
 							} else {
 								bc := [3]Color{col, col, col}
-								emitted_polys[emitted_n] = emit_poly(
+								emit_poly(
 									ov,
 									bp[:],
 									bc[:],
-									emitted_polys[:emitted_n],
+									emitted_polys,
+									&emitted_n,
 									emitted_n,
 									in_dir,
-									runs,
-									&run_n,
+									&forest,
 									subs_buf,
 									&cur_polys,
 									&next_polys,
 									out_pair_checks,
 								)
-								emitted_n += 1
 							}
 						}
 						just_split = true
@@ -1626,21 +1728,20 @@ overlay_ribbon_tapered_impl :: proc(
 						Vec2{seg_d.x / seg_len, seg_d.y / seg_len} if seg_len > 1e-6 else dir
 					qp := [4]Vec2{prev_l, prev_r, cur_r, cur_l}
 					qc := [4]Color{prev_col, prev_col, col, col}
-					emitted_polys[emitted_n] = emit_poly(
+					emit_poly(
 						ov,
 						qp[:],
 						qc[:],
-						emitted_polys[:emitted_n],
+						emitted_polys,
+						&emitted_n,
 						limit,
 						seg_dir,
-						runs,
-						&run_n,
+						&forest,
 						subs_buf,
 						&cur_polys,
 						&next_polys,
 						out_pair_checks,
 					)
-					emitted_n += 1
 				}
 				just_split = false
 			}
@@ -1707,24 +1808,14 @@ overlay_ribbon_tapered_impl :: proc(
 				max_y = last_pt.y + last_half,
 			}
 			sub_n := 0
-			for r := run_n - 1; r >= 0; r -= 1 {
-				run := runs[r]
-				if !aabb_overlaps(cap_aabb, run.prefix_aabb) {
-					break
-				}
-				if !aabb_overlaps(cap_aabb, run.aabb) {
-					continue
-				}
-				hi := min(emitted_n - 1, run.end)
-				for i := hi - 1; i >= run.start; i -= 1 {
-					if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
-						subs_buf[sub_n] = Convex_Sub {
-							poly = emitted_polys[i].q[:emitted_polys[i].n],
-							aabb = emitted_polys[i].aabb,
-							cw   = true,
-						}
-						sub_n += 1
+			for i in 0 ..< emitted_n - 1 {
+				if aabb_overlaps(cap_aabb, emitted_polys[i].aabb) {
+					subs_buf[sub_n] = Convex_Sub {
+						poly = emitted_polys[i].q[:emitted_polys[i].n],
+						aabb = emitted_polys[i].aabb,
+						cw   = true,
 					}
+					sub_n += 1
 				}
 			}
 			cap_d := last_pt - first_pt
