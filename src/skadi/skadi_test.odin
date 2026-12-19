@@ -8487,9 +8487,50 @@ test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	sprite_pool_end_frame(pool)
 
 	testing.expect_value(t, sprite_pool_active_count(pool), 16)
-	// First outline glyph sits behind foreground z_position, last glyph sits at foreground z_position.
-	testing.expect(t, node_z_position(pool.slots[2].sprite) < 10.0)
-	testing.expect(t, math.abs(node_z_position(pool.slots[15].sprite) - 10.0) < 1e-6)
+	// Foreground glyphs are emitted first at z_position, followed by outline glyphs behind them.
+	testing.expect(t, math.abs(node_z_position(pool.slots[2].sprite) - 10.0) < 1e-6)
+	testing.expect(t, node_z_position(pool.slots[15].sprite) < 10.0)
+
+	// Partially occupied pool (8 free slots for 1 glyph + 8 outline copies): foreground glyph must
+	// still be emitted rather than starved by outline copies.
+	tight, tight_ok := sprite_pool_create(10)
+	testing.expect(t, tight_ok)
+	defer sprite_pool_destroy(&tight)
+
+	sprite_pool_begin_frame(tight)
+	testing.expect_value(
+		t,
+		bitmap_font_emit(font, tight, "AB", {0, 0}, 16.0, COLOR_WHITE, z_position = 1.0),
+		2,
+	)
+	n3 := bitmap_font_emit_outlined(
+		font,
+		tight,
+		"E",
+		{100, 50},
+		16.0,
+		COLOR_YELLOW,
+		COLOR_BLACK,
+		2.0,
+		.Left,
+		z_position = 10.0,
+		outline_copies = 8,
+	)
+	sprite_pool_end_frame(tight)
+
+	testing.expect_value(t, n3, 8)
+	fg_count := 0
+	outline_count := 0
+	for i in 2 ..< 10 {
+		z := node_z_position(tight.slots[i].sprite)
+		if math.abs(z - 10.0) < 1e-6 {
+			fg_count += 1
+		} else if z < 10.0 {
+			outline_count += 1
+		}
+	}
+	testing.expect_value(t, fg_count, 1)
+	testing.expect_value(t, outline_count, 7)
 }
 
 @(test)

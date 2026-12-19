@@ -441,8 +441,8 @@ bitmap_font_emit :: proc(
 	return emitted_total
 }
 
-// Emits `outline_copies` ring copies in `outline_color` at `z_position - 0.001` followed by the
-// foreground glyphs at `z_position`, returning the total number of glyph sprites emitted.
+// Emits foreground glyphs at `z_position` followed by `outline_copies` ring copies in
+// `outline_color` at `z_position - 0.001` so foreground text is preserved if the pool fills.
 bitmap_font_emit_outlined :: proc(
 	font: ^Bitmap_Font,
 	pool: ^Sprite_Pool,
@@ -461,7 +461,18 @@ bitmap_font_emit_outlined :: proc(
 	if font == nil || pool == nil || !is_positive_finite(size) || len(text) == 0 {
 		return 0
 	}
-	total := 0
+	total := bitmap_font_emit(
+		font,
+		pool,
+		text,
+		position,
+		size,
+		color,
+		align,
+		tracking,
+		pixel_scale,
+		z_position,
+	)
 	if outline_copies > 0 && is_positive_finite(outline_radius) {
 		for i in 0 ..< outline_copies {
 			ang := f64(i) * math.TAU / f64(outline_copies)
@@ -480,18 +491,6 @@ bitmap_font_emit_outlined :: proc(
 			)
 		}
 	}
-	total += bitmap_font_emit(
-		font,
-		pool,
-		text,
-		position,
-		size,
-		color,
-		align,
-		tracking,
-		pixel_scale,
-		z_position,
-	)
 	return total
 }
 
