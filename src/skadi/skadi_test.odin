@@ -10429,3 +10429,47 @@ test_metal_host_fps_smooths_frame_durations :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, math.abs(h_const.fps - 60.0) < 1e-4)
 }
+
+@(private = "file")
+test_oom_allocator :: proc() -> runtime.Allocator {
+	oom_proc :: proc(
+		allocator_data: rawptr,
+		mode: runtime.Allocator_Mode,
+		size, alignment: int,
+		old_memory: rawptr,
+		old_size: int,
+		loc := #caller_location,
+	) -> (
+		[]byte,
+		runtime.Allocator_Error,
+	) {
+		_ = allocator_data
+		_ = size
+		_ = alignment
+		_ = old_memory
+		_ = old_size
+		_ = loc
+		#partial switch mode {
+		case .Free, .Free_All:
+			return nil, nil
+		}
+		return nil, .Out_Of_Memory
+	}
+	return runtime.Allocator{procedure = oom_proc}
+}
+
+@(test)
+test_lighting_2d_packed_texture_handles_temp_alloc_failure :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	albedo: [4 * 4 * 4]u8
+	normal: [4 * 4 * 4]u8
+	prev_temp := context.temp_allocator
+	context.temp_allocator = test_oom_allocator()
+	defer context.temp_allocator = prev_temp
+
+	sheet, sub, ok := lighting_2d_create_packed_texture(albedo[:], normal[:], 4, 4)
+	testing.expect(t, !ok)
+	testing.expect(t, sheet.raw == nil)
+	testing.expect(t, sub.raw == nil)
+}

@@ -500,7 +500,11 @@ lighting_2d_create_packed_texture :: proc(
 	}
 
 	row_bytes := width * 4
-	packed := make([]u8, 2 * row_bytes * height, context.temp_allocator)
+	total_bytes := 2 * row_bytes * height
+	packed, alloc_err := make([]u8, total_bytes, context.temp_allocator)
+	if alloc_err != nil || len(packed) != total_bytes {
+		return {}, {}, false
+	}
 	defer delete(packed, context.temp_allocator)
 
 	for y in 0 ..< height {
