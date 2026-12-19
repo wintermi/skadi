@@ -6103,6 +6103,28 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	testing.expect(t, math.abs(rev_ov.vertices[8].pos.y - (-1.0)) < 1e-4)
 	testing.expect(t, math.abs(rev_ov.vertices[11].pos.x - 0.0) < 1e-4)
 	testing.expect(t, math.abs(rev_ov.vertices[11].pos.y - 1.0) < 1e-4)
+
+	// Unevenly spaced sharp turns must keep consistent winding on every emitted triangle.
+	expect_untwisted :: proc(t: ^testing.T, pts: []Vec2, w0, w1: f64) {
+		v: [64]Overlay_Vertex
+		o: Overlay
+		o.vertices = v[:]
+		overlay_ribbon_tapered(&o, pts, w0, w1, COLOR_RED, COLOR_BLUE, round_caps = false)
+		testing.expect_value(t, o.vertex_count, 12)
+		for i := 0; i < o.vertex_count; i += 3 {
+			a := o.vertices[i + 0].pos
+			b := o.vertices[i + 1].pos
+			c := o.vertices[i + 2].pos
+			cross := f64(b.x - a.x) * f64(c.y - a.y) - f64(b.y - a.y) * f64(c.x - a.x)
+			testing.expect(t, cross < -1e-4)
+		}
+	}
+
+	uneven_turn := [3]Vec2{{0, 0}, {100, 0}, {90, 10}}
+	expect_untwisted(t, uneven_turn[:], 4.0, 2.0)
+
+	short_acute := [3]Vec2{{0, 0}, {100, 0}, {98, 2}}
+	expect_untwisted(t, short_acute[:], 10.0, 10.0)
 }
 
 @(test)

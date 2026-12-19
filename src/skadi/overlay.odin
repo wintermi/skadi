@@ -928,6 +928,10 @@ overlay_ribbon_tapered :: proc(
 	has_prev := false
 	denom := f64(distinct_count - 1)
 
+	tri_cross :: proc(a, b, c: Vec2) -> f64 {
+		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+	}
+
 	p_prev: Vec2
 	p_cur := points[0]
 	p_next, next_i, has_next := next_distinct(points, 1, p_cur)
@@ -937,6 +941,9 @@ overlay_ribbon_tapered :: proc(
 		half := (start_width + (end_width - start_width) * t) * 0.5
 		col := lerp_color(start_color, end_color, t)
 
+		dir: Vec2
+		has_dir := false
+
 		if k > 0 && has_next {
 			in_d := p_cur - p_prev
 			out_d := p_next - p_cur
@@ -945,8 +952,28 @@ overlay_ribbon_tapered :: proc(
 			if in_len > 1e-6 && out_len > 1e-6 {
 				in_dir := Vec2{in_d.x / in_len, in_d.y / in_len}
 				out_dir := Vec2{out_d.x / out_len, out_d.y / out_len}
-				// Split at 180-degree fold-backs so both segments reach the turning point untwisted.
-				if in_dir.x * out_dir.x + in_dir.y * out_dir.y <= -0.999 {
+				bis := in_dir + out_dir
+				bis_len := math.sqrt(bis.x * bis.x + bis.y * bis.y)
+				need_split :=
+					in_dir.x * out_dir.x + in_dir.y * out_dir.y <= -0.999 || bis_len <= 1e-6
+				if !need_split {
+					cand_dir := Vec2{bis.x / bis_len, bis.y / bis_len}
+					cand_n := Vec2{-cand_dir.y * half, cand_dir.x * half}
+					cand_l := p_cur - cand_n
+					cand_r := p_cur + cand_n
+					proj := math.abs(cand_n.x * out_dir.x + cand_n.y * out_dir.y)
+					if proj >= min(in_len, out_len) ||
+					   (has_prev &&
+							   (tri_cross(prev_l, prev_r, cand_r) > 1e-9 ||
+									   tri_cross(prev_l, cand_r, cand_l) > 1e-9)) {
+						need_split = true
+					} else {
+						dir = cand_dir
+						has_dir = true
+					}
+				}
+				// Split fold-backs and overshooting turns so neither quad twists or reverses winding.
+				if need_split {
 					in_n := Vec2{-in_dir.y * half, in_dir.x * half}
 					in_l := p_cur - in_n
 					in_r := p_cur + in_n
@@ -980,19 +1007,16 @@ overlay_ribbon_tapered :: proc(
 					continue
 				}
 			}
+		} else {
+			tangent := (p_next - p_cur) if k == 0 else (p_cur - p_prev)
+			len_t := math.sqrt(tangent.x * tangent.x + tangent.y * tangent.y)
+			if len_t > 1e-6 {
+				dir = Vec2{tangent.x / len_t, tangent.y / len_t}
+				has_dir = true
+			}
 		}
 
-		tangent: Vec2
-		if k == 0 {
-			tangent = p_next - p_cur
-		} else if !has_next {
-			tangent = p_cur - p_prev
-		} else {
-			tangent = p_next - p_prev
-		}
-		len_t := math.sqrt(tangent.x * tangent.x + tangent.y * tangent.y)
-		if len_t > 1e-6 {
-			dir := Vec2{tangent.x / len_t, tangent.y / len_t}
+		if has_dir {
 			n := Vec2{-dir.y * half, dir.x * half}
 			cur_l := p_cur - n
 			cur_r := p_cur + n
