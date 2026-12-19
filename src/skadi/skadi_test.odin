@@ -8436,6 +8436,204 @@ test_audio_engine_cross_engine_destroy_does_not_deadlock :: proc(t: ^testing.T) 
 }
 
 @(test)
+test_audio_engine_revalidates_callback_after_recovery :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Case 1: Engine B captures its callback on entry and pauses before recovery finishes; Engine A's
+	// callback destroys B. B must suppress its stale callback once recovery unblocks.
+	{
+		eng_a, ok_a := audio_engine_create()
+		testing.expect(t, ok_a)
+		defer audio_engine_destroy(&eng_a)
+		testing.expect(t, audio_engine_enable_offline(eng_a, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng_a))
+
+		eng_b, ok_b := audio_engine_create()
+		testing.expect(t, ok_b)
+		testing.expect(t, audio_engine_enable_offline(eng_b, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng_b))
+
+		raw_b := eng_b.raw
+		raw_b->retain()
+		defer raw_b->release()
+
+		Destroy_During_Recovery :: struct {
+			eng_b:   ^Audio_Engine,
+			raw_a:   ^AV.AudioEngine,
+			raw_b:   ^AV.AudioEngine,
+			b_calls: int,
+		}
+		st := Destroy_During_Recovery {
+			eng_b = &eng_b,
+			raw_a = eng_a.raw,
+			raw_b = raw_b,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng_b,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				sync.atomic_add_explicit(&(^Destroy_During_Recovery)(ud).b_calls, 1, .Relaxed)
+			},
+			&st,
+		)
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				audio_engine_destroy((^Destroy_During_Recovery)(ud).eng_b)
+			},
+			&st,
+		)
+
+		// Hold B's state_lock so B's on_config_change snapshots cb and pauses in recovery.
+		locked_obs := audio_engine_config_observer_lock_state(raw_b)
+		testing.expect(t, locked_obs != nil)
+
+		t_b := thread.create_and_start_with_poly_data(&st, proc(s: ^Destroy_During_Recovery) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw_b,
+			)
+		})
+		testing.expect(t, t_b != nil)
+
+		d1 := time.tick_now()
+		for audio_engine_config_observer_delivery_depth(raw_b) == 0 &&
+		    time.tick_since(d1) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect_value(t, audio_engine_config_observer_delivery_depth(raw_b), 1)
+
+		// Destroy B from inside A's callback while B is paused before invoking its callback.
+		t_a := thread.create_and_start_with_poly_data(&st, proc(s: ^Destroy_During_Recovery) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw_a,
+			)
+		})
+		testing.expect(t, t_a != nil)
+
+		d2 := time.tick_now()
+		for !audio_engine_config_observer_is_closing(raw_b) && time.tick_since(d2) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, audio_engine_config_observer_is_closing(raw_b))
+
+		audio_engine_config_observer_unlock_state(locked_obs)
+
+		thread.join(t_a)
+		thread.destroy(t_a)
+		thread.join(t_b)
+		thread.destroy(t_b)
+
+		testing.expect(t, eng_b.raw == nil)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 0)
+	}
+
+	// Case 2: Engine A's callback replaces B's callback while B is paused in recovery; B must not
+	// invoke the replaced callback.
+	{
+		eng_a, ok_a := audio_engine_create()
+		testing.expect(t, ok_a)
+		defer audio_engine_destroy(&eng_a)
+		testing.expect(t, audio_engine_enable_offline(eng_a, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng_a))
+
+		eng_b, ok_b := audio_engine_create()
+		testing.expect(t, ok_b)
+		defer audio_engine_destroy(&eng_b)
+		testing.expect(t, audio_engine_enable_offline(eng_b, 48000, 2, 512))
+		testing.expect(t, audio_engine_start(eng_b))
+
+		Replace_During_Recovery :: struct {
+			eng_b:     Audio_Engine,
+			raw_a:     ^AV.AudioEngine,
+			raw_b:     ^AV.AudioEngine,
+			old_calls: int,
+			new_calls: int,
+		}
+		st := Replace_During_Recovery {
+			eng_b = eng_b,
+			raw_a = eng_a.raw,
+			raw_b = eng_b.raw,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng_b,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				sync.atomic_add_explicit(&(^Replace_During_Recovery)(ud).old_calls, 1, .Relaxed)
+			},
+			&st,
+		)
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = e
+				_ = restarted
+				s := (^Replace_During_Recovery)(ud)
+				audio_engine_set_config_change_callback(
+					s.eng_b,
+					proc(e2: Audio_Engine, r2: bool, ud2: rawptr) {
+						_ = e2
+						_ = r2
+						sync.atomic_add_explicit(
+							&(^Replace_During_Recovery)(ud2).new_calls,
+							1,
+							.Relaxed,
+						)
+					},
+					s,
+				)
+			},
+			&st,
+		)
+
+		locked_obs := audio_engine_config_observer_lock_state(eng_b.raw)
+		testing.expect(t, locked_obs != nil)
+
+		t_b := thread.create_and_start_with_poly_data(&st, proc(s: ^Replace_During_Recovery) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.raw_b,
+			)
+		})
+		testing.expect(t, t_b != nil)
+
+		d1 := time.tick_now()
+		for audio_engine_config_observer_delivery_depth(eng_b.raw) == 0 &&
+		    time.tick_since(d1) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect_value(t, audio_engine_config_observer_delivery_depth(eng_b.raw), 1)
+
+		// Replace B's callback synchronously from A's callback while B is paused in recovery.
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			eng_a.raw,
+		)
+
+		audio_engine_config_observer_unlock_state(locked_obs)
+		thread.join(t_b)
+		thread.destroy(t_b)
+
+		testing.expect_value(t, sync.atomic_load_explicit(&st.old_calls, .Acquire), 0)
+		NS.NotificationCenter.defaultCenter()->postNotificationName(
+			AV.AudioEngineConfigurationChangeNotification,
+			eng_b.raw,
+		)
+		testing.expect_value(t, sync.atomic_load_explicit(&st.new_calls, .Acquire), 1)
+	}
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 

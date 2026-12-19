@@ -1698,6 +1698,45 @@ audio_engine_config_observer_is_closing :: proc(raw: ^AV.AudioEngine) -> bool {
 	return ivars.closing
 }
 
+@(private)
+audio_engine_config_observer_delivery_depth :: proc(raw: ^AV.AudioEngine) -> int {
+	if raw == nil {
+		return 0
+	}
+	scoped_autoreleasepool()
+	sync.mutex_lock(&audio_config_observer_mutex)
+	defer sync.mutex_unlock(&audio_config_observer_mutex)
+	existing := audio_engine_get_config_observer_locked(raw)
+	if existing == nil {
+		return 0
+	}
+	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
+	sync.mutex_lock(&ivars.lock)
+	defer sync.mutex_unlock(&ivars.lock)
+	return ivars.delivery_depth
+}
+
+@(private)
+audio_engine_config_observer_lock_state :: proc(raw: ^AV.AudioEngine) -> ^NS.Object {
+	obs := audio_engine_retain_config_observer(raw)
+	if obs == nil {
+		return nil
+	}
+	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
+	sync.mutex_lock(&ivars.state_lock)
+	return obs
+}
+
+@(private)
+audio_engine_config_observer_unlock_state :: proc(obs: ^NS.Object) {
+	if obs == nil {
+		return
+	}
+	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
+	sync.mutex_unlock(&ivars.state_lock)
+	obs->release()
+}
+
 @(private = "file")
 audio_engine_detach_config_observer :: proc(
 	raw: ^AV.AudioEngine,
@@ -1888,8 +1927,22 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		}
 
 		if cb != nil {
-			context = callback_context_resolve(cb_ctx)
-			cb(Audio_Engine{raw = eng_raw, shared = shared, owner_id = owner_id}, restarted, ud)
+			sync.mutex_lock(&ivars.lock)
+			valid :=
+				!ivars.closing &&
+				!frame.owner_destroyed &&
+				ivars.callback == cb &&
+				ivars.user_data == ud &&
+				ivars.callback_owner == owner_id
+			sync.mutex_unlock(&ivars.lock)
+			if valid {
+				context = callback_context_resolve(cb_ctx)
+				cb(
+					Audio_Engine{raw = eng_raw, shared = shared, owner_id = owner_id},
+					restarted,
+					ud,
+				)
+			}
 		}
 	}
 
