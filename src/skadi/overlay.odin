@@ -1223,9 +1223,24 @@ overlay_ribbon_tapered_impl :: proc(
 		}
 
 		emitted_idx := len(emitted)
-		start_new :=
-			run_n^ == 0 ||
-			seg_dir.x * runs[run_n^ - 1].dir.x + seg_dir.y * runs[run_n^ - 1].dir.y < 0.85
+		start_new := run_n^ == 0
+		if !start_new {
+			cur := runs[run_n^ - 1]
+			dir_dot := seg_dir.x * cur.dir.x + seg_dir.y * cur.dir.y
+			if dir_dot < 0.999 {
+				start_new = true
+			} else if dir_dot < 1.0 - 1e-12 && cur.end - cur.start >= 4 {
+				// Even sub-degree bends can cause dense wide cross-sections to overlap along the
+				// old run axis; realign once projection along `cur.dir` fails to clear history.
+				p_min := pts[0].x * cur.dir.x + pts[0].y * cur.dir.y
+				for i in 1 ..< len(pts) {
+					p_min = min(p_min, pts[i].x * cur.dir.x + pts[i].y * cur.dir.y)
+				}
+				if p_min < emitted[emitted_idx - 1].run_prefix_max - 1e-7 {
+					start_new = true
+				}
+			}
+		}
 		run_dir := seg_dir if start_new else runs[run_n^ - 1].dir
 		poly_max_proj := pts[0].x * run_dir.x + pts[0].y * run_dir.y
 		for i in 1 ..< len(pts) {

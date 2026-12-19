@@ -7132,6 +7132,48 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		w_conc.out_checks,
 	)
 
+	// 1e. Shallow bends (26.6 deg and 0.5 deg) into a dense 2,500-sample leg must realign
+	// monotone-run pruning to the new travel direction instead of falling back to O(N^2).
+	shallow_pts := make([]Vec2, 2503)
+	defer delete(shallow_pts)
+	shallow_pts[0] = {-100.0, 0.0}
+	shallow_pts[1] = {0.0, 0.0}
+	shallow_pts[2] = {100.0, 50.0}
+	for i in 1 ..= 2500 {
+		shallow_pts[2 + i] = {100.0 + f64(i) * 0.005, 50.0 + f64(i) * 0.0025}
+	}
+	w_shallow := Work {
+		pts   = shallow_pts,
+		verts = diag_verts,
+		width = 40.0,
+	}
+	run_ribbon(&w_shallow)
+	testing.expect_value(t, w_shallow.out_vtxs, 2502 * 6)
+	testing.expectf(
+		t,
+		w_shallow.out_checks <= 10000,
+		"shallow 26.6-deg bend trail performed quadratic pair checks: %d",
+		w_shallow.out_checks,
+	)
+
+	shallow_pts[2] = {100.0, 0.873}
+	for i in 1 ..= 2500 {
+		shallow_pts[2 + i] = {100.0 + f64(i) * 0.005, 0.873 + f64(i) * 0.00004365}
+	}
+	w_ultra := Work {
+		pts   = shallow_pts,
+		verts = diag_verts,
+		width = 40.0,
+	}
+	run_ribbon(&w_ultra)
+	testing.expect_value(t, w_ultra.out_vtxs, 2502 * 6)
+	testing.expectf(
+		t,
+		w_ultra.out_checks <= 10000,
+		"ultra-shallow 0.5-deg bend trail performed quadratic pair checks: %d",
+		w_ultra.out_checks,
+	)
+
 	// 2. 500-sample dense incoming leg feeding into a 90-degree split turn so hundreds of
 	// segments genuinely overlap the outgoing quad and exercise the iterative clipping worklist.
 	turn_pts := make([]Vec2, 502)
