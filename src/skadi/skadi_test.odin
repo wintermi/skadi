@@ -5810,6 +5810,102 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		testing.expect(t, math.abs(int(white_px[c]) - int(ref_px[c])) <= 2)
 	}
 
+	// Distinguish true normal-map sampling (and forced-opaque normal alpha) from the shader's
+	// flat (0,0,1) fallback: under a +X directional light with zero ambient, a flat (0,0,1)
+	// normal renders black while tilted +X normals (both alpha=50 and alpha=255) render white.
+	{
+		tilt_low_px: [8 * 8 * 4]u8
+		tilt_opaque_px: [8 * 8 * 4]u8
+		for i in 0 ..< 8 * 8 {
+			tilt_low_px[i * 4 + 0] = 255
+			tilt_low_px[i * 4 + 1] = 128
+			tilt_low_px[i * 4 + 2] = 128
+			tilt_low_px[i * 4 + 3] = 50
+			tilt_opaque_px[i * 4 + 0] = 255
+			tilt_opaque_px[i * 4 + 1] = 128
+			tilt_opaque_px[i * 4 + 2] = 128
+			tilt_opaque_px[i * 4 + 3] = 255
+		}
+		tl_sheet, tl_sub, tl_ok := lighting_2d_create_packed_texture(
+			albedo_px[:],
+			tilt_low_px[:],
+			8,
+			8,
+			pack_opts,
+			inset_px = 0.5,
+		)
+		testing.expect(t, tl_ok)
+		defer texture_destroy(&tl_sheet)
+		defer texture_destroy(&tl_sub)
+
+		to_sheet, to_sub, to_ok := lighting_2d_create_packed_texture(
+			albedo_px[:],
+			tilt_opaque_px[:],
+			8,
+			8,
+			pack_opts,
+			inset_px = 0.5,
+		)
+		testing.expect(t, to_ok)
+		defer texture_destroy(&to_sheet)
+		defer texture_destroy(&to_sub)
+
+		x_cfg := cfg
+		x_cfg.key_dir = {1, 0, 0}
+		lx, lx_ok := lighting_2d_create(x_cfg)
+		testing.expect(t, lx_ok)
+		defer lighting_2d_destroy(&lx)
+		testing.expect(t, lighting_2d_upload(lx, {64, 64}))
+
+		p_x := p2
+		p_x.shader = lighting_2d_shader(lx)
+
+		// Flat (0,0,1) normal under +X light -> ~0 (proves +X light rejects flat fallback).
+		sprite_pool_begin_frame(pool)
+		p_x.texture = ref_sub
+		_, ok_flat := sprite_pool_emit(pool, p_x)
+		testing.expect(t, ok_flat)
+		sprite_pool_end_frame(pool)
+		flat_x_px := render_center(ren, queue, out_tex, 0.026)
+		testing.expectf(
+			t,
+			flat_x_px[0] < 10 && flat_x_px[1] < 10 && flat_x_px[2] < 10,
+			"flat normal under +X light should be dark, got %v",
+			flat_x_px,
+		)
+
+		// Tilted +X low-alpha normal must sample the tilted normal without premul darkening.
+		sprite_pool_begin_frame(pool)
+		p_x.texture = tl_sub
+		_, ok_tl := sprite_pool_emit(pool, p_x)
+		testing.expect(t, ok_tl)
+		sprite_pool_end_frame(pool)
+		tilt_low_out := render_center(ren, queue, out_tex, 0.028)
+
+		sprite_pool_begin_frame(pool)
+		p_x.texture = to_sub
+		_, ok_to := sprite_pool_emit(pool, p_x)
+		testing.expect(t, ok_to)
+		sprite_pool_end_frame(pool)
+		tilt_opaque_out := render_center(ren, queue, out_tex, 0.030)
+
+		testing.expectf(
+			t,
+			tilt_low_out[0] > 240 && tilt_low_out[1] > 240 && tilt_low_out[2] > 240,
+			"tilted low-alpha packed normal failed under +X light: got %v",
+			tilt_low_out,
+		)
+		testing.expectf(
+			t,
+			tilt_opaque_out[0] > 240 && tilt_opaque_out[1] > 240 && tilt_opaque_out[2] > 240,
+			"tilted opaque packed normal failed under +X light: got %v",
+			tilt_opaque_out,
+		)
+		for c in 0 ..< 3 {
+			testing.expect(t, math.abs(int(tilt_low_out[c]) - int(tilt_opaque_out[c])) <= 2)
+		}
+	}
+
 	// Render transparency checks over a solid blue clear color so opaque black cannot masquerade
 	// as transparent output (SKRenderer honors the Metal pass clearColor, not SKScene.backgroundColor).
 	blue_bg := MTL.ClearColor{0, 0, 1, 1}
