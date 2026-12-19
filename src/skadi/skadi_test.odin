@@ -6706,6 +6706,45 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		testing.expectf(t, p_max <= 134, "bevel S-turn[%d] double-blended: max=%d", ci, p_max)
 	}
 
+	// 5m. Near-reversals (~1.4 deg off 180 deg) must keep overlap clipping active rather than
+	// resetting clip_floor as an exact collinear foldback (pixel (30,10)).
+	near_rev_pts := [3]Vec2{{10, 10}, {50, 10}, {10, 11}}
+	rev_near_rev_pts := [3]Vec2{{10, 11}, {50, 10}, {10, 10}}
+	near_rev_cases := [2][]Vec2{near_rev_pts[:], rev_near_rev_pts[:]}
+	for pts, ci in near_rev_cases {
+		cmd_nr := queue->commandBuffer()
+		testing.expect(t, cmd_nr != nil)
+		enc_nr := cmd_nr->renderCommandEncoderWithDescriptor(clear_pass)
+		enc_nr->endEncoding()
+
+		overlay_begin(ov, {64, 64})
+		overlay_set_blend_mode(ov, .Alpha)
+		overlay_ribbon_tapered(ov, pts, 8, 8, half_white, half_white, round_caps = false)
+		testing.expect(t, overlay_encode(ov, cmd_nr, out_tex))
+		cmd_nr->commit()
+		cmd_nr->waitUntilCompleted()
+
+		out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+		p_ov := at_yup(px[:], 30, 10)
+		p_max: u8 = 0
+		for y in 0 ..< 64 {
+			for x in 0 ..< 64 {
+				v := at_yup(px[:], x, y)[0]
+				if v > p_max {
+					p_max = v
+				}
+			}
+		}
+		testing.expectf(
+			t,
+			p_ov[0] >= 122 && p_ov[0] <= 134,
+			"near-reversal[%d] double-blended at (30,10): got %d",
+			ci,
+			p_ov[0],
+		)
+		testing.expectf(t, p_max <= 134, "near-reversal[%d] double-blended: max=%d", ci, p_max)
+	}
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
