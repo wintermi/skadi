@@ -7540,6 +7540,33 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 		)
 	}
 
+	// Small-coordinate ribbons (e.g. viewport bounds {0,0,1e-4,1e-4}, width 5e-6) must not be
+	// discarded by an absolute triangle-area cutoff, while zero-width tips still skip collapsed tris.
+	{
+		small_v: [12]Overlay_Vertex
+		small_ov: Overlay
+		small_ov.vertices = small_v[:]
+		overlay_set_bounds(&small_ov, {0, 0, 0.0001, 0.0001})
+		small_pts := [2]Vec2{{0, 0.00005}, {0.0001, 0.00005}}
+		overlay_ribbon(&small_ov, small_pts[:], 0.000005, COLOR_WHITE)
+		testing.expect_value(t, small_ov.vertex_count, 6)
+
+		small_tip_v: [3]Overlay_Vertex
+		small_tip_ov: Overlay
+		small_tip_ov.vertices = small_tip_v[:]
+		overlay_set_bounds(&small_tip_ov, {0, 0, 0.0001, 0.0001})
+		overlay_ribbon_tapered(
+			&small_tip_ov,
+			small_pts[:],
+			0.0,
+			0.000005,
+			COLOR_WHITE,
+			COLOR_WHITE,
+			round_caps = false,
+		)
+		testing.expect_value(t, small_tip_ov.vertex_count, 3)
+	}
+
 	// Zero-width ribbon tips must skip the collapsed triangle instead of consuming vertex
 	// capacity and dropping the visible triangle (both 0->8 and 8->0 must fit in 3 vertices).
 	tip_pts := [2]Vec2{{0, 0}, {10, 0}}

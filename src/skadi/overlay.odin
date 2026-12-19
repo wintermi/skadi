@@ -880,7 +880,16 @@ overlay_ribbon_tapered_impl :: proc(
 		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 	}
 	emit_tri_colored :: proc(ov: ^Overlay, a, b, c: Vec2, ca, cb, cc: Color) {
-		if math.abs(tri_cross(a, b, c)) <= 1e-9 || ov.vertex_count + 3 > len(ov.vertices) {
+		ab := b - a
+		ac := c - a
+		bc := c - b
+		max_e2 := max(
+			ab.x * ab.x + ab.y * ab.y,
+			max(ac.x * ac.x + ac.y * ac.y, bc.x * bc.x + bc.y * bc.y),
+		)
+		if max_e2 <= 0 ||
+		   math.abs(tri_cross(a, b, c)) <= 1e-9 * max_e2 ||
+		   ov.vertex_count + 3 > len(ov.vertices) {
 			return
 		}
 		run := overlay_ensure_run(ov)
@@ -1156,6 +1165,7 @@ overlay_ribbon_tapered_impl :: proc(
 			return false
 		}
 		signed2 := 0.0
+		max_scale := 0.0
 		non_degen := 0
 		for i in 0 ..< on {
 			ea := outer[i]
@@ -1167,6 +1177,7 @@ overlay_ribbon_tapered_impl :: proc(
 			if scale <= 1e-6 {
 				continue
 			}
+			max_scale = max(max_scale, scale)
 			non_degen += 1
 			ox := -dy
 			oy := dx
@@ -1177,7 +1188,7 @@ overlay_ribbon_tapered_impl :: proc(
 				}
 			}
 		}
-		return non_degen >= 3 && signed2 < -1e-9
+		return non_degen >= 3 && signed2 < -1e-9 * max_scale * max_scale
 	}
 	// Iteratively subtracts each convex polygon in `subs` from a convex polygon edge-by-edge using
 	// ping-pong worklists (O(1) stack depth regardless of sample count).
@@ -1731,15 +1742,17 @@ overlay_ribbon_tapered_impl :: proc(
 									(cand_r.x - p_prev.x) * prev_dir.x +
 											(cand_r.y - p_prev.y) * prev_dir.y <=
 										1e-9)
+						in_area_eps := 1e-9 * in_len * in_len
+						out_area_eps := 1e-9 * out_len * out_len
 						if proj >= min(in_len, out_len) ||
 						   in_crossed ||
 						   out_crossed ||
 						   prev_crossed ||
 						   (has_prev &&
-								   (tri_cross(prev_l, prev_r, cand_r) > 1e-9 ||
-										   tri_cross(prev_l, cand_r, cand_l) > 1e-9)) ||
-						   tri_cross(cand_l, cand_r, next_r) > 1e-9 ||
-						   tri_cross(cand_l, next_r, next_l) > 1e-9 {
+								   (tri_cross(prev_l, prev_r, cand_r) > in_area_eps ||
+										   tri_cross(prev_l, cand_r, cand_l) > in_area_eps)) ||
+						   tri_cross(cand_l, cand_r, next_r) > out_area_eps ||
+						   tri_cross(cand_l, next_r, next_l) > out_area_eps {
 							need_split = true
 						} else {
 							dir = cand_dir
