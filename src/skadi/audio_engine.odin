@@ -225,7 +225,18 @@ audio_engine_set_config_change_callback :: proc(
 				}
 				ivars.pending_setters_head = &pending
 				ivars.pending_setters += 1
+				// Retain the shared engine while this setter is pending so cancelled cleanup
+				// cannot pass a deallocated engine to objc_getAssociatedObject.
+				retained_raw: ^AV.AudioEngine
+				if ivars.shared {
+					retained_raw = eng.raw
+					retained_raw->retain()
+				}
+				defer if retained_raw != nil {
+					retained_raw->release()
+				}
 				existing->retain()
+				defer existing->release()
 				sync.mutex_unlock(&ivars.lock)
 				sync.mutex_unlock(&audio_config_observer_mutex)
 
@@ -286,7 +297,6 @@ audio_engine_set_config_change_callback :: proc(
 						if remove_obs {
 							NS.NotificationCenter.defaultCenter()->removeObserver(existing)
 						}
-						existing->release()
 						return
 					}
 
@@ -298,12 +308,10 @@ audio_engine_set_config_change_callback :: proc(
 						ivars.callback_owner = eng.owner_id
 						sync.mutex_unlock(&ivars.lock)
 						sync.mutex_unlock(&audio_config_observer_mutex)
-						existing->release()
 						return
 					}
 					sync.mutex_unlock(&ivars.lock)
 					sync.mutex_unlock(&audio_config_observer_mutex)
-					existing->release()
 					break
 				}
 				continue

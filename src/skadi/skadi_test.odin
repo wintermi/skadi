@@ -7660,6 +7660,174 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 		)
 		testing.expect_value(t, sync.atomic_load_explicit(&sst.pending_calls, .Acquire), 0)
 	}
+
+	// Sole-owner shared handle after scene teardown (no extra retain): pending setter must retain
+	// the engine through cancelled cleanup and balance the retain so AVAudioEngine deallocates.
+	{
+		Sole_Dealloc :: struct {
+			ref_count:   i32,
+			deallocated: bool,
+		}
+		sole_dealloc_release :: proc "c" (s: ^Sole_Dealloc) {
+			if s == nil {
+				return
+			}
+			if sync.atomic_sub_explicit(&s.ref_count, 1, .Acq_Rel) == 1 {
+				context = runtime.default_context()
+				free(s, runtime.heap_allocator())
+			}
+		}
+		Sole_Probe_Ivars :: struct {
+			state: ^Sole_Dealloc,
+		}
+		sole_probe_class :: proc() -> ObjC.Class {
+			on_dealloc :: proc "c" (self: ObjC.id, cmd: ObjC.SEL) {
+				context = runtime.default_context()
+				ivars := (^Sole_Probe_Ivars)(ObjC.object_getIndexedIvars(self))
+				if s := ivars.state; s != nil {
+					ivars.state = nil
+					sync.atomic_store_explicit(&s.deallocated, true, .Release)
+					sole_dealloc_release(s)
+				}
+				sup := ObjC.objc_super {
+					receiver    = self,
+					super_class = intrinsics.objc_find_class("NSObject"),
+				}
+				ObjC.objc_msgSendSuper(&sup, cmd)
+			}
+			cls := ObjC.objc_lookUpClass("SkadiTestSoleSharedDeallocProbe")
+			if cls == nil {
+				cls = ObjC.objc_allocateClassPair(
+					intrinsics.objc_find_class("NSObject"),
+					"SkadiTestSoleSharedDeallocProbe",
+					0,
+				)
+				ObjC.class_addMethod(
+					cls,
+					intrinsics.objc_find_selector("dealloc"),
+					auto_cast on_dealloc,
+					"v@:",
+				)
+				ObjC.objc_registerClassPair(cls)
+			}
+			return cls
+		}
+
+		// Construct a shared handle owning the sole reference to AVAudioEngine so any unbalanced
+		// retain or early deallocation before cancelled cleanup is caught directly by the probe.
+		sole_raw := AV.AudioEngine.alloc()->init()
+		testing.expect(t, sole_raw != nil)
+		eng_a := Audio_Engine {
+			raw      = sole_raw,
+			shared   = true,
+			owner_id = 1,
+		}
+
+		dstate, derr := new(Sole_Dealloc, runtime.heap_allocator())
+		testing.expect(t, derr == nil && dstate != nil)
+		dstate.ref_count = 1
+		defer sole_dealloc_release(dstate)
+
+		probe_key: u8
+		probe := (^NS.Object)(
+			ObjC.class_createInstance(sole_probe_class(), size_of(Sole_Probe_Ivars)),
+		)
+		testing.expect(t, probe != nil)
+		if probe != nil {
+			sync.atomic_add_explicit(&dstate.ref_count, 1, .Relaxed)
+			(^Sole_Probe_Ivars)(ObjC.object_getIndexedIvars(probe)).state = dstate
+			ObjC.objc_setAssociatedObject(eng_a.raw, &probe_key, probe, .Retain)
+			probe->release()
+		}
+
+		Sole_State :: struct {
+			lock:          sync.Mutex,
+			cond:          sync.Cond,
+			entered:       bool,
+			release:       bool,
+			pending_calls: int,
+			eng_a:         ^Audio_Engine,
+			eng_a_val:     Audio_Engine,
+		}
+		sst := Sole_State {
+			eng_a     = &eng_a,
+			eng_a_val = eng_a,
+		}
+
+		audio_engine_set_config_change_callback(
+			eng_a,
+			proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+				_ = restarted
+				s := (^Sole_State)(ud)
+				sync.mutex_lock(&s.lock)
+				s.entered = true
+				sync.cond_broadcast(&s.cond)
+				for !s.release {
+					sync.cond_wait(&s.cond, &s.lock)
+				}
+				sync.mutex_unlock(&s.lock)
+				audio_engine_set_config_change_callback(e, nil)
+				audio_engine_destroy(s.eng_a)
+			},
+			&sst,
+		)
+
+		t_snotify := thread.create_and_start_with_poly_data(&sst, proc(s: ^Sole_State) {
+			scoped_autoreleasepool()
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				s.eng_a_val.raw,
+			)
+		})
+		testing.expect(t, t_snotify != nil)
+
+		sync.mutex_lock(&sst.lock)
+		for !sst.entered {
+			sync.cond_wait(&sst.cond, &sst.lock)
+		}
+		sync.mutex_unlock(&sst.lock)
+
+		t_sreg := thread.create_and_start_with_poly_data(&sst, proc(s: ^Sole_State) {
+			scoped_autoreleasepool()
+			audio_engine_set_config_change_callback(
+				s.eng_a_val,
+				proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+					_ = e
+					_ = restarted
+					sync.atomic_add_explicit(&(^Sole_State)(ud).pending_calls, 1, .Relaxed)
+				},
+				s,
+			)
+		})
+		testing.expect(t, t_sreg != nil)
+
+		s_deadline := time.tick_now()
+		for audio_engine_config_observer_pending_setters(eng_a.raw) == 0 &&
+		    time.tick_since(s_deadline) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect_value(t, audio_engine_config_observer_pending_setters(eng_a.raw), 1)
+
+		sync.mutex_lock(&sst.lock)
+		sst.release = true
+		sync.cond_broadcast(&sst.cond)
+		sync.mutex_unlock(&sst.lock)
+
+		thread.join(t_snotify)
+		thread.destroy(t_snotify)
+		thread.join(t_sreg)
+		thread.destroy(t_sreg)
+
+		testing.expect(t, eng_a.raw == nil)
+		testing.expect_value(t, sync.atomic_load_explicit(&sst.pending_calls, .Acquire), 0)
+
+		dealloc_deadline := time.tick_now()
+		for !sync.atomic_load_explicit(&dstate.deallocated, .Acquire) &&
+		    time.tick_since(dealloc_deadline) < time.Second {
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, sync.atomic_load_explicit(&dstate.deallocated, .Acquire))
+	}
 }
 
 @(test)
