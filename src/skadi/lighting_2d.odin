@@ -9,6 +9,7 @@ package skadi
 import "base:runtime"
 import "core:math"
 import "core:sync"
+import NS "vendor:darwin/AppKit"
 
 MAX_LIGHTS_2D :: 64
 LIGHTING_2D_MAX_HDR_COLOR :: f32(4.0)
@@ -431,6 +432,31 @@ lighting_2d_set_sprite_vec4_attr :: proc(sp: Sprite, name: string, v: [4]f32) {
 	val := attribute_value_create_vec4(v)
 	defer attribute_value_destroy(&val)
 	sprite_set_attribute_value(sp, name, val)
+}
+
+// Updates a vec4 sprite attribute only when missing or different from the sprite's current value,
+// keeping steady-state pool emits allocation-free while catching direct overrides.
+@(private)
+lighting_2d_sync_sprite_vec4_attr :: proc(
+	sp: Sprite,
+	key: ^NS.String,
+	v: [4]f32,
+	only_if_present := false,
+) {
+	raw := sprite_raw(sp)
+	if raw == nil {
+		return
+	}
+	if cur := raw->valueForAttributeNamed(key); cur == nil {
+		if only_if_present {
+			return
+		}
+	} else if transmute([4]f32)cur->vectorFloat4Value() == v {
+		return
+	}
+	val := attribute_value_create_vec4(v)
+	defer attribute_value_destroy(&val)
+	raw->setValue(val.raw, key)
 }
 
 // Sets a sprite's 2x2 tangent-space orientation attribute so normal maps stay accurate when

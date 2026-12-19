@@ -7,6 +7,7 @@
 package skadi
 
 import "base:runtime"
+import NS "vendor:darwin/AppKit"
 
 import SK "../spritekit"
 
@@ -39,17 +40,14 @@ SPRITE_EMIT_DEFAULT :: Sprite_Emit_Params {
 
 @(private = "file")
 Pool_Slot :: struct {
-	sprite:                Sprite,
-	texture:               ^SK.Texture,
-	shader:                ^SK.Shader,
-	blend_mode:            Blend_Mode,
-	anchor:                Vec2,
-	color:                 Color,
-	color_blend:           f64,
-	color_valid:           bool,
-	lighting_attrs_active: bool,
-	orientation:           [4]f32,
-	tint:                  [4]f32,
+	sprite:      Sprite,
+	texture:     ^SK.Texture,
+	shader:      ^SK.Shader,
+	blend_mode:  Blend_Mode,
+	anchor:      Vec2,
+	color:       Color,
+	color_blend: f64,
+	color_valid: bool,
 }
 
 // Pre-allocates a fixed pool of Sprite nodes under `root` for zero-allocation transient visuals
@@ -237,27 +235,21 @@ sprite_pool_emit :: proc(
 			(f32(params.color.b) - 1.0) * b,
 			(f32(params.color.a) - 1.0) * b,
 		}
-		if !slot.lighting_attrs_active || orient != slot.orientation {
-			lighting_2d_set_sprite_vec4_attr(sp, "a_orientation", orient)
-			slot.orientation = orient
-		}
-		if !slot.lighting_attrs_active || tint_delta != slot.tint {
-			lighting_2d_set_sprite_vec4_attr(sp, "a_tint", tint_delta)
-			slot.tint = tint_delta
-		}
-		slot.lighting_attrs_active = true
-	} else if slot.lighting_attrs_active {
-		ident_orient := [4]f32{1, 0, 0, 1}
-		ident_tint := [4]f32{0, 0, 0, 0}
-		if slot.orientation != ident_orient {
-			lighting_2d_set_sprite_vec4_attr(sp, "a_orientation", ident_orient)
-			slot.orientation = ident_orient
-		}
-		if slot.tint != ident_tint {
-			lighting_2d_set_sprite_vec4_attr(sp, "a_tint", ident_tint)
-			slot.tint = ident_tint
-		}
-		slot.lighting_attrs_active = false
+		lighting_2d_sync_sprite_vec4_attr(sp, NS.AT("a_orientation"), orient)
+		lighting_2d_sync_sprite_vec4_attr(sp, NS.AT("a_tint"), tint_delta)
+	} else {
+		lighting_2d_sync_sprite_vec4_attr(
+			sp,
+			NS.AT("a_orientation"),
+			{1, 0, 0, 1},
+			only_if_present = true,
+		)
+		lighting_2d_sync_sprite_vec4_attr(
+			sp,
+			NS.AT("a_tint"),
+			{0, 0, 0, 0},
+			only_if_present = true,
+		)
 	}
 
 	node_set_hidden(sp, false)

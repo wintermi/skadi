@@ -5872,6 +5872,49 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		unlit_green_px,
 	)
 
+	// Direct attribute overrides on a pooled lit sprite must be overwritten when the slot is
+	// reused next frame with untinted/identity parameters.
+	p7 := SPRITE_EMIT_DEFAULT
+	p7.texture = sub
+	p7.position = {32, 32}
+	p7.size = {64, 64}
+	p7.shader = lighting_2d_shader(l)
+	p7.lighting_2d = true
+
+	sprite_pool_begin_frame(pool)
+	sp7, ok7 := sprite_pool_emit(pool, p7)
+	testing.expect(t, ok7)
+	lighting_2d_set_sprite_tint(sp7, COLOR_RED)
+	lighting_2d_set_sprite_orientation(sp7, math.PI * 0.5, flip_x = true)
+	sprite_pool_end_frame(pool)
+
+	sprite_pool_begin_frame(pool)
+	sp8, ok8 := sprite_pool_emit(pool, p7)
+	testing.expect(t, ok8)
+	sprite_pool_end_frame(pool)
+
+	restored_white_px := render_center(ren, queue, out_tex, 0.046, blue_bg)
+	testing.expectf(
+		t,
+		restored_white_px[0] > 240 && restored_white_px[1] > 240 && restored_white_px[2] > 240,
+		"direct tint override leaked into reused pool slot: got %v",
+		restored_white_px,
+	)
+	orient_val := sprite_raw(sp8)->valueForAttributeNamed(NS.AT("a_orientation"))
+	testing.expect(t, orient_val != nil)
+	if orient_val != nil {
+		ov4 := transmute([4]f32)orient_val->vectorFloat4Value()
+		testing.expectf(
+			t,
+			math.abs(ov4[0] - 1.0) < 1e-4 &&
+			math.abs(ov4[1]) < 1e-4 &&
+			math.abs(ov4[2]) < 1e-4 &&
+			math.abs(ov4[3] - 1.0) < 1e-4,
+			"direct orientation override leaked into reused pool slot: got %v",
+			ov4,
+		)
+	}
+
 	// Direct sprite path: keep sprite color opaque white (v_color_mix.a == 1) so the shader's
 	// a_tint handling alone determines opacity for clear, low-alpha, and semi-transparent tints.
 	sprite_pool_clear(pool)
