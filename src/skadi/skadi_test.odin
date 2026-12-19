@@ -5605,10 +5605,12 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	_, _, bad_size := lighting_2d_create_packed_texture(small_px[:8], small_px[:], 4, 4)
 	testing.expect(t, !bad_size)
 
-	// Valid packed texture: white albedo + flat Z-out normal with low coverage alpha (50)
-	// verifies normal map alpha is forced opaque rather than darkened by premultiplication.
+	// Valid packed texture: white albedo + flat Z-out normal with low coverage alpha (50),
+	// paired with an opaque-normal reference (alpha 255) to verify normal alpha is forced opaque
+	// rather than darkened by premultiplication.
 	albedo_px: [8 * 8 * 4]u8
 	normal_px: [8 * 8 * 4]u8
+	normal_ref_px: [8 * 8 * 4]u8
 	for i in 0 ..< 8 * 8 {
 		albedo_px[i * 4 + 0] = 255
 		albedo_px[i * 4 + 1] = 255
@@ -5618,18 +5620,40 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		normal_px[i * 4 + 1] = 128
 		normal_px[i * 4 + 2] = 255
 		normal_px[i * 4 + 3] = 50
+		normal_ref_px[i * 4 + 0] = 128
+		normal_ref_px[i * 4 + 1] = 128
+		normal_ref_px[i * 4 + 2] = 255
+		normal_ref_px[i * 4 + 3] = 255
+	}
+	pack_opts := Texture_Options {
+		filter      = .Nearest,
+		mipmaps     = false,
+		flipped     = false,
+		premultiply = true,
 	}
 	sheet, sub, packed_ok := lighting_2d_create_packed_texture(
 		albedo_px[:],
 		normal_px[:],
 		8,
 		8,
-		Texture_Options{filter = .Nearest, mipmaps = false, flipped = false, premultiply = true},
+		pack_opts,
 		inset_px = 0.5,
 	)
 	testing.expect(t, packed_ok)
 	defer texture_destroy(&sheet)
 	defer texture_destroy(&sub)
+
+	ref_sheet, ref_sub, ref_ok := lighting_2d_create_packed_texture(
+		albedo_px[:],
+		normal_ref_px[:],
+		8,
+		8,
+		pack_opts,
+		inset_px = 0.5,
+	)
+	testing.expect(t, ref_ok)
+	defer texture_destroy(&ref_sheet)
+	defer texture_destroy(&ref_sub)
 	sub_rect := texture_rect(sub)
 	testing.expect(t, math.abs(sub_rect.x - 0.5 / 16.0) < 1e-4)
 	testing.expect(t, math.abs(sub_rect.width - 7.0 / 16.0) < 1e-4)
@@ -5652,10 +5676,11 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	defer scene_destroy(&sc)
 	scene_set_background_color(sc, COLOR_BLACK)
 
+	// Use pure directional lighting (zero ambient) so premultiplied/darkened normals fail visibly.
 	cfg := LIGHTING_2D_DEFAULT_CONFIG
-	cfg.ambient = {0.9, 0.9, 0.9}
+	cfg.ambient = {0.0, 0.0, 0.0}
 	cfg.key_dir = {0, 0, 1}
-	cfg.key_color = {0.1, 0.1, 0.1}
+	cfg.key_color = {1.0, 1.0, 1.0}
 	cfg.normal_uv_offset = {0.5, 0.0}
 	l, lok := lighting_2d_create(cfg)
 	testing.expect(t, lok)
@@ -5745,7 +5770,21 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	sprite_pool_end_frame(pool)
 
 	white_px := render_center(ren, queue, out_tex, 0.016)
-	testing.expect(t, white_px[0] > 180 && white_px[1] > 180 && white_px[2] > 180)
+	testing.expect(t, white_px[0] > 240 && white_px[1] > 240 && white_px[2] > 240)
+
+	// Low-alpha packed normal must light identically to the opaque-normal reference.
+	sprite_pool_begin_frame(pool)
+	p_ref := p2
+	p_ref.texture = ref_sub
+	_, ok_ref := sprite_pool_emit(pool, p_ref)
+	testing.expect(t, ok_ref)
+	sprite_pool_end_frame(pool)
+
+	ref_px := render_center(ren, queue, out_tex, 0.024)
+	testing.expect(t, ref_px[0] > 240 && ref_px[1] > 240 && ref_px[2] > 240)
+	for c in 0 ..< 3 {
+		testing.expect(t, math.abs(int(white_px[c]) - int(ref_px[c])) <= 2)
+	}
 
 	// Frame 3: Explicit COLOR_CLEAR tint must stay transparent rather than falling back to white.
 	sprite_pool_begin_frame(pool)
