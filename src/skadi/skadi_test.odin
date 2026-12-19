@@ -6125,6 +6125,9 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 
 	short_acute := [3]Vec2{{0, 0}, {100, 0}, {98, 2}}
 	expect_untwisted(t, short_acute[:], 10.0, 10.0)
+
+	short_right_turn := [3]Vec2{{0, 20}, {0, 0}, {3, 0}}
+	expect_untwisted(t, short_right_turn[:], 8.0, 8.0)
 }
 
 @(test)

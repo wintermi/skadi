@@ -961,11 +961,18 @@ overlay_ribbon_tapered :: proc(
 					cand_n := Vec2{-cand_dir.y * half, cand_dir.x * half}
 					cand_l := p_cur - cand_n
 					cand_r := p_cur + cand_n
+					next_half :=
+						(start_width + (end_width - start_width) * (f64(k + 1) / denom)) * 0.5
+					out_next_n := Vec2{-out_dir.y * next_half, out_dir.x * next_half}
+					next_l := p_next - out_next_n
+					next_r := p_next + out_next_n
 					proj := math.abs(cand_n.x * out_dir.x + cand_n.y * out_dir.y)
 					if proj >= min(in_len, out_len) ||
 					   (has_prev &&
 							   (tri_cross(prev_l, prev_r, cand_r) > 1e-9 ||
-									   tri_cross(prev_l, cand_r, cand_l) > 1e-9)) {
+									   tri_cross(prev_l, cand_r, cand_l) > 1e-9)) ||
+					   tri_cross(cand_l, cand_r, next_r) > 1e-9 ||
+					   tri_cross(cand_l, next_r, next_l) > 1e-9 {
 						need_split = true
 					} else {
 						dir = cand_dir
