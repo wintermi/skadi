@@ -7187,6 +7187,36 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 
 	overlay_arc(&arc_ov, {0, 0}, 5, 10, 0, math.PI * 1.5, COLOR_WHITE, segments = 3)
 	testing.expect_value(t, arc_ov.vertex_count, 18)
+
+	// Filled arc (inner_radius == 0) must emit only the 1 visible wedge triangle per step so a
+	// segments=8 half-circle (4 wedges) fits completely in 12 vertices with no collapsed triangles.
+	filled_v12: [12]Overlay_Vertex
+	filled_ov12: Overlay
+	filled_ov12.vertices = filled_v12[:]
+	overlay_arc(&filled_ov12, {0, 0}, 0, 10, 0, math.PI, COLOR_WHITE, segments = 8)
+	testing.expect_value(t, filled_ov12.vertex_count, 12)
+	min_x := max(f64)
+	for i := 0; i + 2 < filled_ov12.vertex_count; i += 3 {
+		a := filled_v12[i + 0].pos
+		b := filled_v12[i + 1].pos
+		c := filled_v12[i + 2].pos
+		cross := f64(b.x - a.x) * f64(c.y - a.y) - f64(b.y - a.y) * f64(c.x - a.x)
+		testing.expectf(
+			t,
+			math.abs(cross) > 1e-4,
+			"filled overlay_arc emitted collapsed triangle at %d (cross=%f)",
+			i,
+			cross,
+		)
+		min_x = min(min_x, min(f64(a.x), min(f64(b.x), f64(c.x))))
+	}
+	testing.expectf(t, min_x < -9.9, "filled half-circle truncated before -X: min_x=%f", min_x)
+
+	filled_v24: [24]Overlay_Vertex
+	filled_ov24: Overlay
+	filled_ov24.vertices = filled_v24[:]
+	overlay_arc(&filled_ov24, {0, 0}, 0, 10, 0, math.PI, COLOR_WHITE, segments = 8)
+	testing.expect_value(t, filled_ov24.vertex_count, 12)
 }
 
 @(test)

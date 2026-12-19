@@ -733,7 +733,9 @@ overlay_arc :: proc(
 		c_in := center + dir * inner_radius
 		c_out := center + dir * outer_radius
 		overlay_triangle(ov, p_in, p_out, c_out, color)
-		overlay_triangle(ov, p_in, c_out, c_in, color)
+		if inner_radius > 0 {
+			overlay_triangle(ov, p_in, c_out, c_in, color)
+		}
 		p_in, p_out = c_in, c_out
 	}
 }
