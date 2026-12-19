@@ -9884,11 +9884,16 @@ test_audio_engine_shared_destroy_of_idle_owner_does_not_wait_on_active_other_own
 
 	eng_b, ok_b := audio_engine_from_scene(sc)
 	testing.expect(t, ok_b)
+	defer audio_engine_destroy(&eng_b)
 
 	State :: struct {
+		lock:           sync.Mutex,
+		cond:           sync.Cond,
 		eng_b:          ^Audio_Engine,
+		destroy_thread: ^thread.Thread,
 		b_calls:        int,
 		b_destroy_done: bool,
+		joined_in_cb:   bool,
 	}
 	st := State {
 		eng_b = &eng_b,
@@ -9914,11 +9919,22 @@ test_audio_engine_shared_destroy_of_idle_owner_does_not_wait_on_active_other_own
 			t_destroy_b := thread.create_and_start_with_poly_data(s, proc(st_b: ^State) {
 				scoped_autoreleasepool()
 				audio_engine_destroy(st_b.eng_b)
-				sync.atomic_store_explicit(&st_b.b_destroy_done, true, .Release)
+				sync.mutex_lock(&st_b.lock)
+				st_b.b_destroy_done = true
+				sync.cond_broadcast(&st_b.cond)
+				sync.mutex_unlock(&st_b.lock)
 			})
-			if t_destroy_b != nil {
+			if t_destroy_b == nil {
+				return
+			}
+			// Bound the in-callback wait so a regression where destroying idle B waits for A
+			// exits delivery and fails cleanly instead of deadlocking the test runner.
+			if test_wait_cond_flag(&s.lock, &s.cond, &s.b_destroy_done) {
 				thread.join(t_destroy_b)
 				thread.destroy(t_destroy_b)
+				s.joined_in_cb = true
+			} else {
+				s.destroy_thread = t_destroy_b
 			}
 		},
 		&st,
@@ -9929,7 +9945,13 @@ test_audio_engine_shared_destroy_of_idle_owner_does_not_wait_on_active_other_own
 		eng_a.raw,
 	)
 
-	testing.expect(t, sync.atomic_load_explicit(&st.b_destroy_done, .Acquire))
+	if st.destroy_thread != nil {
+		thread.join(st.destroy_thread)
+		thread.destroy(st.destroy_thread)
+	}
+
+	testing.expect(t, st.joined_in_cb)
+	testing.expect(t, st.b_destroy_done)
 	testing.expect(t, eng_b.raw == nil)
 
 	// Observer must have detached when A exited with B's callback already cleared.
@@ -9973,12 +9995,15 @@ run_pending_registration_cancel_case :: proc(
 	}
 
 	State :: struct {
+		lock:           sync.Mutex,
+		cond:           sync.Cond,
 		eng_b:          ^Audio_Engine,
 		eng_b_val:      Audio_Engine,
 		wait_budget:    time.Duration,
 		worker_gate:    ^sync.Sema,
 		abort_worker:   ^bool,
 		pending_thread: ^thread.Thread,
+		worker_done:    bool,
 		timed_out:      bool,
 		a_calls:        int,
 		b_calls:        int,
@@ -10005,6 +10030,12 @@ run_pending_registration_cancel_case :: proc(
 			}
 			t_reg := thread.create_and_start_with_poly_data(s, proc(st_b: ^State) {
 					scoped_autoreleasepool()
+					defer {
+						sync.mutex_lock(&st_b.lock)
+						st_b.worker_done = true
+						sync.cond_broadcast(&st_b.cond)
+						sync.mutex_unlock(&st_b.lock)
+					}
 					if st_b.worker_gate != nil {
 						sync.sema_wait(st_b.worker_gate)
 					}
@@ -10038,9 +10069,16 @@ run_pending_registration_cancel_case :: proc(
 				return
 			}
 			audio_engine_destroy(s.eng_b)
-			thread.join(t_reg)
-			thread.destroy(t_reg)
-			sync.atomic_store_explicit(&s.worker_joined, true, .Release)
+			// Bound the post-cancel wait too so a regression that fails to wake t_reg exits
+			// delivery and fails cleanly rather than hanging on thread.join.
+			if test_wait_cond_flag(&s.lock, &s.cond, &s.worker_done, s.wait_budget) {
+				thread.join(t_reg)
+				thread.destroy(t_reg)
+				sync.atomic_store_explicit(&s.worker_joined, true, .Release)
+			} else {
+				s.pending_thread = t_reg
+				sync.atomic_store_explicit(&s.timed_out, true, .Release)
+			}
 		},
 		&st,
 	)
