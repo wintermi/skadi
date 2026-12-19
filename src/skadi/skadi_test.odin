@@ -6706,11 +6706,18 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		testing.expectf(t, p_max <= 134, "bevel S-turn[%d] double-blended: max=%d", ci, p_max)
 	}
 
-	// 5m. Near-reversals (~1.4 deg off 180 deg) must keep overlap clipping active rather than
-	// resetting clip_floor as an exact collinear foldback (pixel (30,10)).
+	// 5m. Near-reversals (including long legs with tiny angle deviation like 1000 px / 1 px)
+	// must keep overlap clipping active rather than resetting clip_floor (pixel (30,10)).
 	near_rev_pts := [3]Vec2{{10, 10}, {50, 10}, {10, 11}}
 	rev_near_rev_pts := [3]Vec2{{10, 11}, {50, 10}, {10, 10}}
-	near_rev_cases := [2][]Vec2{near_rev_pts[:], rev_near_rev_pts[:]}
+	long_near_rev_pts := [3]Vec2{{10, 10}, {1010, 10}, {10, 11}}
+	rev_long_near_rev_pts := [3]Vec2{{10, 11}, {1010, 10}, {10, 10}}
+	near_rev_cases := [4][]Vec2 {
+		near_rev_pts[:],
+		rev_near_rev_pts[:],
+		long_near_rev_pts[:],
+		rev_long_near_rev_pts[:],
+	}
 	for pts, ci in near_rev_cases {
 		cmd_nr := queue->commandBuffer()
 		testing.expect(t, cmd_nr != nil)

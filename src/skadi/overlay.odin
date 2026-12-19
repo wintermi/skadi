@@ -1325,9 +1325,14 @@ overlay_ribbon_tapered :: proc(
 				out_dir := Vec2{out_d.x / out_len, out_d.y / out_len}
 				bis := in_dir + out_dir
 				bis_len := math.sqrt(bis.x * bis.x + bis.y * bis.y)
-				// Only treat truly collinear 180-degree reversals as foldbacks; near-reversals
-				// still split via crossing checks while keeping overlap clipping active.
-				is_foldback := in_dir.x * out_dir.x + in_dir.y * out_dir.y <= -1.0 + 1e-6
+				// Only treat truly collinear 180-degree reversals as foldbacks (measured by
+				// perpendicular deviation of either leg rather than an angle threshold that
+				// long segments can defeat).
+				perp_out := math.abs(out_d.x * (-in_dir.y) + out_d.y * in_dir.x)
+				perp_in := math.abs(in_d.x * (-out_dir.y) + in_d.y * out_dir.x)
+				is_foldback :=
+					in_dir.x * out_dir.x + in_dir.y * out_dir.y < 0 &&
+					max(perp_out, perp_in) <= 1e-6
 				need_split := is_foldback || bis_len <= 1e-6
 				if !need_split {
 					cand_dir := Vec2{bis.x / bis_len, bis.y / bis_len}
