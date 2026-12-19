@@ -6334,7 +6334,11 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 	    time.tick_since(deadline) < time.Second {
 		time.sleep(time.Millisecond)
 	}
-	testing.expect(t, sync.atomic_load_explicit(&state.deallocated, .Acquire))
+	deallocated := sync.atomic_load_explicit(&state.deallocated, .Acquire)
+	testing.expect(t, deallocated)
+	if !deallocated {
+		return
+	}
 	testing.expect(t, !state.dealloc_cb)
 	testing.expect(t, !state.same_thread)
 }
