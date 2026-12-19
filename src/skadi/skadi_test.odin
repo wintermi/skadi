@@ -6228,6 +6228,44 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect_value(t, off_ov.run_count, 2)
 	testing.expect_value(t, off_ov.vertex_count, 6)
 
+	// Under a 45-degree rotated projection, a scissor projecting to a diamond centered at
+	// (1.5, 1.5) in NDC with half-diagonals 0.7 overlaps the NDC AABB [0.8..2.2]^2 while lying
+	// wholly outside [-1,1]^2 (x + y >= 2.3 > 2.0); it must not consume OVERLAY_MAX_RUNS.
+	rot_ov: Overlay
+	rot_ov.vertices = sc_verts[:]
+	s45 := math.SQRT_TWO * 0.5
+	rot_ov.proj_row0 = {s45, -s45, 0, 0}
+	rot_ov.proj_row1 = {s45, s45, 0, 0}
+	rot_ov.proj_valid = true
+	diamond_cu := 1.5 / s45
+	diamond_hw := 0.7 * s45
+	for i in 0 ..< 200 {
+		cu := diamond_cu + f64(i) * 0.001
+		overlay_set_scissor(
+			&rot_ov,
+			{cu - diamond_hw, -diamond_hw, diamond_hw * 2, diamond_hw * 2},
+		)
+		overlay_triangle(&rot_ov, {0, 0}, {1, 0}, {0, 1}, COLOR_RED)
+	}
+	testing.expect_value(t, rot_ov.run_count, 0)
+	testing.expect_value(t, rot_ov.vertex_count, 0)
+
+	overlay_clear_scissor(&rot_ov)
+	overlay_triangle(&rot_ov, {0, 0}, {1, 0}, {0, 1}, COLOR_GREEN)
+	testing.expect_value(t, rot_ov.run_count, 1)
+	testing.expect_value(t, rot_ov.vertex_count, 3)
+
+	// A rotated diamond that genuinely intersects the viewport corner (center (0.9, 0.9),
+	// half-diagonal 0.7 -> min x+y = 1.1 < 2.0) must still allocate a run.
+	hit_cu := 0.9 / s45
+	overlay_set_scissor(
+		&rot_ov,
+		{hit_cu - diamond_hw, -diamond_hw, diamond_hw * 2, diamond_hw * 2},
+	)
+	overlay_triangle(&rot_ov, {0, 0}, {1, 0}, {0, 1}, COLOR_BLUE)
+	testing.expect_value(t, rot_ov.run_count, 2)
+	testing.expect_value(t, rot_ov.vertex_count, 6)
+
 	device, has_metal := test_metal_device(t)
 	if !has_metal {
 		return

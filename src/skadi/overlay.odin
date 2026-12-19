@@ -2197,19 +2197,45 @@ overlay_scissor_intersects_proj :: proc(ov: ^Overlay, rect: Rect) -> bool {
 		{rect.x + rect.width, rect.y + rect.height},
 		{rect.x, rect.y + rect.height},
 	}
+	ndc: [4]Vec2
 	min_x := max(f64)
 	max_x := -max(f64)
 	min_y := max(f64)
 	max_y := -max(f64)
-	for p in corners {
+	for p, i in corners {
 		nx := ov.proj_row0[0] * p.x + ov.proj_row0[1] * p.y + ov.proj_row0[2]
 		ny := ov.proj_row1[0] * p.x + ov.proj_row1[1] * p.y + ov.proj_row1[2]
+		ndc[i] = {nx, ny}
 		min_x = min(min_x, nx)
 		max_x = max(max_x, nx)
 		min_y = min(min_y, ny)
 		max_y = max(max_y, ny)
 	}
-	return max_x > -1.0 && min_x < 1.0 && max_y > -1.0 && min_y < 1.0
+	if !(max_x > -1.0 && min_x < 1.0 && max_y > -1.0 && min_y < 1.0) {
+		return false
+	}
+	// Complete SAT against NDC [-1, 1]^2 using the projected parallelogram's two edge normals so
+	// rotated clips whose AABB touches [-1, 1]^2 while lying outside it cannot exhaust draw runs.
+	edges := [2]Vec2{ndc[1] - ndc[0], ndc[3] - ndc[0]}
+	for e in edges {
+		nx := -e.y
+		ny := e.x
+		r := math.abs(nx) + math.abs(ny)
+		if r <= 0 {
+			continue
+		}
+		p_min := max(f64)
+		p_max := -max(f64)
+		for q in ndc {
+			proj := q.x * nx + q.y * ny
+			p_min = min(p_min, proj)
+			p_max = max(p_max, proj)
+		}
+		if p_max <= -r || p_min >= r {
+			return false
+		}
+	}
+	return true
 }
 
 @(private = "file")
