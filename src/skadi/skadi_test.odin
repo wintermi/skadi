@@ -7062,6 +7062,47 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	)
 	testing.expectf(t, sa_max <= 134, "post-clipped crossing frame double-blended: max=%d", sa_max)
 
+	// 5p. Retracing a collinear-subdivided leg (10,20)->(26,20)->(42,20)->(10,20) must apply one
+	// consistent clipping policy on both sides of the collinear sample (no bright seam on x=26..42).
+	retrace_pts := [4]Vec2{{10, 20}, {26, 20}, {42, 20}, {10, 20}}
+	cmd_rt := queue->commandBuffer()
+	testing.expect(t, cmd_rt != nil)
+	enc_rt := cmd_rt->renderCommandEncoderWithDescriptor(clear_pass)
+	enc_rt->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(ov, retrace_pts[:], 8, 8, half_white, half_white, round_caps = false)
+	testing.expect(t, overlay_encode(ov, cmd_rt, out_tex))
+	cmd_rt->commit()
+	cmd_rt->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	rt_left := at_yup(px[:], 18, 20)
+	rt_right := at_yup(px[:], 34, 20)
+	rt_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > rt_max {
+				rt_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		rt_left[0] >= 122 && rt_left[0] <= 134,
+		"retraced ribbon left side (18,20) wrong opacity: got %d",
+		rt_left[0],
+	)
+	testing.expectf(
+		t,
+		rt_right[0] >= 122 && rt_right[0] <= 134,
+		"retraced ribbon right side (34,20) double-blended: got %d",
+		rt_right[0],
+	)
+	testing.expectf(t, rt_max <= 134, "retraced ribbon double-blended: max=%d", rt_max)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
@@ -7169,7 +7210,9 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	overlay_ribbon_tapered(&ov, all_dup[:], 10.0, 2.0, COLOR_RED, COLOR_BLUE, round_caps = true)
 	testing.expect_value(t, ov.vertex_count, 0)
 
-	// Reversal (0,0)->(20,0)->(0,0) must emit both untwisted segments reaching the turning point.
+	// Narrowing reversal (0,0)->(20,0)->(0,0) must preserve the turning point at x=20 (width 6,
+	// midpoint color) without double-blending the occluded return leg; extending past the origin
+	// to (-20,0) must emit the non-overlapping return extension down to end width 2 (blue).
 	rev_pts := [3]Vec2{{0, 0}, {20, 0}, {0, 0}}
 	rev_verts: [64]Overlay_Vertex
 	rev_ov: Overlay
@@ -7184,13 +7227,12 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 		round_caps = false,
 	)
 	rev_emitted := rev_ov.vertices[:rev_ov.vertex_count]
-	testing.expect_value(t, len(rev_emitted), 12)
+	testing.expect_value(t, len(rev_emitted), 6)
 	expect_cw_winding(t, rev_emitted)
 
-	turn_n, start_n, end_n: int
+	turn_n, start_n: int
 	turn_min_y, turn_max_y := max(f64), min(f64)
 	start_min_y, start_max_y := max(f64), min(f64)
-	end_min_y, end_max_y := max(f64), min(f64)
 	for v in rev_emitted {
 		x, y := f64(v.pos.x), f64(v.pos.y)
 		if math.abs(x - 20.0) < 1e-4 {
@@ -7200,28 +7242,47 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 			testing.expect(t, math.abs(v.color[0] - 0.5) < 1e-4)
 			testing.expect(t, math.abs(v.color[2] - 0.5) < 1e-4)
 		} else if math.abs(x - 0.0) < 1e-4 {
-			if v.color[0] > 0.9 && v.color[2] < 0.1 {
-				start_n += 1
-				start_min_y = min(start_min_y, y)
-				start_max_y = max(start_max_y, y)
-			} else if v.color[2] > 0.9 && v.color[0] < 0.1 {
-				end_n += 1
-				end_min_y = min(end_min_y, y)
-				end_max_y = max(end_max_y, y)
-			} else {
-				testing.expectf(t, false, "unexpected origin color: %v", v.color)
-			}
+			testing.expect(t, v.color[0] > 0.9 && v.color[2] < 0.1)
+			start_n += 1
+			start_min_y = min(start_min_y, y)
+			start_max_y = max(start_max_y, y)
 		} else {
 			testing.expectf(t, false, "unexpected reversal vertex x=%f", x)
 		}
 	}
-	// Turning point at x=20 must have midpoint width 6 ([-3, +3]); origin has start width 10
-	// ([-5, +5]) and end width 2 ([-1, +1]).
-	testing.expect(t, turn_n >= 4 && start_n >= 2 && end_n >= 2)
+	testing.expect(t, turn_n >= 2 && start_n >= 2)
 	testing.expect(t, math.abs(turn_min_y - (-3.0)) < 1e-4)
 	testing.expect(t, math.abs(turn_max_y - 3.0) < 1e-4)
 	testing.expect(t, math.abs(start_min_y - (-5.0)) < 1e-4)
 	testing.expect(t, math.abs(start_max_y - 5.0) < 1e-4)
+
+	ext_rev_pts := [3]Vec2{{0, 0}, {20, 0}, {-20, 0}}
+	ext_rev_verts: [64]Overlay_Vertex
+	ext_rev_ov: Overlay
+	ext_rev_ov.vertices = ext_rev_verts[:]
+	overlay_ribbon_tapered(
+		&ext_rev_ov,
+		ext_rev_pts[:],
+		10.0,
+		2.0,
+		COLOR_RED,
+		COLOR_BLUE,
+		round_caps = false,
+	)
+	ext_emitted := ext_rev_ov.vertices[:ext_rev_ov.vertex_count]
+	testing.expect_value(t, len(ext_emitted), 12)
+	expect_cw_winding(t, ext_emitted)
+	end_n: int
+	end_min_y, end_max_y := max(f64), min(f64)
+	for v in ext_emitted {
+		if math.abs(f64(v.pos.x) - (-20.0)) < 1e-4 {
+			end_n += 1
+			end_min_y = min(end_min_y, f64(v.pos.y))
+			end_max_y = max(end_max_y, f64(v.pos.y))
+			testing.expect(t, v.color[2] > 0.9 && v.color[0] < 0.1)
+		}
+	}
+	testing.expect(t, end_n >= 2)
 	testing.expect(t, math.abs(end_min_y - (-1.0)) < 1e-4)
 	testing.expect(t, math.abs(end_max_y - 1.0) < 1e-4)
 
@@ -7656,7 +7717,7 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 
 	// 1g. Constant-width trail oscillating between two points must not index fully clipped
 	// duplicate segments into the overlap forest (otherwise pair checks grow quadratically
-	// while vertex_count stays at 12 and never hits the buffer cap).
+	// while vertex_count stays at 6 and never hits the buffer cap).
 	osc_pts := make([]Vec2, 2500)
 	defer delete(osc_pts)
 	for i in 0 ..< len(osc_pts) {
@@ -7668,7 +7729,7 @@ test_overlay_ribbon_tapered_dense_diagonal_does_not_overflow_stack :: proc(t: ^t
 		width = 10.0,
 	}
 	run_ribbon(&w_osc)
-	testing.expect_value(t, w_osc.out_vtxs, 12)
+	testing.expect_value(t, w_osc.out_vtxs, 6)
 	testing.expectf(
 		t,
 		w_osc.out_checks <= 20000,

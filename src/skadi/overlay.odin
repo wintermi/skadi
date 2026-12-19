@@ -1672,8 +1672,8 @@ overlay_ribbon_tapered_impl :: proc(
 					out_r := p_cur + out_n
 					// For non-foldback splits, fill the outside corner with a clipped bevel
 					// triangle and record it so later segments and caps clip against it too.
-					// Exact foldbacks leave `just_split = false` so only the immediately retraced
-					// segment is skipped while earlier segments remain active for crossings.
+					// Exact foldbacks also set `just_split = true` so the return leg clips
+					// uniformly against all earlier segments without double-blending.
 					if has_prev && !is_foldback && half > 0 {
 						turn := in_dir.x * out_dir.y - in_dir.y * out_dir.x
 						if turn > 1e-9 || turn < -1e-9 {
@@ -1702,7 +1702,8 @@ overlay_ribbon_tapered_impl :: proc(
 						just_split = true
 						prev_indexed = false
 					} else if is_foldback {
-						just_split = false
+						just_split = true
+						prev_indexed = false
 					}
 					if !has_prev {
 						first_pt = p_cur
