@@ -857,8 +857,11 @@ overlay_ribbon_tapered_impl :: proc(
 			a = a.a + (b.a - a.a) * t,
 		}
 	}
+	tri_cross :: proc(a, b, c: Vec2) -> f64 {
+		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+	}
 	emit_tri_colored :: proc(ov: ^Overlay, a, b, c: Vec2, ca, cb, cc: Color) {
-		if ov.vertex_count + 3 > len(ov.vertices) {
+		if math.abs(tri_cross(a, b, c)) <= 1e-9 || ov.vertex_count + 3 > len(ov.vertices) {
 			return
 		}
 		run := overlay_ensure_run(ov)
@@ -880,10 +883,6 @@ overlay_ribbon_tapered_impl :: proc(
 		}
 		ov.vertex_count += 3
 		run.count += 3
-	}
-
-	tri_cross :: proc(a, b, c: Vec2) -> f64 {
-		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 	}
 	clip_poly_halfplane :: proc(
 		in_p: []Vec2,
@@ -1052,17 +1051,15 @@ overlay_ribbon_tapered_impl :: proc(
 		init_poly.aabb = poly_aabb(init_poly.p[:init_poly.n])
 		if _, init_err := append(cur_polys, init_poly); init_err != nil {
 			for i in 1 ..< init_poly.n - 1 {
-				if math.abs(tri_cross(init_poly.p[0], init_poly.p[i], init_poly.p[i + 1])) > 1e-9 {
-					emit_tri_colored(
-						ov,
-						init_poly.p[0],
-						init_poly.p[i],
-						init_poly.p[i + 1],
-						init_poly.c[0],
-						init_poly.c[i],
-						init_poly.c[i + 1],
-					)
-				}
+				emit_tri_colored(
+					ov,
+					init_poly.p[0],
+					init_poly.p[i],
+					init_poly.p[i + 1],
+					init_poly.c[0],
+					init_poly.c[i],
+					init_poly.c[i + 1],
+				)
 			}
 			return
 		}
@@ -1148,17 +1145,15 @@ overlay_ribbon_tapered_impl :: proc(
 		for pi in 0 ..< len(cur_polys^) {
 			poly := &cur_polys^[pi]
 			for i in 1 ..< poly.n - 1 {
-				if math.abs(tri_cross(poly.p[0], poly.p[i], poly.p[i + 1])) > 1e-9 {
-					emit_tri_colored(
-						ov,
-						poly.p[0],
-						poly.p[i],
-						poly.p[i + 1],
-						poly.c[0],
-						poly.c[i],
-						poly.c[i + 1],
-					)
-				}
+				emit_tri_colored(
+					ov,
+					poly.p[0],
+					poly.p[i],
+					poly.p[i + 1],
+					poly.c[0],
+					poly.c[i],
+					poly.c[i + 1],
+				)
 			}
 		}
 	}

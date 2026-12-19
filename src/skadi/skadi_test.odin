@@ -6976,6 +6976,54 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 	short_in_long_out := [3]Vec2{{30, 32}, {32, 32}, {32, 52}}
 	expect_untwisted(t, short_in_long_out[:], 8.0, 8.0)
 
+	// Zero-width ribbon tips must skip the collapsed triangle instead of consuming vertex
+	// capacity and dropping the visible triangle (both 0->8 and 8->0 must fit in 3 vertices).
+	tip_pts := [2]Vec2{{0, 0}, {10, 0}}
+	for widths in ([2][2]f64{{0.0, 8.0}, {8.0, 0.0}}) {
+		tip_v3: [3]Overlay_Vertex
+		tip_ov3: Overlay
+		tip_ov3.vertices = tip_v3[:]
+		overlay_ribbon_tapered(
+			&tip_ov3,
+			tip_pts[:],
+			widths[0],
+			widths[1],
+			COLOR_RED,
+			COLOR_BLUE,
+			round_caps = false,
+		)
+		testing.expect_value(t, tip_ov3.vertex_count, 3)
+		if tip_ov3.vertex_count == 3 {
+			a := tip_v3[0].pos
+			b := tip_v3[1].pos
+			c := tip_v3[2].pos
+			cross := f64(b.x - a.x) * f64(c.y - a.y) - f64(b.y - a.y) * f64(c.x - a.x)
+			testing.expectf(
+				t,
+				math.abs(math.abs(cross) - 80.0) < 1e-4,
+				"taper %v->%v emitted degenerate/wrong-area triangle (|cross|=%f)",
+				widths[0],
+				widths[1],
+				math.abs(cross),
+			)
+			expect_cw_winding(t, tip_v3[:])
+		}
+
+		tip_v6: [6]Overlay_Vertex
+		tip_ov6: Overlay
+		tip_ov6.vertices = tip_v6[:]
+		overlay_ribbon_tapered(
+			&tip_ov6,
+			tip_pts[:],
+			widths[0],
+			widths[1],
+			COLOR_RED,
+			COLOR_BLUE,
+			round_caps = false,
+		)
+		testing.expect_value(t, tip_ov6.vertex_count, 3)
+	}
+
 	// overlay_arc requires at least 3 full-circle segments (matching overlay_ring) so a 270-deg
 	// or full-circle arc cannot invert or collapse into degenerate triangles.
 	arc_verts: [64]Overlay_Vertex
