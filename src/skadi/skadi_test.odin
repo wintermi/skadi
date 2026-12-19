@@ -7311,6 +7311,77 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 }
 
 @(test)
+test_audio_engine_shared_destroy_of_idle_owner_does_not_wait_on_active_other_owner :: proc(
+	t: ^testing.T,
+) {
+	scoped_autoreleasepool()
+
+	sc := scene_create({320, 240})
+	defer scene_destroy(&sc)
+
+	eng_a, ok_a := audio_engine_from_scene(sc)
+	testing.expect(t, ok_a)
+	defer audio_engine_destroy(&eng_a)
+
+	eng_b, ok_b := audio_engine_from_scene(sc)
+	testing.expect(t, ok_b)
+
+	State :: struct {
+		eng_b:          ^Audio_Engine,
+		b_calls:        int,
+		b_destroy_done: bool,
+	}
+	st := State {
+		eng_b = &eng_b,
+	}
+
+	// A's callback hands ownership to B, then waits for another thread to destroy B. Because no
+	// callback belonging to B is running, destroying B must return without waiting for A.
+	audio_engine_set_config_change_callback(
+		eng_a,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			_ = restarted
+			s := (^State)(ud)
+			audio_engine_set_config_change_callback(
+				s.eng_b^,
+				proc(e2: Audio_Engine, r2: bool, ud2: rawptr) {
+					_ = e2
+					_ = r2
+					sync.atomic_add_explicit(&(^State)(ud2).b_calls, 1, .Relaxed)
+				},
+				s,
+			)
+			t_destroy_b := thread.create_and_start_with_poly_data(s, proc(st_b: ^State) {
+				scoped_autoreleasepool()
+				audio_engine_destroy(st_b.eng_b)
+				sync.atomic_store_explicit(&st_b.b_destroy_done, true, .Release)
+			})
+			if t_destroy_b != nil {
+				thread.join(t_destroy_b)
+				thread.destroy(t_destroy_b)
+			}
+		},
+		&st,
+	)
+
+	NS.NotificationCenter.defaultCenter()->postNotificationName(
+		AV.AudioEngineConfigurationChangeNotification,
+		eng_a.raw,
+	)
+
+	testing.expect(t, sync.atomic_load_explicit(&st.b_destroy_done, .Acquire))
+	testing.expect(t, eng_b.raw == nil)
+
+	// Observer must have detached when A exited with B's callback already cleared.
+	NS.NotificationCenter.defaultCenter()->postNotificationName(
+		AV.AudioEngineConfigurationChangeNotification,
+		eng_a.raw,
+	)
+	testing.expect_value(t, sync.atomic_load_explicit(&st.b_calls, .Acquire), 0)
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 

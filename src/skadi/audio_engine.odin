@@ -1478,7 +1478,6 @@ audio_engine_detach_config_observer_for_owner :: proc(
 		return
 	}
 	obs: ^NS.Object
-	owns := false
 	detach_now := false
 	{
 		scoped_autoreleasepool()
@@ -1487,7 +1486,7 @@ audio_engine_detach_config_observer_for_owner :: proc(
 		if existing != nil {
 			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
 			sync.mutex_lock(&ivars.lock)
-			owns = ivars.callback_owner == owner_id
+			owns := ivars.callback_owner == owner_id
 			active_for_owner := audio_config_observer_has_active_owner_locked(ivars, owner_id)
 			if destroying {
 				for f := ivars.active_frame; f != nil; f = f.obs_prev {
@@ -1513,7 +1512,7 @@ audio_engine_detach_config_observer_for_owner :: proc(
 				existing->retain()
 				ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
 				obs = existing
-			} else if owns || active_for_owner {
+			} else if active_for_owner {
 				existing->retain()
 				obs = existing
 			}
@@ -1533,15 +1532,9 @@ audio_engine_detach_config_observer_for_owner :: proc(
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
 	cur_tid := sync.current_thread_id()
 	sync.mutex_lock(&ivars.lock)
-	if owns {
-		for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
-			sync.cond_wait(&ivars.cond, &ivars.lock)
-		}
-	} else {
-		for ivars.delivery_tid != cur_tid &&
-		    audio_config_observer_has_active_owner_locked(ivars, owner_id) {
-			sync.cond_wait(&ivars.cond, &ivars.lock)
-		}
+	for ivars.delivery_tid != cur_tid &&
+	    audio_config_observer_has_active_owner_locked(ivars, owner_id) {
+		sync.cond_wait(&ivars.cond, &ivars.lock)
 	}
 	sync.mutex_unlock(&ivars.lock)
 }
