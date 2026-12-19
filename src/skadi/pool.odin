@@ -40,14 +40,15 @@ SPRITE_EMIT_DEFAULT :: Sprite_Emit_Params {
 
 @(private = "file")
 Pool_Slot :: struct {
-	sprite:      Sprite,
-	texture:     ^SK.Texture,
-	shader:      ^SK.Shader,
-	blend_mode:  Blend_Mode,
-	anchor:      Vec2,
-	color:       Color,
-	color_blend: f64,
-	color_valid: bool,
+	sprite:                Sprite,
+	texture:               ^SK.Texture,
+	shader:                ^SK.Shader,
+	blend_mode:            Blend_Mode,
+	anchor:                Vec2,
+	color:                 Color,
+	color_blend:           f64,
+	color_valid:           bool,
+	lighting_attrs_active: bool,
 }
 
 // Pre-allocates a fixed pool of Sprite nodes under `root` for zero-allocation transient visuals
@@ -237,7 +238,8 @@ sprite_pool_emit :: proc(
 		}
 		lighting_2d_sync_sprite_vec4_attr(sp, NS.AT("a_orientation"), orient)
 		lighting_2d_sync_sprite_vec4_attr(sp, NS.AT("a_tint"), tint_delta)
-	} else {
+		slot.lighting_attrs_active = true
+	} else if slot.lighting_attrs_active {
 		lighting_2d_sync_sprite_vec4_attr(
 			sp,
 			NS.AT("a_orientation"),
@@ -250,6 +252,7 @@ sprite_pool_emit :: proc(
 			{0, 0, 0, 0},
 			only_if_present = true,
 		)
+		slot.lighting_attrs_active = false
 	}
 
 	node_set_hidden(sp, false)

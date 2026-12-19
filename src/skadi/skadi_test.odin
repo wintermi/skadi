@@ -5915,6 +5915,42 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		)
 	}
 
+	// Unlit pool slots that never used Lighting_2D must preserve custom shader attributes
+	// (such as a custom shader using `a_tint` directly as an RGBA multiplier).
+	unlit_pool, unlit_pool_ok := sprite_pool_create(1)
+	testing.expect(t, unlit_pool_ok)
+	defer sprite_pool_destroy(&unlit_pool)
+
+	unlit_p := SPRITE_EMIT_DEFAULT
+	unlit_p.texture = sub
+	unlit_p.size = {16, 16}
+	unlit_p.lighting_2d = false
+
+	sprite_pool_begin_frame(unlit_pool)
+	usp1, uok1 := sprite_pool_emit(unlit_pool, unlit_p)
+	testing.expect(t, uok1)
+	custom_tint := attribute_value_create_vec4({1, 0, 0, 1})
+	defer attribute_value_destroy(&custom_tint)
+	sprite_set_attribute_value(usp1, "a_tint", custom_tint)
+	sprite_pool_end_frame(unlit_pool)
+
+	sprite_pool_begin_frame(unlit_pool)
+	usp2, uok2 := sprite_pool_emit(unlit_pool, unlit_p)
+	testing.expect(t, uok2)
+	sprite_pool_end_frame(unlit_pool)
+
+	custom_got := sprite_raw(usp2)->valueForAttributeNamed(NS.AT("a_tint"))
+	testing.expect(t, custom_got != nil)
+	if custom_got != nil {
+		cv4 := transmute([4]f32)custom_got->vectorFloat4Value()
+		testing.expectf(
+			t,
+			cv4 == [4]f32{1, 0, 0, 1},
+			"unlit pool slot clobbered custom a_tint attribute: got %v",
+			cv4,
+		)
+	}
+
 	// Direct sprite path: keep sprite color opaque white (v_color_mix.a == 1) so the shader's
 	// a_tint handling alone determines opacity for clear, low-alpha, and semi-transparent tints.
 	sprite_pool_clear(pool)
