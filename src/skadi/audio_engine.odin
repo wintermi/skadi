@@ -81,23 +81,27 @@ audio_engine_start :: proc(eng: Audio_Engine) -> bool {
 		return false
 	}
 	scoped_autoreleasepool()
-	eng.raw->prepare()
-	ok, err := eng.raw->startAndReturnError()
-	if ok && err == nil {
-		if !eng.shared {
-			if obs := audio_engine_ensure_config_observer(eng); obs != nil {
-				ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
-				sync.mutex_lock(&ivars.lock)
+	if !eng.shared {
+		if obs := audio_engine_ensure_config_observer(eng); obs != nil {
+			defer obs->release()
+			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
+			sync.mutex_lock(&ivars.state_lock)
+			defer sync.mutex_unlock(&ivars.state_lock)
+			eng.raw->prepare()
+			ok, err := eng.raw->startAndReturnError()
+			if ok && err == nil {
 				if eng.raw->isInManualRenderingMode() {
 					ivars.offline = true
 				}
 				ivars.want_active = !ivars.offline
-				sync.mutex_unlock(&ivars.lock)
+				return true
 			}
+			return false
 		}
-		return true
 	}
-	return false
+	eng.raw->prepare()
+	ok, err := eng.raw->startAndReturnError()
+	return ok && err == nil
 }
 
 audio_engine_pause :: proc(eng: Audio_Engine) {
@@ -105,7 +109,15 @@ audio_engine_pause :: proc(eng: Audio_Engine) {
 		return
 	}
 	if !eng.shared {
-		audio_engine_set_want_active(eng.raw, false)
+		if obs := audio_engine_retain_config_observer(eng.raw); obs != nil {
+			defer obs->release()
+			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
+			sync.mutex_lock(&ivars.state_lock)
+			defer sync.mutex_unlock(&ivars.state_lock)
+			ivars.want_active = false
+			eng.raw->pause()
+			return
+		}
 	}
 	eng.raw->pause()
 }
@@ -115,7 +127,15 @@ audio_engine_stop :: proc(eng: Audio_Engine) {
 		return
 	}
 	if !eng.shared {
-		audio_engine_set_want_active(eng.raw, false)
+		if obs := audio_engine_retain_config_observer(eng.raw); obs != nil {
+			defer obs->release()
+			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
+			sync.mutex_lock(&ivars.state_lock)
+			defer sync.mutex_unlock(&ivars.state_lock)
+			ivars.want_active = false
+			eng.raw->stop()
+			return
+		}
 	}
 	eng.raw->stop()
 }
@@ -135,6 +155,7 @@ audio_engine_set_config_change_callback :: proc(
 	if obs == nil {
 		return
 	}
+	defer obs->release()
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
 	sync.mutex_lock(&ivars.lock)
 	ivars.callback = cb
@@ -205,18 +226,24 @@ audio_engine_enable_offline :: proc(
 	}
 	defer format->release()
 
-	ok, err := eng.raw->enableManualRenderingMode(.Offline, format, frame_cap)
-	if ok && err == nil {
-		if obs := audio_engine_get_config_observer(eng.raw); obs != nil {
+	if !eng.shared {
+		if obs := audio_engine_retain_config_observer(eng.raw); obs != nil {
+			defer obs->release()
 			ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
-			sync.mutex_lock(&ivars.lock)
-			ivars.offline = true
-			ivars.want_active = false
-			sync.mutex_unlock(&ivars.lock)
+			sync.mutex_lock(&ivars.state_lock)
+			defer sync.mutex_unlock(&ivars.state_lock)
+			ok, err := eng.raw->enableManualRenderingMode(.Offline, format, frame_cap)
+			if ok && err == nil {
+				ivars.offline = true
+				ivars.want_active = false
+				return true
+			}
+			return false
 		}
-		return true
 	}
-	return false
+
+	ok, err := eng.raw->enableManualRenderingMode(.Offline, format, frame_cap)
+	return ok && err == nil
 }
 
 // Pulls offline audio from an engine in manual rendering mode into `out_stereo`, honoring the
@@ -1172,6 +1199,7 @@ audio_semitones_to_rate :: proc(semitones: f32) -> f32 {
 Audio_Config_Observer_Ivars :: struct {
 	lock:        sync.Mutex,
 	cond:        sync.Cond,
+	state_lock:  sync.Mutex,
 	in_flight:   int,
 	engine:      ^AV.AudioEngine,
 	shared:      bool,
@@ -1209,7 +1237,10 @@ audio_config_observer_key: u8
 audio_config_class_mutex: sync.Mutex
 
 @(private = "file")
-audio_engine_get_config_observer :: proc(raw: ^AV.AudioEngine) -> ^NS.Object {
+audio_config_observer_mutex: sync.Mutex
+
+@(private = "file")
+audio_engine_get_config_observer_locked :: proc(raw: ^AV.AudioEngine) -> ^NS.Object {
 	if raw == nil {
 		return nil
 	}
@@ -1221,13 +1252,18 @@ audio_engine_get_config_observer :: proc(raw: ^AV.AudioEngine) -> ^NS.Object {
 }
 
 @(private = "file")
-audio_engine_set_want_active :: proc(raw: ^AV.AudioEngine, active: bool) {
-	if obs := audio_engine_get_config_observer(raw); obs != nil {
-		ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
-		sync.mutex_lock(&ivars.lock)
-		ivars.want_active = active
-		sync.mutex_unlock(&ivars.lock)
+audio_engine_retain_config_observer :: proc(raw: ^AV.AudioEngine) -> ^NS.Object {
+	if raw == nil {
+		return nil
 	}
+	scoped_autoreleasepool()
+	sync.mutex_lock(&audio_config_observer_mutex)
+	defer sync.mutex_unlock(&audio_config_observer_mutex)
+	obs := audio_engine_get_config_observer_locked(raw)
+	if obs != nil {
+		obs->retain()
+	}
+	return obs
 }
 
 @(private = "file")
@@ -1235,7 +1271,12 @@ audio_engine_ensure_config_observer :: proc(eng: Audio_Engine) -> ^NS.Object {
 	if eng.raw == nil {
 		return nil
 	}
-	if existing := audio_engine_get_config_observer(eng.raw); existing != nil {
+	scoped_autoreleasepool()
+	sync.mutex_lock(&audio_config_observer_mutex)
+	defer sync.mutex_unlock(&audio_config_observer_mutex)
+
+	if existing := audio_engine_get_config_observer_locked(eng.raw); existing != nil {
+		existing->retain()
 		return existing
 	}
 
@@ -1254,7 +1295,6 @@ audio_engine_ensure_config_observer :: proc(eng: Audio_Engine) -> ^NS.Object {
 	ivars.offline = eng.raw->isInManualRenderingMode()
 
 	ObjC.objc_setAssociatedObject(eng.raw, &audio_config_observer_key, obs, .Retain)
-	obs->release()
 
 	NS.NotificationCenter.defaultCenter()->addObserver(
 		obs,
@@ -1267,28 +1307,40 @@ audio_engine_ensure_config_observer :: proc(eng: Audio_Engine) -> ^NS.Object {
 
 @(private = "file")
 audio_engine_detach_config_observer :: proc(raw: ^AV.AudioEngine) {
-	obs := audio_engine_get_config_observer(raw)
+	if raw == nil {
+		return
+	}
+	obs: ^NS.Object
+	{
+		scoped_autoreleasepool()
+		sync.mutex_lock(&audio_config_observer_mutex)
+		obs = audio_engine_get_config_observer_locked(raw)
+		if obs != nil {
+			obs->retain()
+			ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
+		}
+		sync.mutex_unlock(&audio_config_observer_mutex)
+	}
 	if obs == nil {
 		return
 	}
-	// Retain across teardown so in-flight notifications finish safely before deallocation.
-	obs->retain()
 	defer obs->release()
 
 	NS.NotificationCenter.defaultCenter()->removeObserver(obs)
 
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
+	sync.mutex_lock(&ivars.state_lock)
+	ivars.want_active = false
+	sync.mutex_unlock(&ivars.state_lock)
+
 	self_depth := audio_config_reentrant_depth(ObjC.id(obs))
 	sync.mutex_lock(&ivars.lock)
 	ivars.engine = nil
-	ivars.want_active = false
 	ivars.callback = nil
 	for ivars.in_flight > self_depth {
 		sync.cond_wait(&ivars.cond, &ivars.lock)
 	}
 	sync.mutex_unlock(&ivars.lock)
-
-	ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
 }
 
 @(private = "file")
@@ -1308,7 +1360,6 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		}
 		ivars.in_flight += 1
 		shared := ivars.shared
-		want_restart := ivars.want_active && !ivars.offline && !shared
 		cb := ivars.callback
 		ud := ivars.user_data
 		cb_ctx := ivars.ctx
@@ -1330,14 +1381,18 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		}
 
 		restarted := false
-		if want_restart {
-			if eng_raw->isRunning() {
-				restarted = true
-			} else {
-				eng_raw->prepare()
-				ok, err := eng_raw->startAndReturnError()
-				restarted = ok && err == nil
+		if !shared {
+			sync.mutex_lock(&ivars.state_lock)
+			if ivars.want_active && !ivars.offline && !eng_raw->isInManualRenderingMode() {
+				if eng_raw->isRunning() {
+					restarted = true
+				} else {
+					eng_raw->prepare()
+					ok, err := eng_raw->startAndReturnError()
+					restarted = ok && err == nil
+				}
 			}
+			sync.mutex_unlock(&ivars.state_lock)
 		}
 
 		if cb != nil {

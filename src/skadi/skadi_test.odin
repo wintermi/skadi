@@ -5940,6 +5940,87 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 }
 
 @(test)
+test_audio_engine_config_change_serializes_with_pause_and_stop :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	defer audio_engine_destroy(&eng)
+
+	// Attach a silent stream so AVAudioEngine has a valid audio graph on live hardware.
+	stream, sok := audio_stream_create(eng, proc(out: [][2]f32, sr: f64, ud: rawptr) {
+		_ = out
+		_ = sr
+		_ = ud
+	})
+	testing.expect(t, sok)
+	defer audio_stream_destroy(&stream, eng)
+
+	// Reentrant pause/stop inside the callback must never deadlock on state_lock.
+	cb_calls := 0
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = restarted
+			audio_engine_pause(e)
+			audio_engine_stop(e)
+			(^int)(ud)^ += 1
+		},
+		&cb_calls,
+	)
+
+	center := NS.NotificationCenter.defaultCenter()
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng.raw)
+	testing.expect_value(t, cb_calls, 1)
+
+	// Clear callback before testing concurrent stop/pause serialization with recovery.
+	audio_engine_set_config_change_callback(eng, nil)
+
+	if !audio_engine_start(eng) {
+		log.warn("SKIP: live audio output unavailable for concurrent recovery test")
+		return
+	}
+
+	Notify_Ctx :: struct {
+		raw:   ^AV.AudioEngine,
+		ready: sync.Barrier,
+	}
+
+	// Race recovery against explicit stop and pause across multiple iterations.
+	for iter in 0 ..< 8 {
+		testing.expect(t, audio_engine_start(eng))
+		// Simulate macOS stopping the engine on hardware configuration change while want_active is true.
+		eng.raw->stop()
+
+		ctx := Notify_Ctx {
+			raw = eng.raw,
+		}
+		sync.barrier_init(&ctx.ready, 2)
+		th := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Notify_Ctx) {
+			scoped_autoreleasepool()
+			sync.barrier_wait(&c.ready)
+			NS.NotificationCenter.defaultCenter()->postNotificationName(
+				AV.AudioEngineConfigurationChangeNotification,
+				c.raw,
+			)
+		})
+		testing.expect(t, th != nil)
+
+		sync.barrier_wait(&ctx.ready)
+		if iter % 2 == 0 {
+			audio_engine_stop(eng)
+		} else {
+			audio_engine_pause(eng)
+		}
+		thread.join(th)
+		thread.destroy(th)
+
+		// Recovery must never leave the engine running after an explicit stop or pause.
+		testing.expect(t, !audio_engine_is_running(eng))
+	}
+}
+
+@(test)
 test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 
