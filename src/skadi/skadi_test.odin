@@ -6018,6 +6018,46 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: ^testing.T) {
+	check_endpoints :: proc(t: ^testing.T, pts: []Vec2) {
+		verts: [64]Overlay_Vertex
+		ov: Overlay
+		ov.vertices = verts[:]
+		overlay_ribbon_tapered(&ov, pts, 10.0, 2.0, COLOR_RED, COLOR_BLUE, round_caps = false)
+		testing.expect_value(t, ov.vertex_count, 6)
+
+		// First quad triangle is (start_l, start_r, end_r); second is (start_l, end_r, end_l).
+		start_l := ov.vertices[0]
+		start_r := ov.vertices[1]
+		end_r := ov.vertices[2]
+		end_l := ov.vertices[5]
+
+		testing.expect(t, math.abs(start_r.pos.y - start_l.pos.y - 10.0) < 1e-4)
+		testing.expect(t, math.abs(end_r.pos.y - end_l.pos.y - 2.0) < 1e-4)
+		testing.expect(t, math.abs(start_l.color[0] - 1.0) < 1e-4 && start_l.color[2] < 1e-4)
+		testing.expect(t, math.abs(end_l.color[2] - 1.0) < 1e-4 && end_l.color[0] < 1e-4)
+	}
+
+	// Leading and trailing repeated positions must still emit full start (t=0) and end (t=1) values.
+	lead_dup := [3]Vec2{{0, 0}, {0, 0}, {20, 0}}
+	check_endpoints(t, lead_dup[:])
+
+	trail_dup := [3]Vec2{{0, 0}, {20, 0}, {20, 0}}
+	check_endpoints(t, trail_dup[:])
+
+	both_dup := [5]Vec2{{0, 0}, {0, 0}, {0, 0}, {20, 0}, {20, 0}}
+	check_endpoints(t, both_dup[:])
+
+	// All-identical points collapse to fewer than two distinct positions and emit nothing.
+	all_dup := [3]Vec2{{5, 5}, {5, 5}, {5, 5}}
+	verts: [16]Overlay_Vertex
+	ov: Overlay
+	ov.vertices = verts[:]
+	overlay_ribbon_tapered(&ov, all_dup[:], 10.0, 2.0, COLOR_RED, COLOR_BLUE, round_caps = true)
+	testing.expect_value(t, ov.vertex_count, 0)
+}
+
+@(test)
 test_shape_path_in_place_updates_and_stroke_styles :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
 

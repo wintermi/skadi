@@ -884,6 +884,40 @@ overlay_ribbon_tapered :: proc(
 		}
 	}
 
+	next_distinct :: proc(
+		points: []Vec2,
+		start_idx: int,
+		ref_pt: Vec2,
+	) -> (
+		pt: Vec2,
+		idx: int,
+		ok: bool,
+	) {
+		for j in start_idx ..< len(points) {
+			d := points[j] - ref_pt
+			if d.x * d.x + d.y * d.y > 1e-12 {
+				return points[j], j, true
+			}
+		}
+		return {}, len(points), false
+	}
+
+	// Count consecutive distinct positions so repeated trail samples preserve t=0 and t=1 endpoints.
+	distinct_count := 1
+	last_distinct := points[0]
+	for i := 1; i < len(points); {
+		pt, next_i, ok := next_distinct(points, i, last_distinct)
+		if !ok {
+			break
+		}
+		distinct_count += 1
+		last_distinct = pt
+		i = next_i + 1
+	}
+	if distinct_count < 2 {
+		return
+	}
+
 	prev_l, prev_r: Vec2
 	prev_col: Color
 	first_pt, last_pt: Vec2
@@ -892,48 +926,58 @@ overlay_ribbon_tapered :: proc(
 	first_half, last_half: f64
 	first_col, last_col: Color
 	has_prev := false
-	denom := f64(len(points) - 1)
+	denom := f64(distinct_count - 1)
 
-	for i in 0 ..< len(points) {
+	p_prev: Vec2
+	p_cur := points[0]
+	p_next, next_i, has_next := next_distinct(points, 1, p_cur)
+
+	for k in 0 ..< distinct_count {
 		tangent: Vec2
-		if i == 0 {
-			tangent = points[1] - points[0]
-		} else if i == len(points) - 1 {
-			tangent = points[i] - points[i - 1]
+		if k == 0 {
+			tangent = p_next - p_cur
+		} else if !has_next {
+			tangent = p_cur - p_prev
 		} else {
-			tangent = points[i + 1] - points[i - 1]
+			tangent = p_next - p_prev
 		}
 		len_t := math.sqrt(tangent.x * tangent.x + tangent.y * tangent.y)
-		if len_t <= 1e-6 {
-			continue
+		if len_t > 1e-6 {
+			t := f64(k) / denom
+			half := (start_width + (end_width - start_width) * t) * 0.5
+			col := lerp_color(start_color, end_color, t)
+			dir := Vec2{tangent.x / len_t, tangent.y / len_t}
+			n := Vec2{-dir.y * half, dir.x * half}
+			cur_l := p_cur - n
+			cur_r := p_cur + n
+			if !has_prev {
+				first_pt = p_cur
+				first_l = cur_l
+				first_r = cur_r
+				first_dir = dir
+				first_half = half
+				first_col = col
+			} else {
+				emit_tri_colored(ov, prev_l, prev_r, cur_r, prev_col, prev_col, col)
+				emit_tri_colored(ov, prev_l, cur_r, cur_l, prev_col, col, col)
+			}
+			prev_l, prev_r = cur_l, cur_r
+			prev_col = col
+			last_pt = p_cur
+			last_l = cur_l
+			last_r = cur_r
+			last_dir = dir
+			last_half = half
+			last_col = col
+			has_prev = true
 		}
-		t := f64(i) / denom
-		half := (start_width + (end_width - start_width) * t) * 0.5
-		col := lerp_color(start_color, end_color, t)
-		dir := Vec2{tangent.x / len_t, tangent.y / len_t}
-		n := Vec2{-dir.y * half, dir.x * half}
-		cur_l := points[i] - n
-		cur_r := points[i] + n
-		if !has_prev {
-			first_pt = points[i]
-			first_l = cur_l
-			first_r = cur_r
-			first_dir = dir
-			first_half = half
-			first_col = col
-		} else {
-			emit_tri_colored(ov, prev_l, prev_r, cur_r, prev_col, prev_col, col)
-			emit_tri_colored(ov, prev_l, cur_r, cur_l, prev_col, col, col)
+
+		if !has_next {
+			break
 		}
-		prev_l, prev_r = cur_l, cur_r
-		prev_col = col
-		last_pt = points[i]
-		last_l = cur_l
-		last_r = cur_r
-		last_dir = dir
-		last_half = half
-		last_col = col
-		has_prev = true
+		p_prev = p_cur
+		p_cur = p_next
+		p_next, next_i, has_next = next_distinct(points, next_i + 1, p_cur)
 	}
 
 	if round_caps && has_prev {
