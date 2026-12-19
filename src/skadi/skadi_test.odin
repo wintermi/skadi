@@ -6482,6 +6482,97 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 		rev_uturn_max,
 	)
 
+	// 5i. Split clipping must persist across short collinear segments until the outgoing ribbon
+	// clears the incoming leg (e.g. (10,10)->(30,10)->(30,12)->(30,30), width 10, pixel (27,13)).
+	collinear_pts := [4]Vec2{{10, 10}, {30, 10}, {30, 12}, {30, 30}}
+	cmd2n := queue->commandBuffer()
+	testing.expect(t, cmd2n != nil)
+	enc2n := cmd2n->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2n->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(
+		ov,
+		collinear_pts[:],
+		10,
+		10,
+		half_white,
+		half_white,
+		round_caps = false,
+	)
+	testing.expect(t, overlay_encode(ov, cmd2n, out_tex))
+	cmd2n->commit()
+	cmd2n->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	col_overlap := at_yup(px[:], 27, 13)
+	col_out_left := at_yup(px[:], 27, 24)
+	col_out_right := at_yup(px[:], 33, 24)
+	col_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > col_max {
+				col_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		col_overlap[0] >= 122 && col_overlap[0] <= 134,
+		"collinear split double-blended at (27,13): got %d",
+		col_overlap[0],
+	)
+	testing.expectf(t, col_max <= 134, "collinear split ribbon double-blended: max=%d", col_max)
+	testing.expect(t, col_out_left[0] >= 122 && col_out_left[0] <= 134)
+	testing.expect(t, col_out_right[0] >= 122 && col_out_right[0] <= 134)
+
+	rev_collinear_pts := [4]Vec2{{30, 30}, {30, 12}, {30, 10}, {10, 10}}
+	cmd2o := queue->commandBuffer()
+	testing.expect(t, cmd2o != nil)
+	enc2o := cmd2o->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2o->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(
+		ov,
+		rev_collinear_pts[:],
+		10,
+		10,
+		half_white,
+		half_white,
+		round_caps = false,
+	)
+	testing.expect(t, overlay_encode(ov, cmd2o, out_tex))
+	cmd2o->commit()
+	cmd2o->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	rev_col_overlap := at_yup(px[:], 27, 13)
+	rev_col_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > rev_col_max {
+				rev_col_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		rev_col_overlap[0] >= 122 && rev_col_overlap[0] <= 134,
+		"reversed collinear split double-blended at (27,13): got %d",
+		rev_col_overlap[0],
+	)
+	testing.expectf(
+		t,
+		rev_col_max <= 134,
+		"reversed collinear split ribbon double-blended: max=%d",
+		rev_col_max,
+	)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
