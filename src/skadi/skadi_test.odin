@@ -5724,6 +5724,7 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		queue: ^MTL.CommandQueue,
 		out_tex: ^MTL.Texture,
 		t_sec: f64,
+		clear_color := MTL.ClearColor{0, 0, 0, 1},
 	) -> [4]u8 {
 		renderer_update(ren, t_sec)
 		out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
@@ -5731,6 +5732,7 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		att->setTexture(out_tex)
 		att->setLoadAction(.Clear)
 		att->setStoreAction(.Store)
+		att->setClearColor(clear_color)
 		cmd := queue->commandBuffer()
 		renderer_render(ren, Rect{0, 0, 64, 64}, cmd, out_pass)
 		cmd->commit()
@@ -5788,7 +5790,11 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		testing.expect(t, math.abs(int(white_px[c]) - int(ref_px[c])) <= 2)
 	}
 
-	// Frame 3: Explicit COLOR_CLEAR tint must stay transparent rather than falling back to white.
+	// Render transparency checks over a solid blue clear color so opaque black cannot masquerade
+	// as transparent output (SKRenderer honors the Metal pass clearColor, not SKScene.backgroundColor).
+	blue_bg := MTL.ClearColor{0, 0, 1, 1}
+
+	// Frame 3: Explicit COLOR_CLEAR tint must reveal the blue background rather than opaque black or white.
 	sprite_pool_begin_frame(pool)
 	p3 := SPRITE_EMIT_DEFAULT
 	p3.texture = sub
@@ -5802,11 +5808,11 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	testing.expect(t, ok3)
 	sprite_pool_end_frame(pool)
 
-	clear_px := render_center(ren, queue, out_tex, 0.032)
-	testing.expect(t, clear_px[0] < 5 && clear_px[1] < 5 && clear_px[2] < 5)
+	clear_px := render_center(ren, queue, out_tex, 0.032, blue_bg)
+	testing.expect(t, clear_px[0] < 5 && clear_px[1] < 5 && clear_px[2] > 240)
 
 	// Direct sprite path: keep sprite color opaque white (v_color_mix.a == 1) so the shader's
-	// a_tint handling alone determines transparency for COLOR_CLEAR and dark low-alpha tints.
+	// a_tint handling alone determines opacity for clear, low-alpha, and semi-transparent tints.
 	sprite_pool_clear(pool)
 	direct := sprite_create_texture_sized(sub, COLOR_WHITE, {64, 64})
 	defer node_destroy(&direct)
@@ -5815,18 +5821,29 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	node_add_child(sc, direct)
 
 	lighting_2d_set_sprite_tint(direct, COLOR_WHITE)
-	set_white_px := render_center(ren, queue, out_tex, 0.048)
+	set_white_px := render_center(ren, queue, out_tex, 0.048, blue_bg)
 	testing.expect(t, set_white_px[0] > 180 && set_white_px[1] > 180 && set_white_px[2] > 180)
 
 	lighting_2d_set_sprite_tint(direct, COLOR_CLEAR)
-	direct_clear_px := render_center(ren, queue, out_tex, 0.056)
-	testing.expect(t, direct_clear_px[0] < 5 && direct_clear_px[1] < 5 && direct_clear_px[2] < 5)
+	direct_clear_px := render_center(ren, queue, out_tex, 0.056, blue_bg)
+	testing.expect(t, direct_clear_px[0] < 5 && direct_clear_px[1] < 5 && direct_clear_px[2] > 240)
 
 	lighting_2d_set_sprite_tint(direct, color_rgba(0.0, 0.0, 0.0, 0.02))
-	dark_low_alpha_px := render_center(ren, queue, out_tex, 0.064)
+	dark_low_alpha_px := render_center(ren, queue, out_tex, 0.064, blue_bg)
 	testing.expect(
 		t,
-		dark_low_alpha_px[0] < 5 && dark_low_alpha_px[1] < 5 && dark_low_alpha_px[2] < 5,
+		dark_low_alpha_px[0] < 5 && dark_low_alpha_px[1] < 5 && dark_low_alpha_px[2] > 235,
+	)
+
+	lighting_2d_set_sprite_tint(direct, color_rgba(1.0, 0.0, 0.0, 0.5))
+	semi_red_px := render_center(ren, queue, out_tex, 0.072, blue_bg)
+	testing.expect(
+		t,
+		semi_red_px[0] > 90 &&
+		semi_red_px[0] < 170 &&
+		semi_red_px[1] < 15 &&
+		semi_red_px[2] > 90 &&
+		semi_red_px[2] < 170,
 	)
 }
 
