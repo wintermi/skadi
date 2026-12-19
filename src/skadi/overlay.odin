@@ -2170,8 +2170,36 @@ overlay_scissor_to_metal :: proc(
 }
 
 @(private = "file")
+overlay_scissor_intersects_proj :: proc(ov: ^Overlay, rect: Rect) -> bool {
+	if !ov.proj_valid {
+		return true
+	}
+	corners := [4]Vec2 {
+		{rect.x, rect.y},
+		{rect.x + rect.width, rect.y},
+		{rect.x + rect.width, rect.y + rect.height},
+		{rect.x, rect.y + rect.height},
+	}
+	min_x := max(f64)
+	max_x := -max(f64)
+	min_y := max(f64)
+	max_y := -max(f64)
+	for p in corners {
+		nx := ov.proj_row0[0] * p.x + ov.proj_row0[1] * p.y + ov.proj_row0[2]
+		ny := ov.proj_row1[0] * p.x + ov.proj_row1[1] * p.y + ov.proj_row1[2]
+		min_x = min(min_x, nx)
+		max_x = max(max_x, nx)
+		min_y = min(min_y, ny)
+		max_y = max(max_y, ny)
+	}
+	return max_x > -1.0 && min_x < 1.0 && max_y > -1.0 && min_y < 1.0
+}
+
+@(private = "file")
 overlay_ensure_run :: proc(ov: ^Overlay) -> ^Overlay_Run {
-	if ov.current_has_scissor && !overlay_scissor_is_valid(ov.current_scissor) {
+	if ov.current_has_scissor &&
+	   (!overlay_scissor_is_valid(ov.current_scissor) ||
+			   !overlay_scissor_intersects_proj(ov, ov.current_scissor)) {
 		return nil
 	}
 	if ov.run_count > 0 {

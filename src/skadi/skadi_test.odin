@@ -6160,6 +6160,43 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc_ov.run_count, 1)
 	testing.expect_value(t, sc_ov.vertex_count, 3)
 
+	// Valid scissor rectangles wholly outside the active projection must also be rejected before
+	// allocating draw runs so > OVERLAY_MAX_RUNS distinct offscreen clips cannot drop later draws.
+	off_ov: Overlay
+	off_ov.vertices = sc_verts[:]
+	overlay_set_bounds(&off_ov, {0, 0, 100, 100})
+	for i in 0 ..< 200 {
+		off_rect: Rect
+		switch i % 4 {
+		case 0:
+			off_rect = {-20 - f64(i), 10, 10, 10}
+		case 1:
+			off_rect = {100 + f64(i), 10, 10, 10}
+		case 2:
+			off_rect = {10, -20 - f64(i), 10, 10}
+		case 3:
+			off_rect = {10, 100 + f64(i), 10, 10}
+		}
+		overlay_set_scissor(&off_ov, off_rect)
+		overlay_triangle(&off_ov, {0, 0}, {10, 0}, {0, 10}, COLOR_RED)
+	}
+	// Edge-touching scissors (zero intersection area) are also offscreen.
+	overlay_set_scissor(&off_ov, {-10, 0, 10, 100})
+	overlay_triangle(&off_ov, {0, 0}, {10, 0}, {0, 10}, COLOR_RED)
+	testing.expect_value(t, off_ov.run_count, 0)
+	testing.expect_value(t, off_ov.vertex_count, 0)
+
+	overlay_clear_scissor(&off_ov)
+	overlay_triangle(&off_ov, {0, 0}, {10, 0}, {0, 10}, COLOR_GREEN)
+	testing.expect_value(t, off_ov.run_count, 1)
+	testing.expect_value(t, off_ov.vertex_count, 3)
+
+	// Partially overlapping scissors must still allocate a run and emit geometry.
+	overlay_set_scissor(&off_ov, {-5, -5, 10, 10})
+	overlay_triangle(&off_ov, {0, 0}, {10, 0}, {0, 10}, COLOR_BLUE)
+	testing.expect_value(t, off_ov.run_count, 2)
+	testing.expect_value(t, off_ov.vertex_count, 6)
+
 	device, has_metal := test_metal_device(t)
 	if !has_metal {
 		return
