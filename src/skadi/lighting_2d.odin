@@ -98,11 +98,9 @@ void main() {
 		vec2 n_xy = tn.x * orient.xy + tn.y * orient.zw;
 		vec3 n = normalize(vec3(n_xy, max(tn.z, 0.05)));
 
-		// Optional per-sprite multiplicative tint attribute a_tint = (r, g, b, a).
-		vec4 tint = a_tint;
-		if (dot(tint, tint) < 0.001) {
-			tint = vec4(1.0, 1.0, 1.0, 1.0);
-		}
+		// Optional per-sprite tint delta attribute a_tint = tint - (1, 1, 1, 1),
+		// so SpriteKit's zero default for unset attributes maps cleanly to white.
+		vec4 tint = vec4(1.0) + a_tint;
 
 		vec3 light = u_ambient;
 		float key_len = length(u_key_dir);
@@ -452,16 +450,17 @@ lighting_2d_set_sprite_orientation :: proc(
 	)
 }
 
+@(private)
+lighting_2d_tint_delta_vec4 :: proc(tint: Color) -> [4]f32 {
+	return {f32(tint.r) - 1.0, f32(tint.g) - 1.0, f32(tint.b) - 1.0, f32(tint.a) - 1.0}
+}
+
 // Sets a sprite's multiplicative RGBA tint attribute (`a_tint`) for Lighting_2D.
 lighting_2d_set_sprite_tint :: proc(sp: Sprite, tint: Color) {
 	if sp.raw == nil {
 		return
 	}
-	lighting_2d_set_sprite_vec4_attr(
-		sp,
-		"a_tint",
-		{f32(tint.r), f32(tint.g), f32(tint.b), f32(tint.a)},
-	)
+	lighting_2d_set_sprite_vec4_attr(sp, "a_tint", lighting_2d_tint_delta_vec4(tint))
 }
 
 // Packs straight RGBA8 `albedo_rgba` (left half, premultiplied when `opts.premultiply` is true)

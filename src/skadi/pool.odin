@@ -226,24 +226,24 @@ sprite_pool_emit :: proc(
 	if params.lighting_2d {
 		orient := lighting_2d_orientation_vec4(params.rotation, scale.x < 0, scale.y < 0)
 		b := f32(clamp(params.color_blend, 0.0, 1.0))
-		tint := [4]f32 {
-			1.0 + (f32(params.color.r) - 1.0) * b,
-			1.0 + (f32(params.color.g) - 1.0) * b,
-			1.0 + (f32(params.color.b) - 1.0) * b,
-			1.0 + (f32(params.color.a) - 1.0) * b,
+		tint_delta := [4]f32 {
+			(f32(params.color.r) - 1.0) * b,
+			(f32(params.color.g) - 1.0) * b,
+			(f32(params.color.b) - 1.0) * b,
+			(f32(params.color.a) - 1.0) * b,
 		}
 		if !slot.lighting_attrs_active || orient != slot.orientation {
 			lighting_2d_set_sprite_vec4_attr(sp, "a_orientation", orient)
 			slot.orientation = orient
 		}
-		if !slot.lighting_attrs_active || tint != slot.tint {
-			lighting_2d_set_sprite_vec4_attr(sp, "a_tint", tint)
-			slot.tint = tint
+		if !slot.lighting_attrs_active || tint_delta != slot.tint {
+			lighting_2d_set_sprite_vec4_attr(sp, "a_tint", tint_delta)
+			slot.tint = tint_delta
 		}
 		slot.lighting_attrs_active = true
 	} else if slot.lighting_attrs_active {
 		ident_orient := [4]f32{1, 0, 0, 1}
-		ident_tint := [4]f32{1, 1, 1, 1}
+		ident_tint := [4]f32{0, 0, 0, 0}
 		if slot.orientation != ident_orient {
 			lighting_2d_set_sprite_vec4_attr(sp, "a_orientation", ident_orient)
 			slot.orientation = ident_orient

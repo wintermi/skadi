@@ -5746,6 +5746,47 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 
 	white_px := render_center(ren, queue, out_tex, 0.016)
 	testing.expect(t, white_px[0] > 180 && white_px[1] > 180 && white_px[2] > 180)
+
+	// Frame 3: Explicit COLOR_CLEAR tint must stay transparent rather than falling back to white.
+	sprite_pool_begin_frame(pool)
+	p3 := SPRITE_EMIT_DEFAULT
+	p3.texture = sub
+	p3.position = {32, 32}
+	p3.size = {64, 64}
+	p3.color = COLOR_CLEAR
+	p3.color_blend = 1.0
+	p3.shader = lighting_2d_shader(l)
+	p3.lighting_2d = true
+	_, ok3 := sprite_pool_emit(pool, p3)
+	testing.expect(t, ok3)
+	sprite_pool_end_frame(pool)
+
+	clear_px := render_center(ren, queue, out_tex, 0.032)
+	testing.expect(t, clear_px[0] < 5 && clear_px[1] < 5 && clear_px[2] < 5)
+
+	// Direct sprite path: keep sprite color opaque white (v_color_mix.a == 1) so the shader's
+	// a_tint handling alone determines transparency for COLOR_CLEAR and dark low-alpha tints.
+	sprite_pool_clear(pool)
+	direct := sprite_create_texture_sized(sub, COLOR_WHITE, {64, 64})
+	defer node_destroy(&direct)
+	node_set_position(direct, {32, 32})
+	sprite_set_shader(direct, lighting_2d_shader(l))
+	node_add_child(sc, direct)
+
+	lighting_2d_set_sprite_tint(direct, COLOR_WHITE)
+	set_white_px := render_center(ren, queue, out_tex, 0.048)
+	testing.expect(t, set_white_px[0] > 180 && set_white_px[1] > 180 && set_white_px[2] > 180)
+
+	lighting_2d_set_sprite_tint(direct, COLOR_CLEAR)
+	direct_clear_px := render_center(ren, queue, out_tex, 0.056)
+	testing.expect(t, direct_clear_px[0] < 5 && direct_clear_px[1] < 5 && direct_clear_px[2] < 5)
+
+	lighting_2d_set_sprite_tint(direct, color_rgba(0.0, 0.0, 0.0, 0.02))
+	dark_low_alpha_px := render_center(ren, queue, out_tex, 0.064)
+	testing.expect(
+		t,
+		dark_low_alpha_px[0] < 5 && dark_low_alpha_px[1] < 5 && dark_low_alpha_px[2] < 5,
+	)
 }
 
 @(test)
