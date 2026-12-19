@@ -190,10 +190,20 @@ audio_engine_set_config_change_callback :: proc(
 			ivars.user_data = nil
 			ivars.callback_owner = 0
 			ivars.callback_gen += 1
+			waited := false
 			for ivars.delivery_depth > 0 &&
 			    ivars.delivery_tid != cur_tid &&
 			    audio_config_active_frame == nil {
+				waited = true
 				sync.cond_wait(&ivars.cond, &ivars.lock)
+			}
+			// Re-clear after draining so an in-flight callback cannot re-register itself
+			// during the wait and leave the cleared registration active on return.
+			if waited && ivars.callback != nil {
+				ivars.callback = nil
+				ivars.user_data = nil
+				ivars.callback_owner = 0
+				ivars.callback_gen += 1
 			}
 			sync.mutex_unlock(&ivars.lock)
 		}
@@ -1655,6 +1665,32 @@ audio_engine_detach_config_observer_for_owner :: proc(
 		}
 	}
 	sync.mutex_unlock(&ivars.lock)
+
+	// Re-clear this owner after draining so an in-flight callback cannot re-register the same
+	// owner during the wait; any handoff to a different owner is preserved.
+	if destroying || audio_config_active_frame == nil {
+		remove_obs := false
+		sync.mutex_lock(&audio_config_observer_mutex)
+		sync.mutex_lock(&ivars.lock)
+		if ivars.callback_owner == owner_id {
+			ivars.callback = nil
+			ivars.user_data = nil
+			ivars.callback_owner = 0
+			ivars.callback_gen += 1
+			if ivars.delivery_depth == 0 && ivars.pending_setters == 0 && ivars.engine != nil {
+				ivars.engine = nil
+				if audio_engine_get_config_observer_locked(raw) == obs {
+					ObjC.objc_setAssociatedObject(raw, &audio_config_observer_key, nil, .Assign)
+					remove_obs = true
+				}
+			}
+		}
+		sync.mutex_unlock(&ivars.lock)
+		sync.mutex_unlock(&audio_config_observer_mutex)
+		if remove_obs {
+			NS.NotificationCenter.defaultCenter()->removeObserver(obs)
+		}
+	}
 	return false
 }
 
@@ -1731,6 +1767,24 @@ audio_engine_config_observer_delivery_depth :: proc(raw: ^AV.AudioEngine) -> int
 	sync.mutex_lock(&ivars.lock)
 	defer sync.mutex_unlock(&ivars.lock)
 	return ivars.delivery_depth
+}
+
+@(private)
+audio_engine_config_observer_has_callback :: proc(raw: ^AV.AudioEngine) -> bool {
+	if raw == nil {
+		return false
+	}
+	scoped_autoreleasepool()
+	sync.mutex_lock(&audio_config_observer_mutex)
+	defer sync.mutex_unlock(&audio_config_observer_mutex)
+	existing := audio_engine_get_config_observer_locked(raw)
+	if existing == nil {
+		return false
+	}
+	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(existing))
+	sync.mutex_lock(&ivars.lock)
+	defer sync.mutex_unlock(&ivars.lock)
+	return ivars.callback != nil
 }
 
 @(private)
