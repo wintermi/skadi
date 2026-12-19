@@ -5937,6 +5937,108 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 
 	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, raw_ref)
 	testing.expect_value(t, cap.calls, 2)
+
+	// 3. Reentrant destroy without an extra external retain must defer final AVAudioEngine
+	// deallocation off the notification handler and onto a background queue without leaking.
+	Dealloc_State :: struct {
+		notify_tid:  int,
+		in_callback: bool,
+		dealloc_cb:  bool,
+		same_thread: bool,
+		deallocated: bool,
+	}
+	Dealloc_Probe_Ivars :: struct {
+		state: ^Dealloc_State,
+	}
+	probe_class :: proc() -> ObjC.Class {
+		on_dealloc :: proc "c" (self: ObjC.id, cmd: ObjC.SEL) {
+			context = runtime.default_context()
+			ivars := (^Dealloc_Probe_Ivars)(ObjC.object_getIndexedIvars(self))
+			if ivars.state != nil {
+				ivars.state.dealloc_cb = sync.atomic_load_explicit(
+					&ivars.state.in_callback,
+					.Acquire,
+				)
+				ivars.state.same_thread = sync.current_thread_id() == ivars.state.notify_tid
+				sync.atomic_store_explicit(&ivars.state.deallocated, true, .Release)
+			}
+			sup := ObjC.objc_super {
+				receiver    = self,
+				super_class = intrinsics.objc_find_class("NSObject"),
+			}
+			ObjC.objc_msgSendSuper(&sup, cmd)
+		}
+		cls := ObjC.objc_lookUpClass("SkadiTestDeallocProbe")
+		if cls == nil {
+			cls = ObjC.objc_allocateClassPair(
+				intrinsics.objc_find_class("NSObject"),
+				"SkadiTestDeallocProbe",
+				0,
+			)
+			ObjC.class_addMethod(
+				cls,
+				intrinsics.objc_find_selector("dealloc"),
+				auto_cast on_dealloc,
+				"v@:",
+			)
+			ObjC.objc_registerClassPair(cls)
+		}
+		return cls
+	}
+
+	eng2, ok2 := audio_engine_create()
+	testing.expect(t, ok2)
+	testing.expect(t, audio_engine_enable_offline(eng2, 48000, 2, 512))
+	testing.expect(t, audio_engine_start(eng2))
+
+	state := Dealloc_State {
+		notify_tid = sync.current_thread_id(),
+	}
+	probe_key: u8
+	probe := (^NS.Object)(ObjC.class_createInstance(probe_class(), size_of(Dealloc_Probe_Ivars)))
+	testing.expect(t, probe != nil)
+	(^Dealloc_Probe_Ivars)(ObjC.object_getIndexedIvars(probe)).state = &state
+	ObjC.objc_setAssociatedObject(eng2.raw, &probe_key, probe, .Retain)
+	probe->release()
+
+	Destroy_Capture :: struct {
+		calls:   int,
+		eng_ptr: ^Audio_Engine,
+		state:   ^Dealloc_State,
+	}
+	cap2 := Destroy_Capture {
+		eng_ptr = &eng2,
+		state   = &state,
+	}
+	audio_engine_set_config_change_callback(
+		eng2,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			_ = restarted
+			c := (^Destroy_Capture)(ud)
+			sync.atomic_store_explicit(&c.state.in_callback, true, .Release)
+			defer sync.atomic_store_explicit(&c.state.in_callback, false, .Release)
+			c.calls += 1
+			audio_engine_destroy(c.eng_ptr)
+		},
+		&cap2,
+	)
+
+	{
+		scoped_autoreleasepool()
+		center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng2.raw)
+	}
+	testing.expect_value(t, cap2.calls, 1)
+	testing.expect(t, eng2.raw == nil)
+
+	deadline := time.tick_now()
+	for !sync.atomic_load_explicit(&state.deallocated, .Acquire) &&
+	    time.tick_since(deadline) < time.Second {
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, sync.atomic_load_explicit(&state.deallocated, .Acquire))
+	testing.expect(t, !state.dealloc_cb)
+	testing.expect(t, !state.same_thread)
 }
 
 @(test)

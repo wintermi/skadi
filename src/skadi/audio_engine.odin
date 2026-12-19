@@ -71,14 +71,31 @@ audio_engine_destroy :: proc(eng: ^Audio_Engine) {
 	if eng == nil || eng.raw == nil {
 		return
 	}
-	if !eng.shared {
-		audio_engine_detach_config_observer(eng.raw)
-		eng.raw->stop()
-	} else if eng.owner_id != 0 {
-		audio_engine_detach_config_observer_for_owner(eng.raw, eng.owner_id)
-	}
-	eng.raw->release()
+	raw := eng.raw
+	shared := eng.shared
+	owner_id := eng.owner_id
 	eng^ = {}
+
+	if !shared {
+		audio_engine_detach_config_observer(raw)
+	} else if owner_id != 0 {
+		audio_engine_detach_config_observer_for_owner(raw, owner_id)
+	}
+
+	// Never deallocate AVAudioEngine synchronously inside its own configuration-change
+	// notification handler; defer stop/release to a background queue when exiting the handler.
+	if frame := audio_config_outermost_frame_for_engine(raw); frame != nil {
+		frame.deferred_releases += 1
+		if !shared {
+			frame.deferred_stop = true
+		}
+		return
+	}
+
+	if !shared {
+		raw->stop()
+	}
+	raw->release()
 }
 
 audio_engine_start :: proc(eng: Audio_Engine) -> bool {
@@ -1262,8 +1279,11 @@ Audio_Config_Observer_Ivars :: struct {
 
 @(private = "file")
 Audio_Config_Active_Frame :: struct {
-	obs:  ObjC.id,
-	prev: ^Audio_Config_Active_Frame,
+	obs:               ObjC.id,
+	engine:            ^AV.AudioEngine,
+	deferred_releases: int,
+	deferred_stop:     bool,
+	prev:              ^Audio_Config_Active_Frame,
 }
 
 @(private = "file", thread_local)
@@ -1278,6 +1298,40 @@ audio_config_reentrant_depth :: proc(obs: ObjC.id) -> int {
 		}
 	}
 	return depth
+}
+
+@(private = "file")
+audio_config_outermost_frame_for_engine :: proc(
+	raw: ^AV.AudioEngine,
+) -> ^Audio_Config_Active_Frame {
+	found: ^Audio_Config_Active_Frame
+	for frame := audio_config_active_frame; frame != nil; frame = frame.prev {
+		if frame.engine == raw {
+			found = frame
+		}
+	}
+	return found
+}
+
+@(private = "file")
+audio_engine_async_release :: proc "c" (ctx: rawptr) {
+	context = runtime.default_context()
+	scoped_autoreleasepool()
+	raw := (^AV.AudioEngine)(ctx)
+	if raw != nil {
+		raw->release()
+	}
+}
+
+@(private = "file")
+audio_engine_async_stop_and_release :: proc "c" (ctx: rawptr) {
+	context = runtime.default_context()
+	scoped_autoreleasepool()
+	raw := (^AV.AudioEngine)(ctx)
+	if raw != nil {
+		raw->stop()
+		raw->release()
+	}
 }
 
 @(private = "file")
@@ -1470,13 +1524,23 @@ audio_config_observer_class :: proc "c" () -> ObjC.Class {
 		sync.mutex_unlock(&ivars.lock)
 
 		frame := Audio_Config_Active_Frame {
-			obs  = self,
-			prev = audio_config_active_frame,
+			obs    = self,
+			engine = eng_raw,
+			prev   = audio_config_active_frame,
 		}
 		audio_config_active_frame = &frame
 		defer {
 			audio_config_active_frame = frame.prev
-			eng_raw->release()
+			if frame.deferred_releases > 0 {
+				for _ in 0 ..< frame.deferred_releases {
+					eng_raw->release()
+				}
+				work :=
+					audio_engine_async_stop_and_release if frame.deferred_stop else audio_engine_async_release
+				CF.dispatch_async_f(CF.dispatch_get_global_queue(0, 0), eng_raw, work)
+			} else {
+				eng_raw->release()
+			}
 			sync.mutex_lock(&ivars.lock)
 			ivars.in_flight -= 1
 			sync.cond_broadcast(&ivars.cond)
