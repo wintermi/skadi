@@ -216,6 +216,14 @@ audio_engine_set_config_change_callback :: proc(
 			// Wait for any other thread's active delivery before publishing a new owner/callback
 			// so destroying the previous owner cannot skip draining its running callback.
 			if ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
+				pending := Audio_Config_Pending_Setter {
+					owner_id = eng.owner_id,
+					next     = ivars.pending_setters_head,
+				}
+				if ivars.pending_setters_head != nil {
+					ivars.pending_setters_head.prev = &pending
+				}
+				ivars.pending_setters_head = &pending
 				ivars.pending_setters += 1
 				existing->retain()
 				sync.mutex_unlock(&ivars.lock)
@@ -225,11 +233,19 @@ audio_engine_set_config_change_callback :: proc(
 				for ivars.delivery_depth > 0 && ivars.delivery_tid != cur_tid {
 					sync.cond_wait(&ivars.cond, &ivars.lock)
 				}
+				if pending.prev != nil {
+					pending.prev.next = pending.next
+				} else {
+					ivars.pending_setters_head = pending.next
+				}
+				if pending.next != nil {
+					pending.next.prev = pending.prev
+				}
 				ivars.pending_setters -= 1
-				closing := ivars.closing
+				cancelled := ivars.closing || pending.cancelled
 				sync.mutex_unlock(&ivars.lock)
 				existing->release()
-				if closing {
+				if cancelled {
 					return
 				}
 				continue
@@ -1292,22 +1308,31 @@ audio_semitones_to_rate :: proc(semitones: f32) -> f32 {
 // ===================================================================
 
 @(private = "file")
+Audio_Config_Pending_Setter :: struct {
+	owner_id:  u64,
+	cancelled: bool,
+	prev:      ^Audio_Config_Pending_Setter,
+	next:      ^Audio_Config_Pending_Setter,
+}
+
+@(private = "file")
 Audio_Config_Observer_Ivars :: struct {
-	lock:            sync.Mutex,
-	cond:            sync.Cond,
-	state_lock:      sync.Mutex,
-	delivery_tid:    int,
-	delivery_depth:  int,
-	pending_setters: int,
-	active_frame:    ^Audio_Config_Active_Frame,
-	engine:          ^AV.AudioEngine,
-	shared:          bool,
-	closing:         bool,
-	want_active:     bool,
-	callback:        Audio_Config_Change_Proc,
-	user_data:       rawptr,
-	ctx:             Callback_Context,
-	callback_owner:  u64,
+	lock:                 sync.Mutex,
+	cond:                 sync.Cond,
+	state_lock:           sync.Mutex,
+	delivery_tid:         int,
+	delivery_depth:       int,
+	pending_setters:      int,
+	pending_setters_head: ^Audio_Config_Pending_Setter,
+	active_frame:         ^Audio_Config_Active_Frame,
+	engine:               ^AV.AudioEngine,
+	shared:               bool,
+	closing:              bool,
+	want_active:          bool,
+	callback:             Audio_Config_Change_Proc,
+	user_data:            rawptr,
+	ctx:                  Callback_Context,
+	callback_owner:       u64,
 }
 
 @(private = "file")
@@ -1492,6 +1517,11 @@ audio_engine_detach_config_observer_for_owner :: proc(
 				for f := ivars.active_frame; f != nil; f = f.obs_prev {
 					if f.owner_id == owner_id {
 						f.owner_destroyed = true
+					}
+				}
+				for p := ivars.pending_setters_head; p != nil; p = p.next {
+					if p.owner_id == owner_id {
+						p.cancelled = true
 					}
 				}
 			}
