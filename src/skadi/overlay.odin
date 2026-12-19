@@ -1165,7 +1165,21 @@ overlay_ribbon_tapered :: proc(
 					next_l := p_next - out_next_n
 					next_r := p_next + out_next_n
 					proj := math.abs(cand_n.x * out_dir.x + cand_n.y * out_dir.y)
+					in_crossed :=
+						has_prev &&
+						((prev_l.x - p_cur.x) * cand_dir.x + (prev_l.y - p_cur.y) * cand_dir.y >=
+									-1e-9 ||
+								(prev_r.x - p_cur.x) * cand_dir.x +
+										(prev_r.y - p_cur.y) * cand_dir.y >=
+									-1e-9)
+					out_crossed :=
+						(next_l.x - p_cur.x) * cand_dir.x + (next_l.y - p_cur.y) * cand_dir.y <=
+							1e-9 ||
+						(next_r.x - p_cur.x) * cand_dir.x + (next_r.y - p_cur.y) * cand_dir.y <=
+							1e-9
 					if proj >= min(in_len, out_len) ||
+					   in_crossed ||
+					   out_crossed ||
 					   (has_prev &&
 							   (tri_cross(prev_l, prev_r, cand_r) > 1e-9 ||
 									   tri_cross(prev_l, cand_r, cand_l) > 1e-9)) ||

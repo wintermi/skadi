@@ -6227,6 +6227,97 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect(t, rev_caps_start_outer[0] >= 122 && rev_caps_start_outer[0] <= 134)
 	testing.expect(t, rev_caps_end_outer[0] >= 122 && rev_caps_end_outer[0] <= 134)
 
+	// 5f. Wide joins where an adjacent cross-section endpoint crosses the bisector line must
+	// split rather than double-blend (e.g. (22,25)->(37,25)->(37,50), width 40, pixel (22,40)).
+	wide_join_pts := [3]Vec2{{22, 25}, {37, 25}, {37, 50}}
+	cmd2h := queue->commandBuffer()
+	testing.expect(t, cmd2h != nil)
+	enc2h := cmd2h->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2h->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(
+		ov,
+		wide_join_pts[:],
+		40,
+		40,
+		half_white,
+		half_white,
+		round_caps = false,
+	)
+	testing.expect(t, overlay_encode(ov, cmd2h, out_tex))
+	cmd2h->commit()
+	cmd2h->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	wide_overlap := at_yup(px[:], 22, 40)
+	wide_in_leg := at_yup(px[:], 24, 15)
+	wide_out_leg := at_yup(px[:], 37, 48)
+	wide_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > wide_max {
+				wide_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		wide_overlap[0] >= 122 && wide_overlap[0] <= 134,
+		"wide join double-blended at (22,40): got %d",
+		wide_overlap[0],
+	)
+	testing.expectf(t, wide_max <= 134, "wide join ribbon double-blended: max=%d", wide_max)
+	testing.expect(t, wide_in_leg[0] >= 122 && wide_in_leg[0] <= 134)
+	testing.expect(t, wide_out_leg[0] >= 122 && wide_out_leg[0] <= 134)
+
+	rev_wide_join_pts := [3]Vec2{{37, 50}, {37, 25}, {22, 25}}
+	cmd2i := queue->commandBuffer()
+	testing.expect(t, cmd2i != nil)
+	enc2i := cmd2i->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2i->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	overlay_ribbon_tapered(
+		ov,
+		rev_wide_join_pts[:],
+		40,
+		40,
+		half_white,
+		half_white,
+		round_caps = false,
+	)
+	testing.expect(t, overlay_encode(ov, cmd2i, out_tex))
+	cmd2i->commit()
+	cmd2i->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	rev_wide_overlap := at_yup(px[:], 22, 40)
+	rev_wide_max: u8 = 0
+	for y in 0 ..< 64 {
+		for x in 0 ..< 64 {
+			v := at_yup(px[:], x, y)[0]
+			if v > rev_wide_max {
+				rev_wide_max = v
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		rev_wide_overlap[0] >= 122 && rev_wide_overlap[0] <= 134,
+		"reversed wide join double-blended at (22,40): got %d",
+		rev_wide_overlap[0],
+	)
+	testing.expectf(
+		t,
+		rev_wide_max <= 134,
+		"reversed wide join ribbon double-blended: max=%d",
+		rev_wide_max,
+	)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
