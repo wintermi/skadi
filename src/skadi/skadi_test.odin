@@ -6020,6 +6020,33 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect(t, turn_stub[0] >= 122 && turn_stub[0] <= 134)
 	testing.expect(t, turn_miss[0] < 5)
 
+	// 5c. Reverse direction (short incoming -> long outgoing) must keep full width on both
+	// sides of the long outgoing leg above the join while still avoiding overlap inside the join.
+	cmd2c := queue->commandBuffer()
+	testing.expect(t, cmd2c != nil)
+	enc2c := cmd2c->renderCommandEncoderWithDescriptor(clear_pass)
+	enc2c->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	overlay_set_blend_mode(ov, .Alpha)
+	rev_turn_pts := [3]Vec2{{30, 32}, {32, 32}, {32, 52}}
+	overlay_ribbon_tapered(ov, rev_turn_pts[:], 8, 8, half_white, half_white, round_caps = false)
+	testing.expect(t, overlay_encode(ov, cmd2c, out_tex))
+	cmd2c->commit()
+	cmd2c->waitUntilCompleted()
+
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+	rev_leg_left := at_yup(px[:], 30, 44)
+	rev_leg_right := at_yup(px[:], 34, 44)
+	rev_inside := at_yup(px[:], 31, 34)
+	rev_bevel := at_yup(px[:], 33, 31)
+	rev_miss := at_yup(px[:], 24, 24)
+	testing.expect(t, rev_leg_left[0] >= 122 && rev_leg_left[0] <= 134)
+	testing.expect(t, rev_leg_right[0] >= 122 && rev_leg_right[0] <= 134)
+	testing.expect(t, rev_inside[0] >= 122 && rev_inside[0] <= 134)
+	testing.expect(t, rev_bevel[0] >= 122 && rev_bevel[0] <= 134)
+	testing.expect(t, rev_miss[0] < 5)
+
 	// 6. Rotated camera scissor must clip to the rotated scene rect rather than its framebuffer AABB.
 	rot_sc := scene_create({64, 64})
 	defer scene_destroy(&rot_sc)
@@ -6155,6 +6182,9 @@ test_overlay_ribbon_tapered_preserves_endpoints_with_repeated_points :: proc(t: 
 
 	short_right_turn := [3]Vec2{{0, 20}, {0, 0}, {3, 0}}
 	expect_untwisted(t, short_right_turn[:], 8.0, 8.0)
+
+	short_in_long_out := [3]Vec2{{30, 32}, {32, 32}, {32, 52}}
+	expect_untwisted(t, short_in_long_out[:], 8.0, 8.0)
 
 	// overlay_arc requires at least 3 full-circle segments (matching overlay_ring) so a 270-deg
 	// or full-circle arc cannot invert or collapse into degenerate triangles.

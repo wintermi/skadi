@@ -931,37 +931,35 @@ overlay_ribbon_tapered :: proc(
 	tri_cross :: proc(a, b, c: Vec2) -> f64 {
 		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 	}
-	emit_quad :: proc(
-		ov: ^Overlay,
-		p0, p1, p2, p3: Vec2,
-		c0, c1, c2, c3: Color,
-		clip_active: bool,
-		clip_pt, clip_dir: Vec2,
-	) {
-		if !clip_active {
-			emit_tri_colored(ov, p0, p1, p2, c0, c1, c2)
-			emit_tri_colored(ov, p0, p2, p3, c0, c2, c3)
-			return
+	clip_poly_halfplane :: proc(
+		in_p: []Vec2,
+		in_c: []Color,
+		plane_pt, plane_dir: Vec2,
+		out_p: []Vec2,
+		out_c: []Color,
+	) -> int {
+		n := len(in_p)
+		if n < 3 {
+			return 0
 		}
-		in_p := [4]Vec2{p0, p1, p2, p3}
-		in_c := [4]Color{c0, c1, c2, c3}
-		out_p: [6]Vec2
-		out_c: [6]Color
 		out_n := 0
-
-		for i in 0 ..< 4 {
+		for i in 0 ..< n {
 			a := in_p[i]
-			b := in_p[(i + 1) % 4]
+			b := in_p[(i + 1) % n]
 			ca := in_c[i]
-			cb := in_c[(i + 1) % 4]
-			da := (a.x - clip_pt.x) * clip_dir.x + (a.y - clip_pt.y) * clip_dir.y
-			db := (b.x - clip_pt.x) * clip_dir.x + (b.y - clip_pt.y) * clip_dir.y
+			cb := in_c[(i + 1) % n]
+			da := (a.x - plane_pt.x) * plane_dir.x + (a.y - plane_pt.y) * plane_dir.y
+			db := (b.x - plane_pt.x) * plane_dir.x + (b.y - plane_pt.y) * plane_dir.y
 			a_in := da >= -1e-9
 			b_in := db >= -1e-9
 			if a_in {
-				out_p[out_n] = a
-				out_c[out_n] = ca
-				out_n += 1
+				if out_n == 0 ||
+				   math.abs(a.x - out_p[out_n - 1].x) > 1e-6 ||
+				   math.abs(a.y - out_p[out_n - 1].y) > 1e-6 {
+					out_p[out_n] = a
+					out_c[out_n] = ca
+					out_n += 1
+				}
 			}
 			if a_in != b_in {
 				denom_d := da - db
@@ -984,23 +982,81 @@ overlay_ribbon_tapered :: proc(
 		   math.abs(out_p[out_n - 1].y - out_p[0].y) <= 1e-6 {
 			out_n -= 1
 		}
-		for i in 1 ..< out_n - 1 {
-			if tri_cross(out_p[0], out_p[i], out_p[i + 1]) < -1e-9 {
-				emit_tri_colored(
-					ov,
-					out_p[0],
-					out_p[i],
-					out_p[i + 1],
-					out_c[0],
-					out_c[i],
-					out_c[i + 1],
-				)
+		return out_n
+	}
+	emit_quad :: proc(
+		ov: ^Overlay,
+		p0, p1, p2, p3: Vec2,
+		c0, c1, c2, c3: Color,
+		subtract_active: bool,
+		sub_quad: [4]Vec2,
+	) {
+		if !subtract_active {
+			emit_tri_colored(ov, p0, p1, p2, c0, c1, c2)
+			emit_tri_colored(ov, p0, p2, p3, c0, c2, c3)
+			return
+		}
+		rem_p: [8]Vec2
+		rem_c: [8]Color
+		rem_p[0], rem_p[1], rem_p[2], rem_p[3] = p0, p1, p2, p3
+		rem_c[0], rem_c[1], rem_c[2], rem_c[3] = c0, c1, c2, c3
+		rem_n := 4
+
+		// Subtract the convex CW incoming quad edge-by-edge so only the exact overlap is dropped.
+		for e in 0 ..< 4 {
+			if rem_n < 3 {
+				break
+			}
+			ea := sub_quad[e]
+			eb := sub_quad[(e + 1) % 4]
+			edge := eb - ea
+			elen := math.sqrt(edge.x * edge.x + edge.y * edge.y)
+			if elen <= 1e-6 {
+				continue
+			}
+			out_n := Vec2{-edge.y / elen, edge.x / elen}
+			ext_p: [8]Vec2
+			ext_c: [8]Color
+			ext_n := clip_poly_halfplane(
+				rem_p[:rem_n],
+				rem_c[:rem_n],
+				ea,
+				out_n,
+				ext_p[:],
+				ext_c[:],
+			)
+			for i in 1 ..< ext_n - 1 {
+				if tri_cross(ext_p[0], ext_p[i], ext_p[i + 1]) < -1e-9 {
+					emit_tri_colored(
+						ov,
+						ext_p[0],
+						ext_p[i],
+						ext_p[i + 1],
+						ext_c[0],
+						ext_c[i],
+						ext_c[i + 1],
+					)
+				}
+			}
+			next_p: [8]Vec2
+			next_c: [8]Color
+			rem_n = clip_poly_halfplane(
+				rem_p[:rem_n],
+				rem_c[:rem_n],
+				ea,
+				Vec2{-out_n.x, -out_n.y},
+				next_p[:],
+				next_c[:],
+			)
+			for i in 0 ..< rem_n {
+				rem_p[i] = next_p[i]
+				rem_c[i] = next_c[i]
 			}
 		}
 	}
 
-	clip_active := false
-	clip_pt, clip_dir: Vec2
+	subtract_active := false
+	sub_quad: [4]Vec2
 
 	p_prev: Vec2
 	p_cur := points[0]
@@ -1054,6 +1110,7 @@ overlay_ribbon_tapered :: proc(
 					in_n := Vec2{-in_dir.y * half, in_dir.x * half}
 					in_l := p_cur - in_n
 					in_r := p_cur + in_n
+					in_quad := [4]Vec2{prev_l, prev_r, in_r, in_l}
 					if has_prev {
 						emit_quad(
 							ov,
@@ -1065,17 +1122,17 @@ overlay_ribbon_tapered :: proc(
 							prev_col,
 							col,
 							col,
-							clip_active,
-							clip_pt,
-							clip_dir,
+							subtract_active,
+							sub_quad,
 						)
-						clip_active = false
+						subtract_active = false
 					}
 					out_n := Vec2{-out_dir.y * half, out_dir.x * half}
 					out_l := p_cur - out_n
 					out_r := p_cur + out_n
 					// For non-foldback splits, fill the outside corner with a bevel triangle and
-					// clip the outgoing quad against the incoming end plane to prevent overlap.
+					// subtract the incoming quad from the outgoing quad to prevent overlap while
+					// preserving the full outgoing width past the join.
 					if has_prev && !is_foldback && half > 0 {
 						turn := in_dir.x * out_dir.y - in_dir.y * out_dir.x
 						if turn > 1e-9 {
@@ -1083,9 +1140,8 @@ overlay_ribbon_tapered :: proc(
 						} else if turn < -1e-9 {
 							emit_tri_colored(ov, p_cur, in_r, out_r, col, col, col)
 						}
-						clip_active = true
-						clip_pt = p_cur
-						clip_dir = in_dir
+						subtract_active = true
+						sub_quad = in_quad
 					}
 					if !has_prev {
 						first_pt = p_cur
@@ -1141,11 +1197,10 @@ overlay_ribbon_tapered :: proc(
 					prev_col,
 					col,
 					col,
-					clip_active,
-					clip_pt,
-					clip_dir,
+					subtract_active,
+					sub_quad,
 				)
-				clip_active = false
+				subtract_active = false
 			}
 			prev_l, prev_r = cur_l, cur_r
 			prev_col = col
