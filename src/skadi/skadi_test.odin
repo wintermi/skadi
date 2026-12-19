@@ -8205,9 +8205,69 @@ test_audio_engine_concurrent_callbacks_clear_and_replace_no_deadlock :: proc(t: 
 	testing.expect_value(t, sync.atomic_load_explicit(&rep_state.second_calls, .Acquire), 1)
 }
 
+@(private = "file")
+test_wait_cond_flag :: proc(
+	lock: ^sync.Mutex,
+	cond: ^sync.Cond,
+	flag: ^bool,
+	timeout := 2 * time.Second,
+) -> bool {
+	deadline := time.tick_now()
+	sync.mutex_lock(lock)
+	defer sync.mutex_unlock(lock)
+	for !flag^ {
+		elapsed := time.tick_since(deadline)
+		if elapsed >= timeout {
+			return false
+		}
+		sync.cond_wait_with_timeout(cond, lock, timeout - elapsed)
+	}
+	return true
+}
+
+@(private = "file")
+test_release_cond_and_join :: proc(
+	lock: ^sync.Mutex,
+	cond: ^sync.Cond,
+	release: ^bool,
+	threads: ..^thread.Thread,
+) {
+	sync.mutex_lock(lock)
+	release^ = true
+	sync.cond_broadcast(cond)
+	sync.mutex_unlock(lock)
+	for th in threads {
+		if th != nil {
+			thread.join(th)
+			thread.destroy(th)
+		}
+	}
+}
+
+@(private = "file")
+test_release_sema_and_join :: proc(proceed: ^sync.Sema, threads: ..^thread.Thread) {
+	sync.sema_post(proceed)
+	for th in threads {
+		if th != nil {
+			thread.join(th)
+			thread.destroy(th)
+		}
+	}
+}
+
 @(test)
 test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc(t: ^testing.T) {
 	scoped_autoreleasepool()
+
+	// Verify the bounded wait helper returns false cleanly on timeout rather than hanging.
+	{
+		mu: sync.Mutex
+		cv: sync.Cond
+		flag := false
+		testing.expect(t, !test_wait_cond_flag(&mu, &cv, &flag, 5 * time.Millisecond))
+		flag = true
+		testing.expect(t, test_wait_cond_flag(&mu, &cv, &flag, 5 * time.Millisecond))
+	}
 
 	sc := scene_create({320, 240})
 	defer scene_destroy(&sc)
@@ -8263,13 +8323,12 @@ test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc
 				s.eng_b.raw,
 			)
 		})
-		testing.expect(t, t_notify != nil)
-
-		sync.mutex_lock(&st.lock)
-		for !st.entered_a {
-			sync.cond_wait(&st.cond, &st.lock)
+		if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.entered_a) {
+			testing.expect(t, false, "timed out waiting for A callback entry")
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release_a, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
 		}
-		sync.mutex_unlock(&st.lock)
 
 		t_replace := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 			scoped_autoreleasepool()
@@ -8392,13 +8451,12 @@ test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc
 				s.eng_b.raw,
 			)
 		})
-		testing.expect(t, t_notify != nil)
-
-		sync.mutex_lock(&st.lock)
-		for !st.handed_over {
-			sync.cond_wait(&st.cond, &st.lock)
+		if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.handed_over) {
+			testing.expect(t, false, "timed out waiting for handover callback entry")
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release_a, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
 		}
-		sync.mutex_unlock(&st.lock)
 
 		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^Handover_State) {
 			scoped_autoreleasepool()
@@ -8489,13 +8547,12 @@ test_audio_engine_shared_destroy_drains_previous_owner_after_replacement :: proc
 				s.raw,
 			)
 		})
-		testing.expect(t, t_notify != nil)
-
-		sync.mutex_lock(&st.lock)
-		for !st.cleared {
-			sync.cond_wait(&st.cond, &st.lock)
+		if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.cleared) {
+			testing.expect(t, false, "timed out waiting for clear callback entry")
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release_a, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
 		}
-		sync.mutex_unlock(&st.lock)
 
 		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^Clear_State) {
 			scoped_autoreleasepool()
@@ -8605,13 +8662,12 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 				s.raw,
 			)
 		})
-		testing.expect(t, t_notify != nil)
-
-		sync.mutex_lock(&st.lock)
-		for !st.entered {
-			sync.cond_wait(&st.cond, &st.lock)
+		if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.entered) {
+			testing.expect(t, false, "timed out waiting for reregister callback entry")
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
 		}
-		sync.mutex_unlock(&st.lock)
 
 		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^Reregister_State) {
 			scoped_autoreleasepool()
@@ -8721,13 +8777,12 @@ test_audio_engine_shared_destroy_blocks_callback_reregistration :: proc(t: ^test
 				s.eng_b.raw,
 			)
 		})
-		testing.expect(t, t_notify != nil)
-
-		sync.mutex_lock(&st.lock)
-		for !st.handed_over {
-			sync.cond_wait(&st.cond, &st.lock)
+		if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.handed_over) {
+			testing.expect(t, false, "timed out waiting for preserve-handover callback entry")
+			test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+			audio_engine_destroy(&eng_a)
+			return
 		}
-		sync.mutex_unlock(&st.lock)
 
 		t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^Preserve_State) {
 			scoped_autoreleasepool()
@@ -8891,13 +8946,12 @@ test_audio_engine_standalone_destroy_blocks_callback_reregistration :: proc(t: ^
 			s.raw,
 		)
 	})
-	testing.expect(t, t_notify != nil)
-
-	sync.mutex_lock(&st.lock)
-	for !st.entered {
-		sync.cond_wait(&st.cond, &st.lock)
+	if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.entered) {
+		testing.expect(t, false, "timed out waiting for standalone callback entry")
+		test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+		audio_engine_destroy(&eng)
+		return
 	}
-	sync.mutex_unlock(&st.lock)
 
 	t_destroy := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 		scoped_autoreleasepool()
@@ -8992,13 +9046,12 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 			s.raw,
 		)
 	})
-	testing.expect(t, t_notify != nil)
-
-	sync.mutex_lock(&st.lock)
-	for !st.entered {
-		sync.cond_wait(&st.cond, &st.lock)
+	if t_notify == nil || !test_wait_cond_flag(&st.lock, &st.cond, &st.entered) {
+		testing.expect(t, false, "timed out waiting for standalone callback entry")
+		test_release_cond_and_join(&st.lock, &st.cond, &st.release, t_notify)
+		audio_engine_destroy(&eng)
+		return
 	}
-	sync.mutex_unlock(&st.lock)
 
 	t_register := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 		scoped_autoreleasepool()
@@ -9102,13 +9155,12 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 				s.eng_b.raw,
 			)
 		})
-		testing.expect(t, t_snotify != nil)
-
-		sync.mutex_lock(&sst.lock)
-		for !sst.entered {
-			sync.cond_wait(&sst.cond, &sst.lock)
+		if t_snotify == nil || !test_wait_cond_flag(&sst.lock, &sst.cond, &sst.entered) {
+			testing.expect(t, false, "timed out waiting for shared pending-cancel callback entry")
+			test_release_cond_and_join(&sst.lock, &sst.cond, &sst.release, t_snotify)
+			audio_engine_destroy(&eng_a)
+			return
 		}
-		sync.mutex_unlock(&sst.lock)
 
 		t_sreg := thread.create_and_start_with_poly_data(&sst, proc(s: ^Shared_State) {
 			scoped_autoreleasepool()
@@ -9204,13 +9256,12 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 				s.raw,
 			)
 		})
-		testing.expect(t, t_snotify != nil)
-
-		sync.mutex_lock(&sst.lock)
-		for !sst.entered {
-			sync.cond_wait(&sst.cond, &sst.lock)
+		if t_snotify == nil || !test_wait_cond_flag(&sst.lock, &sst.cond, &sst.entered) {
+			testing.expect(t, false, "timed out waiting for solo shared callback entry")
+			test_release_cond_and_join(&sst.lock, &sst.cond, &sst.release, t_snotify)
+			audio_engine_destroy(&eng_a)
+			return
 		}
-		sync.mutex_unlock(&sst.lock)
 
 		t_sreg := thread.create_and_start_with_poly_data(&sst, proc(s: ^Solo_Shared_State) {
 			scoped_autoreleasepool()
@@ -9369,13 +9420,12 @@ test_audio_engine_pending_registration_cancelled_when_callback_destroys_engine :
 				s.eng_a_val.raw,
 			)
 		})
-		testing.expect(t, t_snotify != nil)
-
-		sync.mutex_lock(&sst.lock)
-		for !sst.entered {
-			sync.cond_wait(&sst.cond, &sst.lock)
+		if t_snotify == nil || !test_wait_cond_flag(&sst.lock, &sst.cond, &sst.entered) {
+			testing.expect(t, false, "timed out waiting for sole shared callback entry")
+			test_release_cond_and_join(&sst.lock, &sst.cond, &sst.release, t_snotify)
+			audio_engine_destroy(&eng_a)
+			return
 		}
-		sync.mutex_unlock(&sst.lock)
 
 		t_sreg := thread.create_and_start_with_poly_data(&sst, proc(s: ^Sole_State) {
 			scoped_autoreleasepool()
@@ -10313,7 +10363,11 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			)
 		})
 		testing.expect(t, t_cb != nil)
-		sync.sema_wait(&st.entered)
+		if t_cb == nil || !sync.sema_wait_with_timeout(&st.entered, 2 * time.Second) {
+			testing.expect(t, false, "timed out waiting for external-clear callback entry")
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 			scoped_autoreleasepool()
@@ -10380,7 +10434,11 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			)
 		})
 		testing.expect(t, t_cb != nil)
-		sync.sema_wait(&st.entered)
+		if t_cb == nil || !sync.sema_wait_with_timeout(&st.entered, 2 * time.Second) {
+			testing.expect(t, false, "timed out waiting for external-clear callback entry")
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 			scoped_autoreleasepool()
@@ -10465,7 +10523,11 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			)
 		})
 		testing.expect(t, t_cb != nil)
-		sync.sema_wait(&st.entered)
+		if t_cb == nil || !sync.sema_wait_with_timeout(&st.entered, 2 * time.Second) {
+			testing.expect(t, false, "timed out waiting for external-clear callback entry")
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 			scoped_autoreleasepool()
@@ -10559,7 +10621,11 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			)
 		})
 		testing.expect(t, t_cb != nil)
-		sync.sema_wait(&st.entered)
+		if t_cb == nil || !sync.sema_wait_with_timeout(&st.entered, 2 * time.Second) {
+			testing.expect(t, false, "timed out waiting for external-clear callback entry")
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 			scoped_autoreleasepool()
@@ -10641,7 +10707,11 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			audio_engine_config_observer_deliver_for_test(s.eng.raw)
 		})
 		testing.expect(t, t_cb != nil)
-		testing.expect(t, sync.sema_wait_with_timeout(&st.entered, 2 * time.Second))
+		if t_cb == nil || !sync.sema_wait_with_timeout(&st.entered, 2 * time.Second) {
+			testing.expect(t, false, "timed out waiting for external-clear gap callback entry")
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 			scoped_autoreleasepool()
@@ -10727,7 +10797,11 @@ test_audio_engine_external_clear_beats_in_flight_reregistration :: proc(t: ^test
 			audio_engine_config_observer_deliver_for_test(s.eng_a.raw)
 		})
 		testing.expect(t, t_cb != nil)
-		testing.expect(t, sync.sema_wait_with_timeout(&st.entered, 2 * time.Second))
+		if t_cb == nil || !sync.sema_wait_with_timeout(&st.entered, 2 * time.Second) {
+			testing.expect(t, false, "timed out waiting for external-clear gap callback entry")
+			test_release_sema_and_join(&st.proceed, t_cb)
+			return
+		}
 
 		t_clear := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
 			scoped_autoreleasepool()
