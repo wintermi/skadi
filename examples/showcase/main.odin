@@ -207,9 +207,21 @@ render_audio :: proc(out: [][2]f32, sample_rate: f64, user_data: rawptr) {
 
 on_audio_config_change :: proc(eng: skadi.Audio_Engine, restarted: bool, user_data: rawptr) {
 	d := (^Showcase)(user_data)
-	sync.guard(&d.route_lock)
+	sync.mutex_lock(&d.route_lock)
+	has_stream := d.audio_stream != nil
+	sync.mutex_unlock(&d.route_lock)
+
+	ready := has_stream && (restarted || skadi.audio_engine_is_running(eng))
+	if has_stream && !ready {
+		// Retry startup outside route_lock when initial startup failed (no output device at
+		// launch), enabling playback and subsequent automatic recovery once a device appears.
+		ready = skadi.audio_engine_start(eng)
+	}
+
+	sync.mutex_lock(&d.route_lock)
 	d.route_changes += 1
-	d.audio_ready = d.audio_stream != nil && (restarted || skadi.audio_engine_is_running(eng))
+	d.audio_ready = d.audio_stream != nil && ready
+	sync.mutex_unlock(&d.route_lock)
 }
 
 on_key_down :: proc(scene: skadi.Scene, ev: skadi.Key_Event, user_data: rawptr) {
