@@ -5811,6 +5811,67 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 	clear_px := render_center(ren, queue, out_tex, 0.032, blue_bg)
 	testing.expect(t, clear_px[0] < 5 && clear_px[1] < 5 && clear_px[2] > 240)
 
+	// Pooled semi-transparent tint (both full and partial color_blend) must apply tint alpha
+	// once rather than squaring it through SpriteKit's v_color_mix.a.
+	sprite_pool_begin_frame(pool)
+	p4 := SPRITE_EMIT_DEFAULT
+	p4.texture = sub
+	p4.position = {32, 32}
+	p4.size = {64, 64}
+	p4.color = color_rgba(1.0, 0.0, 0.0, 0.5)
+	p4.color_blend = 1.0
+	p4.shader = lighting_2d_shader(l)
+	p4.lighting_2d = true
+	_, ok4 := sprite_pool_emit(pool, p4)
+	testing.expect(t, ok4)
+	sprite_pool_end_frame(pool)
+
+	pooled_semi_red_px := render_center(ren, queue, out_tex, 0.036, blue_bg)
+
+	sprite_pool_begin_frame(pool)
+	p5 := p4
+	p5.color = color_rgba(1.0, 0.0, 0.0, 0.0)
+	p5.color_blend = 0.5
+	_, ok5 := sprite_pool_emit(pool, p5)
+	testing.expect(t, ok5)
+	sprite_pool_end_frame(pool)
+
+	pooled_half_blend_px := render_center(ren, queue, out_tex, 0.040, blue_bg)
+	// tint = mix((1,1,1,1), (1,0,0,0), 0.5) = (1, 0.5, 0.5, 0.5) over blue (0,0,255):
+	// expected ~(127, 64, 191), not double-applied ~(63, 32, 223).
+	testing.expectf(
+		t,
+		pooled_half_blend_px[0] > 110 &&
+		pooled_half_blend_px[0] < 145 &&
+		pooled_half_blend_px[1] > 50 &&
+		pooled_half_blend_px[1] < 80 &&
+		pooled_half_blend_px[2] > 175 &&
+		pooled_half_blend_px[2] < 208,
+		"pooled partial color_blend double-applied alpha: got %v",
+		pooled_half_blend_px,
+	)
+
+	// Reusing the same pool slot for an unlit sprite must restore sprite color and blend factor.
+	sprite_pool_begin_frame(pool)
+	p6 := SPRITE_EMIT_DEFAULT
+	p6.texture = sub
+	p6.position = {32, 32}
+	p6.size = {64, 64}
+	p6.color = COLOR_GREEN
+	p6.color_blend = 1.0
+	p6.lighting_2d = false
+	_, ok6 := sprite_pool_emit(pool, p6)
+	testing.expect(t, ok6)
+	sprite_pool_end_frame(pool)
+
+	unlit_green_px := render_center(ren, queue, out_tex, 0.044, blue_bg)
+	testing.expectf(
+		t,
+		unlit_green_px[0] < 10 && unlit_green_px[1] > 240 && unlit_green_px[2] < 10,
+		"unlit slot reuse failed to restore sprite color/blend: got %v",
+		unlit_green_px,
+	)
+
 	// Direct sprite path: keep sprite color opaque white (v_color_mix.a == 1) so the shader's
 	// a_tint handling alone determines opacity for clear, low-alpha, and semi-transparent tints.
 	sprite_pool_clear(pool)
@@ -5844,6 +5905,15 @@ test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing
 		semi_red_px[1] < 15 &&
 		semi_red_px[2] > 90 &&
 		semi_red_px[2] < 170,
+	)
+	testing.expectf(
+		t,
+		abs(int(pooled_semi_red_px[0]) - int(semi_red_px[0])) <= 2 &&
+		abs(int(pooled_semi_red_px[1]) - int(semi_red_px[1])) <= 2 &&
+		abs(int(pooled_semi_red_px[2]) - int(semi_red_px[2])) <= 2,
+		"pooled semi-red %v did not match direct sprite %v",
+		pooled_semi_red_px,
+		semi_red_px,
 	)
 
 	// Default packed texture options (linear filtering, no mipmaps, 0.5 px inset) must not bleed

@@ -205,14 +205,19 @@ sprite_pool_emit :: proc(
 	node_set_alpha(sp, params.alpha)
 	node_set_z_position(sp, params.z_position)
 
-	if !slot.color_valid || params.color != slot.color {
-		sprite_set_color(sp, params.color)
-		slot.color = params.color
+	// Lighting_2D applies tint RGB and alpha via `a_tint` while SpriteKit folds `color.a`
+	// (weighted by `color_blend`) into `v_color_mix.a`; keep the sprite color opaque so tint
+	// alpha is not applied twice, while `node_set_alpha` still flows through `v_color_mix.a`.
+	sprite_color := COLOR_WHITE if params.lighting_2d else params.color
+	sprite_color_blend := 0.0 if params.lighting_2d else params.color_blend
+	if !slot.color_valid || sprite_color != slot.color {
+		sprite_set_color(sp, sprite_color)
+		slot.color = sprite_color
 		slot.color_valid = true
 	}
-	if params.color_blend != slot.color_blend {
-		sprite_set_color_blend_factor(sp, params.color_blend)
-		slot.color_blend = params.color_blend
+	if sprite_color_blend != slot.color_blend {
+		sprite_set_color_blend_factor(sp, sprite_color_blend)
+		slot.color_blend = sprite_color_blend
 	}
 	if params.blend_mode != slot.blend_mode {
 		sprite_set_blend_mode(sp, params.blend_mode)
