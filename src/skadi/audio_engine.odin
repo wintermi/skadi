@@ -88,6 +88,9 @@ audio_engine_start :: proc(eng: Audio_Engine) -> bool {
 			if obs := audio_engine_ensure_config_observer(eng); obs != nil {
 				ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
 				sync.mutex_lock(&ivars.lock)
+				if eng.raw->isInManualRenderingMode() {
+					ivars.offline = true
+				}
 				ivars.want_active = !ivars.offline
 				sync.mutex_unlock(&ivars.lock)
 			}
@@ -1248,6 +1251,7 @@ audio_engine_ensure_config_observer :: proc(eng: Audio_Engine) -> ^NS.Object {
 	ivars := (^Audio_Config_Observer_Ivars)(ObjC.object_getIndexedIvars(obs))
 	ivars.engine = eng.raw
 	ivars.shared = eng.shared
+	ivars.offline = eng.raw->isInManualRenderingMode()
 
 	ObjC.objc_setAssociatedObject(eng.raw, &audio_config_observer_key, obs, .Retain)
 	obs->release()

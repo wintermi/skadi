@@ -5897,6 +5897,9 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 	eng, ok := audio_engine_create()
 	testing.expect(t, ok)
 	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+	// Starting an offline engine before registering a callback creates the observer after
+	// enable_offline; offline mode must be preserved so recovery never reports restarted=true.
+	testing.expect(t, audio_engine_start(eng))
 
 	cap := Capture {
 		eng_ptr = &eng,
@@ -5916,7 +5919,7 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 	)
 
 	center := NS.NotificationCenter.defaultCenter()
-	// 1. Offline / stopped engine must invoke callback without attempting a live restart.
+	// 1. Running offline engine must invoke callback without attempting a live restart.
 	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng.raw)
 	testing.expect_value(t, cap.calls, 1)
 	testing.expect(t, !cap.last_restarted)
