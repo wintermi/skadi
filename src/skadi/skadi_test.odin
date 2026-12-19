@@ -6949,3 +6949,61 @@ test_post_pipeline_bloom_upsample_spread_and_app_helpers :: proc(t: ^testing.T) 
 	wide := sample_halo(pp, ov, queue, out_tex, 1.25)
 	testing.expect(t, wide > tight)
 }
+
+@(test)
+test_sprite_pool_release_unused_textures_detaches_hidden_slots_only :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	px: [4 * 4 * 4]u8
+	for &b in px {
+		b = 255
+	}
+	tex_a, ok_a := texture_create_rgba8(px[:], 4, 4)
+	tex_b, ok_b := texture_create_rgba8(px[:], 4, 4)
+	testing.expect(t, ok_a && ok_b)
+	defer texture_destroy(&tex_a)
+	defer texture_destroy(&tex_b)
+
+	pool, pool_ok := sprite_pool_create(3)
+	testing.expect(t, pool_ok)
+	defer sprite_pool_destroy(&pool)
+
+	// Frame 1: emit 2 sprites using tex_a.
+	sprite_pool_begin_frame(pool)
+	p := SPRITE_EMIT_DEFAULT
+	p.texture = tex_a
+	p.size = {8, 8}
+	_, e0 := sprite_pool_emit(pool, p)
+	_, e1 := sprite_pool_emit(pool, p)
+	testing.expect(t, e0 && e1)
+	sprite_pool_end_frame(pool)
+
+	// Frame 2: emit only 1 sprite using tex_b -> slot 1 is hidden and still holds tex_a.
+	sprite_pool_begin_frame(pool)
+	p.texture = tex_b
+	_, e2 := sprite_pool_emit(pool, p)
+	testing.expect(t, e2)
+	sprite_pool_end_frame(pool)
+
+	// Releasing unused textures after end_frame clears hidden slot 1 without disturbing active slot 0.
+	sprite_pool_release_unused_textures(pool)
+	t0, has0 := sprite_texture(pool.slots[0].sprite)
+	_, has1 := sprite_texture(pool.slots[1].sprite)
+	testing.expect(t, has0 && t0.raw == tex_b.raw)
+	testing.expect(t, !has1)
+	testing.expect(t, pool.slots[1].texture == nil)
+
+	// Releasing after begin_frame (active == 0) clears every slot, and re-emitting tex_a rebinds cleanly.
+	sprite_pool_begin_frame(pool)
+	sprite_pool_release_unused_textures(pool)
+	_, has0_after := sprite_texture(pool.slots[0].sprite)
+	testing.expect(t, !has0_after)
+	testing.expect(t, pool.slots[0].texture == nil)
+
+	p.texture = tex_a
+	sp_rebound, ok_rebound := sprite_pool_emit(pool, p)
+	testing.expect(t, ok_rebound)
+	t_rebound, has_rebound := sprite_texture(sp_rebound)
+	testing.expect(t, has_rebound && t_rebound.raw == tex_a.raw)
+	sprite_pool_end_frame(pool)
+}

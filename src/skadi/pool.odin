@@ -282,3 +282,20 @@ sprite_pool_clear :: proc(pool: ^Sprite_Pool) {
 	pool.active = 0
 	pool.prev_active = 0
 }
+
+// Detaches textures from every currently unused slot (`active ..< capacity`), resetting them to
+// `default_tex` so swapped-out assets are not retained by hidden sprites. Safe to call after
+// `sprite_pool_begin_frame` / `sprite_pool_clear` (clears all slots) or after `sprite_pool_end_frame`
+// (clears hidden slots only).
+sprite_pool_release_unused_textures :: proc(pool: ^Sprite_Pool) {
+	if pool == nil {
+		return
+	}
+	for i in pool.active ..< len(pool.slots) {
+		slot := &pool.slots[i]
+		if slot.texture != pool.default_tex.raw {
+			sprite_set_texture(slot.sprite, pool.default_tex)
+			slot.texture = pool.default_tex.raw
+		}
+	}
+}
