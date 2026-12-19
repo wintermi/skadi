@@ -27,9 +27,11 @@ Overlay_Vertex :: struct {
 
 @(private = "file")
 Overlay_Run :: struct {
-	start: int,
-	count: int,
-	blend: Overlay_Blend,
+	start:       int,
+	count:       int,
+	blend:       Overlay_Blend,
+	has_scissor: bool,
+	scissor:     Rect,
 }
 
 @(private = "file")
@@ -49,22 +51,24 @@ Overlay_Buffer_Slot :: struct {
 // Batched immediate-mode Metal 2D primitive renderer (triangles, lines, rects, circles, rings,
 // ribbons) supporting Alpha and Additive blending over any 2D coordinate rectangle or camera transform.
 Overlay :: struct {
-	device:        ^MTL.Device,
-	pso_alpha:     ^MTL.RenderPipelineState,
-	pso_add:       ^MTL.RenderPipelineState,
-	slots:         [dynamic]Overlay_Buffer_Slot,
-	active_slot:   int,
-	max_vertices:  int,
-	vertices:      []Overlay_Vertex,
-	vertex_count:  int,
-	runs:          [OVERLAY_MAX_RUNS]Overlay_Run,
-	run_count:     int,
-	current_blend: Overlay_Blend,
-	bounds:        Rect,
-	proj_row0:     [4]f32,
-	proj_row1:     [4]f32,
-	proj_valid:    bool,
-	allocator:     runtime.Allocator,
+	device:              ^MTL.Device,
+	pso_alpha:           ^MTL.RenderPipelineState,
+	pso_add:             ^MTL.RenderPipelineState,
+	slots:               [dynamic]Overlay_Buffer_Slot,
+	active_slot:         int,
+	max_vertices:        int,
+	vertices:            []Overlay_Vertex,
+	vertex_count:        int,
+	runs:                [OVERLAY_MAX_RUNS]Overlay_Run,
+	run_count:           int,
+	current_blend:       Overlay_Blend,
+	current_has_scissor: bool,
+	current_scissor:     Rect,
+	bounds:              Rect,
+	proj_row0:           [4]f32,
+	proj_row1:           [4]f32,
+	proj_valid:          bool,
+	allocator:           runtime.Allocator,
 }
 
 @(private = "file")
@@ -357,6 +361,8 @@ overlay_begin_rect :: proc(ov: ^Overlay, bounds: Rect) {
 	ov.vertex_count = 0
 	ov.run_count = 0
 	ov.current_blend = .Alpha
+	ov.current_has_scissor = false
+	ov.current_scissor = {}
 	overlay_set_bounds(ov, bounds)
 }
 
@@ -375,6 +381,8 @@ overlay_begin_camera :: proc(
 	ov.vertex_count = 0
 	ov.run_count = 0
 	ov.current_blend = .Alpha
+	ov.current_has_scissor = false
+	ov.current_scissor = {}
 
 	r0, r1, bounds, ok := overlay_proj_from_camera(cam, scene, viewport_size)
 	ov.bounds = bounds
@@ -528,6 +536,24 @@ overlay_set_blend_mode :: proc(ov: ^Overlay, mode: Overlay_Blend) {
 	ov.current_blend = mode
 }
 
+// Clips subsequent overlay draws to `rect` in the overlay's active coordinate space
+// (scene or viewport units matching the current projection).
+overlay_set_scissor :: proc(ov: ^Overlay, rect: Rect) {
+	if ov == nil {
+		return
+	}
+	ov.current_has_scissor = true
+	ov.current_scissor = rect
+}
+
+overlay_clear_scissor :: proc(ov: ^Overlay) {
+	if ov == nil {
+		return
+	}
+	ov.current_has_scissor = false
+	ov.current_scissor = {}
+}
+
 overlay_vertex_count :: proc(ov: ^Overlay) -> int {
 	if ov == nil {
 		return 0
@@ -645,14 +671,172 @@ overlay_ring :: proc(
 	}
 }
 
-// Draws a connected strip of quads along `points` (useful for trails, scarves, laser beams).
-overlay_ribbon :: proc(ov: ^Overlay, points: []Vec2, width: f64, color: Color) {
-	if ov == nil || len(points) < 2 || !is_positive_finite(width) {
+// Draws a partial ring arc between `start_angle` and `end_angle` (radians, CCW from +X).
+// `segments` specifies the full-circle tessellation density; the arc scales proportionally.
+overlay_arc :: proc(
+	ov: ^Overlay,
+	center: Vec2,
+	inner_radius, outer_radius: f64,
+	start_angle, end_angle: f64,
+	color: Color,
+	segments := 28,
+) {
+	if ov == nil ||
+	   !is_positive_finite(outer_radius) ||
+	   !is_finite(inner_radius) ||
+	   inner_radius < 0 ||
+	   inner_radius >= outer_radius ||
+	   !is_finite(start_angle) ||
+	   !is_finite(end_angle) ||
+	   segments < 1 {
 		return
 	}
-	half := width * 0.5
+	sweep := clamp(end_angle - start_angle, -math.TAU, math.TAU)
+	if math.abs(sweep) <= 1e-9 {
+		return
+	}
+	steps := max(int(math.ceil(f64(segments) * math.abs(sweep) / math.TAU)), 1)
+	step := sweep / f64(steps)
+	dir0 := Vec2{math.cos(start_angle), math.sin(start_angle)}
+	p_in := center + dir0 * inner_radius
+	p_out := center + dir0 * outer_radius
+	for i in 1 ..= steps {
+		ang := start_angle + f64(i) * step
+		dir := Vec2{math.cos(ang), math.sin(ang)}
+		c_in := center + dir * inner_radius
+		c_out := center + dir * outer_radius
+		overlay_triangle(ov, p_in, p_out, c_out, color)
+		overlay_triangle(ov, p_in, c_out, c_in, color)
+		p_in, p_out = c_in, c_out
+	}
+}
+
+overlay_ellipse :: proc(ov: ^Overlay, center: Vec2, rx, ry: f64, color: Color, segments := 28) {
+	if ov == nil || !is_positive_finite(rx) || !is_positive_finite(ry) || segments < 3 {
+		return
+	}
+	step := math.TAU / f64(segments)
+	prev := center + Vec2{rx, 0}
+	for i in 1 ..= segments {
+		ang := f64(i) * step
+		cur := center + Vec2{math.cos(ang) * rx, math.sin(ang) * ry}
+		overlay_triangle(ov, center, prev, cur, color)
+		prev = cur
+	}
+}
+
+overlay_rounded_rect :: proc(
+	ov: ^Overlay,
+	rect: Rect,
+	corner_radius: f64,
+	color: Color,
+	corner_segments := 6,
+) {
+	if ov == nil || !is_positive_finite(rect.width) || !is_positive_finite(rect.height) {
+		return
+	}
+	if !is_positive_finite(corner_radius) || corner_segments < 1 {
+		overlay_rect(ov, rect, color)
+		return
+	}
+	r := min(corner_radius, min(rect.width, rect.height) * 0.5)
+	center := Vec2{rect.x + rect.width * 0.5, rect.y + rect.height * 0.5}
+	// Four corner arc centers in CCW order starting from bottom-right.
+	corners := [4]struct {
+		c:     Vec2,
+		start: f64,
+	} {
+		{{rect.x + rect.width - r, rect.y + r}, -math.PI * 0.5},
+		{{rect.x + rect.width - r, rect.y + rect.height - r}, 0.0},
+		{{rect.x + r, rect.y + rect.height - r}, math.PI * 0.5},
+		{{rect.x + r, rect.y + r}, math.PI},
+	}
+
+	first: Vec2
+	prev: Vec2
+	has_first := false
+	step := (math.PI * 0.5) / f64(corner_segments)
+	for corner in corners {
+		for s in 0 ..= corner_segments {
+			ang := corner.start + f64(s) * step
+			pt := corner.c + Vec2{math.cos(ang) * r, math.sin(ang) * r}
+			if !has_first {
+				first = pt
+				prev = pt
+				has_first = true
+			} else {
+				overlay_triangle(ov, center, prev, pt, color)
+				prev = pt
+			}
+		}
+	}
+	if has_first {
+		overlay_triangle(ov, center, prev, first, color)
+	}
+}
+
+// Draws a connected strip of quads along `points` (useful for trails, scarves, laser beams).
+overlay_ribbon :: proc(ov: ^Overlay, points: []Vec2, width: f64, color: Color) {
+	overlay_ribbon_tapered(ov, points, width, width, color, color, false)
+}
+
+// Draws a ribbon along `points` tapering from `start_width`/`start_color` to `end_width`/`end_color`.
+overlay_ribbon_tapered :: proc(
+	ov: ^Overlay,
+	points: []Vec2,
+	start_width, end_width: f64,
+	start_color, end_color: Color,
+	round_caps := false,
+) {
+	if ov == nil ||
+	   len(points) < 2 ||
+	   !is_finite(start_width) ||
+	   !is_finite(end_width) ||
+	   start_width < 0 ||
+	   end_width < 0 ||
+	   (start_width == 0 && end_width == 0) {
+		return
+	}
+	lerp_color :: proc(a, b: Color, t: f64) -> Color {
+		return Color {
+			r = a.r + (b.r - a.r) * t,
+			g = a.g + (b.g - a.g) * t,
+			b = a.b + (b.b - a.b) * t,
+			a = a.a + (b.a - a.a) * t,
+		}
+	}
+	emit_tri_colored :: proc(ov: ^Overlay, a, b, c: Vec2, ca, cb, cc: Color) {
+		if ov.vertex_count + 3 > len(ov.vertices) {
+			return
+		}
+		run := overlay_ensure_run(ov)
+		if run == nil {
+			return
+		}
+		i := ov.vertex_count
+		ov.vertices[i + 0] = Overlay_Vertex {
+			pos   = {f32(a.x), f32(a.y)},
+			color = {f32(ca.r), f32(ca.g), f32(ca.b), f32(ca.a)},
+		}
+		ov.vertices[i + 1] = Overlay_Vertex {
+			pos   = {f32(b.x), f32(b.y)},
+			color = {f32(cb.r), f32(cb.g), f32(cb.b), f32(cb.a)},
+		}
+		ov.vertices[i + 2] = Overlay_Vertex {
+			pos   = {f32(c.x), f32(c.y)},
+			color = {f32(cc.r), f32(cc.g), f32(cc.b), f32(cc.a)},
+		}
+		ov.vertex_count += 3
+		run.count += 3
+	}
+
 	prev_l, prev_r: Vec2
+	prev_col: Color
+	first_pt, last_pt: Vec2
+	first_half, last_half: f64
+	first_col, last_col: Color
 	has_prev := false
+	denom := f64(len(points) - 1)
 
 	for i in 0 ..< len(points) {
 		tangent: Vec2
@@ -667,15 +851,35 @@ overlay_ribbon :: proc(ov: ^Overlay, points: []Vec2, width: f64, color: Color) {
 		if len_t <= 1e-6 {
 			continue
 		}
+		t := f64(i) / denom
+		half := (start_width + (end_width - start_width) * t) * 0.5
+		col := lerp_color(start_color, end_color, t)
 		n := Vec2{-tangent.y / len_t * half, tangent.x / len_t * half}
 		cur_l := points[i] - n
 		cur_r := points[i] + n
-		if has_prev {
-			overlay_triangle(ov, prev_l, prev_r, cur_r, color)
-			overlay_triangle(ov, prev_l, cur_r, cur_l, color)
+		if !has_prev {
+			first_pt = points[i]
+			first_half = half
+			first_col = col
+		} else {
+			emit_tri_colored(ov, prev_l, prev_r, cur_r, prev_col, prev_col, col)
+			emit_tri_colored(ov, prev_l, cur_r, cur_l, prev_col, col, col)
 		}
 		prev_l, prev_r = cur_l, cur_r
+		prev_col = col
+		last_pt = points[i]
+		last_half = half
+		last_col = col
 		has_prev = true
+	}
+
+	if round_caps && has_prev {
+		if first_half > 0 {
+			overlay_circle(ov, first_pt, first_half, first_col, 12)
+		}
+		if last_half > 0 {
+			overlay_circle(ov, last_pt, last_half, last_col, 12)
+		}
 	}
 }
 
@@ -717,6 +921,15 @@ overlay_encode :: proc(
 		return false
 	}
 
+	tex_w := int(target_tex->width())
+	tex_h := int(target_tex->height())
+	full_scissor := MTL.ScissorRect {
+		x      = 0,
+		y      = 0,
+		width  = NS.UInteger(tex_w),
+		height = NS.UInteger(tex_h),
+	}
+
 	u := Overlay_Uniforms {
 		row0 = ov.proj_row0,
 		row1 = ov.proj_row1,
@@ -728,6 +941,15 @@ overlay_encode :: proc(
 		r := ov.runs[i]
 		if r.count <= 0 {
 			continue
+		}
+		if r.has_scissor {
+			sr, visible := overlay_scissor_to_metal(ov, r.scissor, tex_w, tex_h)
+			if !visible {
+				continue
+			}
+			enc->setScissorRect(sr)
+		} else {
+			enc->setScissorRect(full_scissor)
 		}
 		switch r.blend {
 		case .Alpha:
@@ -741,10 +963,71 @@ overlay_encode :: proc(
 	return true
 }
 
+@(private)
+overlay_scissor_to_metal :: proc(
+	ov: ^Overlay,
+	rect: Rect,
+	tex_w, tex_h: int,
+) -> (
+	sr: MTL.ScissorRect,
+	visible: bool,
+) {
+	if ov == nil ||
+	   tex_w <= 0 ||
+	   tex_h <= 0 ||
+	   !is_finite(rect.x) ||
+	   !is_finite(rect.y) ||
+	   !is_positive_finite(rect.width) ||
+	   !is_positive_finite(rect.height) {
+		return {}, false
+	}
+
+	corners := [4]Vec2 {
+		{rect.x, rect.y},
+		{rect.x + rect.width, rect.y},
+		{rect.x + rect.width, rect.y + rect.height},
+		{rect.x, rect.y + rect.height},
+	}
+	min_x := max(f64)
+	max_x := -max(f64)
+	min_y := max(f64)
+	max_y := -max(f64)
+	for p in corners {
+		ndc_x := f64(ov.proj_row0[0]) * p.x + f64(ov.proj_row0[1]) * p.y + f64(ov.proj_row0[2])
+		ndc_y := f64(ov.proj_row1[0]) * p.x + f64(ov.proj_row1[1]) * p.y + f64(ov.proj_row1[2])
+		fb_x := (ndc_x * 0.5 + 0.5) * f64(tex_w)
+		fb_y := (0.5 - ndc_y * 0.5) * f64(tex_h)
+		min_x = min(min_x, fb_x)
+		max_x = max(max_x, fb_x)
+		min_y = min(min_y, fb_y)
+		max_y = max(max_y, fb_y)
+	}
+
+	x0 := clamp(int(math.floor(min_x)), 0, tex_w)
+	y0 := clamp(int(math.floor(min_y)), 0, tex_h)
+	x1 := clamp(int(math.ceil(max_x)), 0, tex_w)
+	y1 := clamp(int(math.ceil(max_y)), 0, tex_h)
+	if x1 <= x0 || y1 <= y0 {
+		return {}, false
+	}
+	return MTL.ScissorRect {
+			x = NS.UInteger(x0),
+			y = NS.UInteger(y0),
+			width = NS.UInteger(x1 - x0),
+			height = NS.UInteger(y1 - y0),
+		},
+		true
+}
+
 @(private = "file")
 overlay_ensure_run :: proc(ov: ^Overlay) -> ^Overlay_Run {
-	if ov.run_count > 0 && ov.runs[ov.run_count - 1].blend == ov.current_blend {
-		return &ov.runs[ov.run_count - 1]
+	if ov.run_count > 0 {
+		last := &ov.runs[ov.run_count - 1]
+		if last.blend == ov.current_blend &&
+		   last.has_scissor == ov.current_has_scissor &&
+		   (!ov.current_has_scissor || last.scissor == ov.current_scissor) {
+			return last
+		}
 	}
 	if ov.run_count >= OVERLAY_MAX_RUNS {
 		return nil
@@ -752,9 +1035,11 @@ overlay_ensure_run :: proc(ov: ^Overlay) -> ^Overlay_Run {
 	idx := ov.run_count
 	ov.run_count += 1
 	ov.runs[idx] = Overlay_Run {
-		start = ov.vertex_count,
-		count = 0,
-		blend = ov.current_blend,
+		start       = ov.vertex_count,
+		count       = 0,
+		blend       = ov.current_blend,
+		has_scissor = ov.current_has_scissor,
+		scissor     = ov.current_scissor,
 	}
 	return &ov.runs[idx]
 }

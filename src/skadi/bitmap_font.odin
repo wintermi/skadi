@@ -7,6 +7,7 @@
 package skadi
 
 import "base:runtime"
+import "core:math"
 import "core:strings"
 
 Bitmap_Glyph :: struct {
@@ -356,6 +357,144 @@ bitmap_font_fit_size :: proc(
 	return best
 }
 
+// Emits glyphs for `text` directly into an existing `Sprite_Pool` (without calling
+// begin_frame/end_frame), returning the number of glyph sprites emitted.
+bitmap_font_emit :: proc(
+	font: ^Bitmap_Font,
+	pool: ^Sprite_Pool,
+	text: string,
+	position: Vec2,
+	size: f64,
+	color := COLOR_WHITE,
+	align := Bitmap_Text_Align.Left,
+	tracking := 0.0,
+	pixel_scale := 1.0,
+	z_position := 0.0,
+) -> int {
+	if font == nil || pool == nil || !is_positive_finite(size) || len(text) == 0 {
+		return 0
+	}
+	use_large :=
+		font.large_texture.raw != nil &&
+		is_positive_finite(font.large_threshold) &&
+		size * max(pixel_scale, 0) >= font.large_threshold
+
+	scale := size / font.base_size
+	tint := Color{color.r, color.g, color.b, 1.0}
+	emitted_total := 0
+
+	rest := text
+	line_idx := 0
+	for {
+		line, ok := strings.split_lines_iterator(&rest)
+		if !ok {
+			break
+		}
+		line_w := bitmap_font_measure_line(font, line, scale, tracking)
+		pen_x := position.x
+		switch align {
+		case .Left:
+		case .Center:
+			pen_x -= line_w * 0.5
+		case .Right:
+			pen_x -= line_w
+		}
+		baseline_y := position.y - f64(line_idx) * font.line_height * scale
+
+		glyph_idx := 0
+		for r in line {
+			if glyph_idx > 0 {
+				pen_x += tracking
+			}
+			glyph_idx += 1
+			if r == ' ' {
+				pen_x += font.space_advance * scale
+				continue
+			}
+			entry, found := bitmap_font_lookup(font, r)
+			if !found {
+				pen_x += font.space_advance * scale
+				continue
+			}
+			tex := entry.large_tex if (use_large && entry.large_tex.raw != nil) else entry.tex
+			params := SPRITE_EMIT_DEFAULT
+			params.texture = tex
+			params.anchor = {0, 0}
+			params.position = {
+				pen_x + entry.glyph.offset.x * scale,
+				baseline_y + entry.glyph.offset.y * scale,
+			}
+			params.size = {entry.glyph.size.width * scale, entry.glyph.size.height * scale}
+			params.color = tint
+			params.color_blend = 1.0
+			params.alpha = color.a
+			params.z_position = z_position
+			_, emitted := sprite_pool_emit(pool, params)
+			if !emitted {
+				return emitted_total
+			}
+			emitted_total += 1
+			pen_x += entry.glyph.advance * scale
+		}
+		line_idx += 1
+	}
+	return emitted_total
+}
+
+// Emits `outline_copies` ring copies in `outline_color` at `z_position - 0.001` followed by the
+// foreground glyphs at `z_position`, returning the total number of glyph sprites emitted.
+bitmap_font_emit_outlined :: proc(
+	font: ^Bitmap_Font,
+	pool: ^Sprite_Pool,
+	text: string,
+	position: Vec2,
+	size: f64,
+	color: Color,
+	outline_color: Color,
+	outline_radius: f64,
+	align := Bitmap_Text_Align.Left,
+	tracking := 0.0,
+	pixel_scale := 1.0,
+	z_position := 0.0,
+	outline_copies := 8,
+) -> int {
+	if font == nil || pool == nil || !is_positive_finite(size) || len(text) == 0 {
+		return 0
+	}
+	total := 0
+	if outline_copies > 0 && is_positive_finite(outline_radius) {
+		for i in 0 ..< outline_copies {
+			ang := f64(i) * math.TAU / f64(outline_copies)
+			off := Vec2{math.cos(ang), math.sin(ang)} * outline_radius
+			total += bitmap_font_emit(
+				font,
+				pool,
+				text,
+				position + off,
+				size,
+				outline_color,
+				align,
+				tracking,
+				pixel_scale,
+				z_position - 0.001,
+			)
+		}
+	}
+	total += bitmap_font_emit(
+		font,
+		pool,
+		text,
+		position,
+		size,
+		color,
+		align,
+		tracking,
+		pixel_scale,
+		z_position,
+	)
+	return total
+}
+
 // ===================================================================
 // Bitmap_Text (Retained Diffing Glyph Node)
 // ===================================================================
@@ -472,62 +611,7 @@ bitmap_text_set :: proc(
 	bt.has_layout = true
 	bt.layout_count += 1
 
-	scale := size / f.base_size
-	tint := Color{color.r, color.g, color.b, 1.0}
-
 	sprite_pool_begin_frame(bt.pool)
-	rest := text
-	line_idx := 0
-	for {
-		line, ok := strings.split_lines_iterator(&rest)
-		if !ok {
-			break
-		}
-		line_w := bitmap_font_measure_line(f, line, scale, tracking)
-		pen_x := 0.0
-		switch align {
-		case .Left:
-		case .Center:
-			pen_x = -line_w * 0.5
-		case .Right:
-			pen_x = -line_w
-		}
-		baseline_y := -f64(line_idx) * f.line_height * scale
-
-		glyph_idx := 0
-		for r in line {
-			if glyph_idx > 0 {
-				pen_x += tracking
-			}
-			glyph_idx += 1
-			if r == ' ' {
-				pen_x += f.space_advance * scale
-				continue
-			}
-			entry, found := bitmap_font_lookup(f, r)
-			if !found {
-				pen_x += f.space_advance * scale
-				continue
-			}
-			tex := entry.large_tex if (use_large && entry.large_tex.raw != nil) else entry.tex
-			params := SPRITE_EMIT_DEFAULT
-			params.texture = tex
-			params.anchor = {0, 0}
-			params.position = {
-				pen_x + entry.glyph.offset.x * scale,
-				baseline_y + entry.glyph.offset.y * scale,
-			}
-			params.size = {entry.glyph.size.width * scale, entry.glyph.size.height * scale}
-			params.color = tint
-			params.color_blend = 1.0
-			params.alpha = color.a
-			_, emitted := sprite_pool_emit(bt.pool, params)
-			if !emitted {
-				break
-			}
-			pen_x += entry.glyph.advance * scale
-		}
-		line_idx += 1
-	}
+	bitmap_font_emit(f, bt.pool, text, {0, 0}, size, color, align, tracking, pixel_scale)
 	sprite_pool_end_frame(bt.pool)
 }

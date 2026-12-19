@@ -98,6 +98,12 @@ void main() {
 		vec2 n_xy = tn.x * orient.xy + tn.y * orient.zw;
 		vec3 n = normalize(vec3(n_xy, max(tn.z, 0.05)));
 
+		// Optional per-sprite multiplicative tint attribute a_tint = (r, g, b, a).
+		vec4 tint = a_tint;
+		if (dot(tint, tint) < 0.001) {
+			tint = vec4(1.0, 1.0, 1.0, 1.0);
+		}
+
 		vec3 light = u_ambient;
 		float key_len = length(u_key_dir);
 		if (key_len > 0.0001) {
@@ -130,8 +136,9 @@ void main() {
 			}
 		}
 
-		vec3 lit = base_rgb * light;
-		gl_FragColor = vec4(lit * albedo.a, albedo.a) * v_color_mix.a;
+		vec3 lit = (base_rgb * tint.rgb) * light;
+		float out_a = albedo.a * tint.a * v_color_mix.a;
+		gl_FragColor = vec4(lit * out_a, out_a);
 	}
 }
 `
@@ -198,10 +205,12 @@ lighting_2d_create :: proc(
 		return nil, false
 	}
 
-	attr, attr_ok := attribute_create("a_orientation", .VectorFloat4)
-	if attr_ok {
-		defer attribute_destroy(&attr)
-		attrs := [1]Attribute{attr}
+	attr_orient, orient_ok := attribute_create("a_orientation", .VectorFloat4)
+	attr_tint, tint_ok := attribute_create("a_tint", .VectorFloat4)
+	defer attribute_destroy(&attr_orient)
+	defer attribute_destroy(&attr_tint)
+	if orient_ok || tint_ok {
+		attrs := [2]Attribute{attr_orient, attr_tint}
 		shader_set_attributes(sh, attrs[:])
 	}
 
@@ -303,6 +312,22 @@ lighting_2d_set_environment :: proc(
 	uniform_set_vec3(l.u_key_color, key_color)
 }
 
+lighting_2d_set_light_height :: proc(l: ^Lighting_2D, height: f32) {
+	if l == nil || !is_positive_finite(f64(height)) {
+		return
+	}
+	l.config.light_height = height
+	uniform_set_float(l.u_light_height, height)
+}
+
+lighting_2d_set_max_radius :: proc(l: ^Lighting_2D, max_radius: f32) {
+	if l == nil || !is_positive_finite(f64(max_radius)) {
+		return
+	}
+	l.config.max_radius = max_radius
+	uniform_set_float(l.u_max_radius, max_radius)
+}
+
 @(private)
 lighting_2d_upload_ring_create :: proc(allocator: runtime.Allocator) -> ^Lighting_2D_Upload_Ring {
 	ring, err := new(Lighting_2D_Upload_Ring, allocator)
@@ -389,6 +414,26 @@ lighting_2d_upload :: proc(l: ^Lighting_2D, viewport_size: Size) -> bool {
 	return mutable_texture_upload_rgba8(l.data_tex, l.texel_buf[:])
 }
 
+@(private)
+lighting_2d_orientation_vec4 :: proc(rotation: f64, flip_x, flip_y: bool) -> [4]f32 {
+	c := f32(math.cos(rotation))
+	s := f32(math.sin(rotation))
+	sx := f32(-1.0 if flip_x else 1.0)
+	sy := f32(-1.0 if flip_y else 1.0)
+	// Basis vectors: ux = sx*(cos, sin), uy = sy*(-sin, cos).
+	return {c * sx, s * sx, -s * sy, c * sy}
+}
+
+@(private)
+lighting_2d_set_sprite_vec4_attr :: proc(sp: Sprite, name: string, v: [4]f32) {
+	if sp.raw == nil {
+		return
+	}
+	val := attribute_value_create_vec4(v)
+	defer attribute_value_destroy(&val)
+	sprite_set_attribute_value(sp, name, val)
+}
+
 // Sets a sprite's 2x2 tangent-space orientation attribute so normal maps stay accurate when
 // sprites are rotated or mirrored.
 lighting_2d_set_sprite_orientation :: proc(
@@ -400,14 +445,87 @@ lighting_2d_set_sprite_orientation :: proc(
 	if sp.raw == nil {
 		return
 	}
-	c := f32(math.cos(rotation))
-	s := f32(math.sin(rotation))
-	sx := f32(-1.0 if flip_x else 1.0)
-	sy := f32(-1.0 if flip_y else 1.0)
-	// Basis vectors: ux = sx*(cos, sin), uy = sy*(-sin, cos).
-	val := attribute_value_create_vec4({c * sx, s * sx, -s * sy, c * sy})
-	defer attribute_value_destroy(&val)
-	sprite_set_attribute_value(sp, "a_orientation", val)
+	lighting_2d_set_sprite_vec4_attr(
+		sp,
+		"a_orientation",
+		lighting_2d_orientation_vec4(rotation, flip_x, flip_y),
+	)
+}
+
+// Sets a sprite's multiplicative RGBA tint attribute (`a_tint`) for Lighting_2D.
+lighting_2d_set_sprite_tint :: proc(sp: Sprite, tint: Color) {
+	if sp.raw == nil {
+		return
+	}
+	lighting_2d_set_sprite_vec4_attr(
+		sp,
+		"a_tint",
+		{f32(tint.r), f32(tint.g), f32(tint.b), f32(tint.a)},
+	)
+}
+
+// Packs straight RGBA8 `albedo_rgba` (left half, premultiplied when `opts.premultiply` is true)
+// and straight RGBA8 `normal_rgba` (right half, un-premultiplied with opaque alpha so edge
+// normals never darken) into one 2*width x height sheet for Lighting_2D (`normal_uv_offset = {0.5, 0}`).
+// Returns the owning sheet and the albedo sub-texture (horizontally inset by `inset_px` for seamless tiling).
+lighting_2d_create_packed_texture :: proc(
+	albedo_rgba: []u8,
+	normal_rgba: []u8,
+	width, height: int,
+	opts := TEXTURE_OPTIONS_PNG_DEFAULT,
+	inset_px: f64 = 0,
+) -> (
+	sheet: Texture,
+	albedo_sub: Texture,
+	ok: bool,
+) {
+	if width <= 0 ||
+	   height <= 0 ||
+	   width > len(albedo_rgba) / 4 / height ||
+	   width > len(normal_rgba) / 4 / height ||
+	   !is_finite(inset_px) ||
+	   inset_px < 0 ||
+	   inset_px * 2 >= f64(width) {
+		return {}, {}, false
+	}
+
+	row_bytes := width * 4
+	packed := make([]u8, 2 * row_bytes * height, context.temp_allocator)
+	defer delete(packed, context.temp_allocator)
+
+	for y in 0 ..< height {
+		src_off := y * row_bytes
+		dst_left := y * 2 * row_bytes
+		dst_right := dst_left + row_bytes
+
+		left_slice := packed[dst_left:][:row_bytes]
+		copy(left_slice, albedo_rgba[src_off:][:row_bytes])
+		if opts.premultiply {
+			rgba8_premultiply(left_slice)
+		}
+
+		right_slice := packed[dst_right:][:row_bytes]
+		copy(right_slice, normal_rgba[src_off:][:row_bytes])
+		for x in 0 ..< width {
+			right_slice[x * 4 + 3] = 255
+		}
+	}
+
+	sheet, ok = texture_create_rgba8(packed, 2 * width, height, opts.flipped)
+	if !ok {
+		return {}, {}, false
+	}
+	texture_set_filtering(sheet, opts.filter)
+	texture_set_uses_mipmaps(sheet, opts.mipmaps)
+
+	u_inset := inset_px / f64(2 * width)
+	u_width := (f64(width) - 2.0 * inset_px) / f64(2 * width)
+	albedo_sub, ok = texture_create_subrect(sheet, Rect{u_inset, 0, u_width, 1.0})
+	if !ok {
+		texture_destroy(&sheet)
+		return {}, {}, false
+	}
+	return sheet, albedo_sub, true
 }
 
 // Packs up to MAX_LIGHTS_2D lights into a 64x2 RGBA8 buffer (512 bytes).

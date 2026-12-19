@@ -5587,3 +5587,498 @@ test_input_modifier_sibling_key_released_when_flag_drops :: proc(t: ^testing.T) 
 	testing.expect(t, !input_is_key_down(&st, .Right_Shift))
 	testing.expect(t, !input_is_key_down(&st, .Shift))
 }
+
+@(test)
+test_lighting_2d_tint_packed_texture_and_pool_slot_reset_gpu :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Validation: packed texture rejects invalid dimensions and inset >= width/2.
+	small_px: [4 * 4 * 4]u8
+	_, _, bad_inset := lighting_2d_create_packed_texture(
+		small_px[:],
+		small_px[:],
+		4,
+		4,
+		inset_px = 2.0,
+	)
+	testing.expect(t, !bad_inset)
+	_, _, bad_size := lighting_2d_create_packed_texture(small_px[:8], small_px[:], 4, 4)
+	testing.expect(t, !bad_size)
+
+	// Valid packed texture: white albedo + flat Z-out normal with low coverage alpha (50)
+	// verifies normal map alpha is forced opaque rather than darkened by premultiplication.
+	albedo_px: [8 * 8 * 4]u8
+	normal_px: [8 * 8 * 4]u8
+	for i in 0 ..< 8 * 8 {
+		albedo_px[i * 4 + 0] = 255
+		albedo_px[i * 4 + 1] = 255
+		albedo_px[i * 4 + 2] = 255
+		albedo_px[i * 4 + 3] = 255
+		normal_px[i * 4 + 0] = 128
+		normal_px[i * 4 + 1] = 128
+		normal_px[i * 4 + 2] = 255
+		normal_px[i * 4 + 3] = 50
+	}
+	sheet, sub, packed_ok := lighting_2d_create_packed_texture(
+		albedo_px[:],
+		normal_px[:],
+		8,
+		8,
+		Texture_Options{filter = .Nearest, mipmaps = false, flipped = false, premultiply = true},
+		inset_px = 0.5,
+	)
+	testing.expect(t, packed_ok)
+	defer texture_destroy(&sheet)
+	defer texture_destroy(&sub)
+	sub_rect := texture_rect(sub)
+	testing.expect(t, math.abs(sub_rect.x - 0.5 / 16.0) < 1e-4)
+	testing.expect(t, math.abs(sub_rect.width - 7.0 / 16.0) < 1e-4)
+
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	ren, ren_ok := renderer_create(device)
+	testing.expect(t, ren_ok)
+	defer renderer_destroy(&ren)
+
+	sc := scene_create({64, 64})
+	defer scene_destroy(&sc)
+	scene_set_background_color(sc, COLOR_BLACK)
+
+	cfg := LIGHTING_2D_DEFAULT_CONFIG
+	cfg.ambient = {0.9, 0.9, 0.9}
+	cfg.key_dir = {0, 0, 1}
+	cfg.key_color = {0.1, 0.1, 0.1}
+	cfg.normal_uv_offset = {0.5, 0.0}
+	l, lok := lighting_2d_create(cfg)
+	testing.expect(t, lok)
+	defer lighting_2d_destroy(&l)
+
+	// Setters reject invalid values and apply valid updates.
+	lighting_2d_set_light_height(l, -5.0)
+	lighting_2d_set_light_height(l, math.nan_f32())
+	testing.expect(t, l.config.light_height == cfg.light_height)
+	lighting_2d_set_light_height(l, 42.0)
+	testing.expect(t, l.config.light_height == 42.0)
+
+	lighting_2d_set_max_radius(l, 0.0)
+	testing.expect(t, l.config.max_radius == cfg.max_radius)
+	lighting_2d_set_max_radius(l, 2048.0)
+	testing.expect(t, l.config.max_radius == 2048.0)
+	testing.expect(t, lighting_2d_upload(l, {64, 64}))
+
+	pool, pool_ok := sprite_pool_create(2)
+	testing.expect(t, pool_ok)
+	defer sprite_pool_destroy(&pool)
+	node_add_child(sc, sprite_pool_root(pool))
+	renderer_set_scene(ren, sc)
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.RGBA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	render_center :: proc(
+		ren: Renderer,
+		queue: ^MTL.CommandQueue,
+		out_tex: ^MTL.Texture,
+		t_sec: f64,
+	) -> [4]u8 {
+		renderer_update(ren, t_sec)
+		out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+		att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+		att->setTexture(out_tex)
+		att->setLoadAction(.Clear)
+		att->setStoreAction(.Store)
+		cmd := queue->commandBuffer()
+		renderer_render(ren, Rect{0, 0, 64, 64}, cmd, out_pass)
+		cmd->commit()
+		cmd->waitUntilCompleted()
+		px: [64 * 64 * 4]u8
+		out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+		ci := (32 * 64 + 32) * 4
+		return {px[ci + 0], px[ci + 1], px[ci + 2], px[ci + 3]}
+	}
+
+	// Frame 1: Slot 0 emitted with lighting_2d = true, flipped and tinted lime.
+	sprite_pool_begin_frame(pool)
+	p1 := SPRITE_EMIT_DEFAULT
+	p1.texture = sub
+	p1.position = {32, 32}
+	p1.size = {64, 64}
+	p1.scale = {-1, 1}
+	p1.color = color_rgba(0.15, 1.0, 0.2, 1.0)
+	p1.color_blend = 1.0
+	p1.shader = lighting_2d_shader(l)
+	p1.lighting_2d = true
+	_, ok1 := sprite_pool_emit(pool, p1)
+	testing.expect(t, ok1)
+	sprite_pool_end_frame(pool)
+
+	lime_px := render_center(ren, queue, out_tex, 0.0)
+	testing.expect(t, lime_px[1] > 180 && lime_px[0] < 70 && lime_px[2] < 80)
+
+	// Frame 2: Same Slot 0 reused untinted (color_blend = 0) -> stale lime tint must clear!
+	sprite_pool_begin_frame(pool)
+	p2 := SPRITE_EMIT_DEFAULT
+	p2.texture = sub
+	p2.position = {32, 32}
+	p2.size = {64, 64}
+	p2.shader = lighting_2d_shader(l)
+	p2.lighting_2d = true
+	_, ok2 := sprite_pool_emit(pool, p2)
+	testing.expect(t, ok2)
+	sprite_pool_end_frame(pool)
+
+	white_px := render_center(ren, queue, out_tex, 0.016)
+	testing.expect(t, white_px[0] > 180 && white_px[1] > 180 && white_px[2] > 180)
+}
+
+@(test)
+test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	ov, ov_ok := overlay_create(device, .RGBA8Unorm, 4096)
+	testing.expect(t, ov_ok)
+	defer overlay_destroy(&ov)
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.RGBA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	// Clear texture to black first.
+	clear_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	att := clear_pass->colorAttachments()->objectAtIndexedSubscript(0)
+	att->setTexture(out_tex)
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+	att->setClearColor(MTL.ClearColor{0, 0, 0, 1})
+
+	cmd := queue->commandBuffer()
+	testing.expect(t, cmd != nil)
+	enc := cmd->renderCommandEncoderWithDescriptor(clear_pass)
+	enc->endEncoding()
+
+	overlay_begin(ov, {64, 64})
+	// 1. Scissored red full-screen rect: must appear ONLY inside [16..48] x [16..48].
+	overlay_set_scissor(ov, {16, 16, 32, 32})
+	overlay_rect(ov, {0, 0, 64, 64}, COLOR_RED)
+	// Off-screen scissor must skip safely without Metal validation failure.
+	overlay_set_scissor(ov, {200, 200, 32, 32})
+	overlay_rect(ov, {0, 0, 64, 64}, COLOR_BLUE)
+	// 2. Unscissored green arc in quadrant 1 (0..PI/2) centered at (32, 32), radius 20..26.
+	overlay_clear_scissor(ov)
+	overlay_arc(ov, {32, 32}, 20, 26, 0, math.PI * 0.5, COLOR_GREEN, 32)
+	// 3. Tapered gradient ribbon along top strip (y = 58), blending blue -> yellow with round caps.
+	pts := [3]Vec2{{6, 58}, {32, 58}, {58, 58}}
+	overlay_ribbon_tapered(ov, pts[:], 8, 4, COLOR_BLUE, COLOR_YELLOW, true)
+	// 4. Ellipse and rounded rect smoke checks (exercise vertex emission + valid GPU draw).
+	overlay_ellipse(ov, {10, 10}, 5, 3, COLOR_CYAN, 16)
+	overlay_rounded_rect(ov, {48, 4, 12, 12}, 4, COLOR_MAGENTA, 4)
+
+	testing.expect(t, overlay_encode(ov, cmd, out_tex))
+	cmd->commit()
+	cmd->waitUntilCompleted()
+
+	px: [64 * 64 * 4]u8
+	out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+
+	at_yup :: proc(px: []u8, x, y_up: int) -> [4]u8 {
+		row := 63 - y_up
+		i := (row * 64 + x) * 4
+		return {px[i + 0], px[i + 1], px[i + 2], px[i + 3]}
+	}
+
+	// Inside scissor -> red; outside scissor at (2, 32) -> black.
+	inside := at_yup(px[:], 32, 32)
+	outside := at_yup(px[:], 2, 32)
+	testing.expect(t, inside[0] > 220 && inside[1] < 15 && inside[2] < 15)
+	testing.expect(t, outside[0] < 10 && outside[1] < 10 && outside[2] < 10)
+
+	// Quadrant 1 of arc (45 deg at r=23 -> x=48, y=48) is green; opposite quadrant (16, 16 -> outside arc) is not green.
+	arc_hit := at_yup(px[:], 48, 48)
+	arc_miss := at_yup(px[:], 16, 16)
+	testing.expect(t, arc_hit[1] > 220)
+	testing.expect(t, arc_miss[1] < 20)
+
+	// Tapered ribbon gradient: left end (10, 58) is blue, right end (54, 58) is yellow.
+	rib_start := at_yup(px[:], 10, 58)
+	rib_end := at_yup(px[:], 54, 58)
+	testing.expect(t, rib_start[2] > 180 && rib_start[0] < 80)
+	testing.expect(t, rib_end[0] > 180 && rib_end[1] > 180 && rib_end[2] < 80)
+
+	// Rounded rect center (54, 10) is magenta, while clipped corner (48, 4) remains black.
+	rr_center := at_yup(px[:], 54, 10)
+	rr_corner := at_yup(px[:], 48, 4)
+	testing.expect(t, rr_center[0] > 200 && rr_center[2] > 200)
+	testing.expect(t, rr_corner[0] < 10 && rr_corner[2] < 10)
+}
+
+@(test)
+test_shape_path_in_place_updates_and_stroke_styles :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// Create arc shape and mutate its path in place without reallocating the node.
+	sh := shape_create_arc(20, 0, math.PI * 0.5)
+	defer node_destroy(&sh)
+	testing.expect(t, sh.raw != nil)
+
+	f1 := node_frame(sh)
+	testing.expect(t, f1.width > 15 && f1.height > 15)
+
+	shape_set_arc(sh, 50, 0, math.TAU)
+	f2 := node_frame(sh)
+	testing.expect(t, f2.width > 90 && f2.height > 90)
+
+	// In-place polygon update via shape_set_points.
+	tri := [3]Vec2{{0, 0}, {30, 0}, {15, 40}}
+	shape_set_points(sh, tri[:], closed = true)
+	f3 := node_frame(sh)
+	testing.expect(t, f3.width >= 29 && f3.height >= 39)
+
+	// Stroke cap/join/miter setters.
+	shape_set_line_cap(sh, .Round)
+	shape_set_line_join(sh, .Bevel)
+	shape_set_miter_limit(sh, 4.0)
+	shape_set_miter_limit(sh, -1.0) // non-positive ignored
+	testing.expect_value(t, shape_line_cap(sh), Line_Cap.Round)
+	testing.expect_value(t, shape_line_join(sh), Line_Join.Bevel)
+	testing.expect(t, math.abs(f64(shape_raw(sh)->miterLimit()) - 4.0) < 1e-4)
+
+	// Polygon constructor and explicit Shape_Path roundtrip.
+	poly := shape_create_polygon(tri[:])
+	defer node_destroy(&poly)
+	testing.expect(t, node_frame(poly).height >= 39)
+}
+
+@(test)
+test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	Capture :: struct {
+		calls:          int,
+		last_restarted: bool,
+		destroy_on_cb:  bool,
+		eng_ptr:        ^Audio_Engine,
+	}
+
+	eng, ok := audio_engine_create()
+	testing.expect(t, ok)
+	testing.expect(t, audio_engine_enable_offline(eng, 48000, 2, 512))
+
+	cap := Capture {
+		eng_ptr = &eng,
+	}
+	audio_engine_set_config_change_callback(
+		eng,
+		proc(e: Audio_Engine, restarted: bool, ud: rawptr) {
+			_ = e
+			c := (^Capture)(ud)
+			c.calls += 1
+			c.last_restarted = restarted
+			if c.destroy_on_cb && c.eng_ptr != nil {
+				audio_engine_destroy(c.eng_ptr)
+			}
+		},
+		&cap,
+	)
+
+	center := NS.NotificationCenter.defaultCenter()
+	// 1. Offline / stopped engine must invoke callback without attempting a live restart.
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng.raw)
+	testing.expect_value(t, cap.calls, 1)
+	testing.expect(t, !cap.last_restarted)
+
+	// 2. Reentrant destroy inside the config-change callback must not deadlock and must detach
+	// the observer so subsequent notifications are not delivered.
+	raw_ref := eng.raw
+	raw_ref->retain()
+	defer raw_ref->release()
+
+	cap.destroy_on_cb = true
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, raw_ref)
+	testing.expect_value(t, cap.calls, 2)
+	testing.expect(t, eng.raw == nil)
+
+	center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, raw_ref)
+	testing.expect_value(t, cap.calls, 2)
+}
+
+@(test)
+test_bitmap_font_pooled_and_outlined_emission :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	px: [16 * 16 * 4]u8
+	for &b in px {
+		b = 255
+	}
+	tex, tex_ok := texture_create_rgba8(px[:], 16, 16)
+	testing.expect(t, tex_ok)
+	defer texture_destroy(&tex)
+
+	font, font_ok := bitmap_font_create_grid(tex, 4, 4, 'A', 16, 16.0, 0.75)
+	testing.expect(t, font_ok)
+	defer bitmap_font_destroy(&font)
+
+	pool, pool_ok := sprite_pool_create(64)
+	testing.expect(t, pool_ok)
+	defer sprite_pool_destroy(&pool)
+
+	sprite_pool_begin_frame(pool)
+	n1 := bitmap_font_emit(
+		font,
+		pool,
+		"A B",
+		{100, 50},
+		16.0,
+		COLOR_WHITE,
+		.Left,
+		z_position = 5.0,
+	)
+	// Spaces emit no sprite -> 2 glyph sprites.
+	testing.expect_value(t, n1, 2)
+
+	n2 := bitmap_font_emit_outlined(
+		font,
+		pool,
+		"CD",
+		{200, 50},
+		16.0,
+		COLOR_YELLOW,
+		COLOR_BLACK,
+		2.0,
+		.Center,
+		z_position = 10.0,
+		outline_copies = 6,
+	)
+	// 6 outline rings * 2 glyphs + 2 foreground glyphs = 14 sprites.
+	testing.expect_value(t, n2, 14)
+	sprite_pool_end_frame(pool)
+
+	testing.expect_value(t, sprite_pool_active_count(pool), 16)
+	// First outline glyph sits behind foreground z_position, last glyph sits at foreground z_position.
+	testing.expect(t, node_z_position(pool.slots[2].sprite) < 10.0)
+	testing.expect(t, math.abs(node_z_position(pool.slots[15].sprite) - 10.0) < 1e-6)
+}
+
+@(test)
+test_post_pipeline_bloom_upsample_spread_and_app_helpers :: proc(t: ^testing.T) {
+	scoped_autoreleasepool()
+
+	// App helper nil-safety and menu customization.
+	testing.expect(t, app_fps(nil) == 0)
+	menu_no_fs := build_default_menu("TestGame", true)
+	defer menu_no_fs->release()
+	testing.expect(t, menu_no_fs != nil)
+	testing.expect_value(t, int(menu_no_fs->numberOfItems()), 1)
+
+	menu_with_fs := build_default_menu("TestGame", false)
+	defer menu_with_fs->release()
+	testing.expect(t, menu_with_fs != nil)
+	testing.expect_value(t, int(menu_with_fs->numberOfItems()), 2)
+
+	device, has_metal := test_metal_device(t)
+	if !has_metal {
+		return
+	}
+	defer device->release()
+
+	queue := device->newCommandQueue()
+	testing.expect(t, queue != nil)
+	defer queue->release()
+
+	pp, pp_ok := post_pipeline_create(device, .RGBA8Unorm)
+	testing.expect(t, pp_ok)
+	defer post_pipeline_destroy(&pp)
+	testing.expect(t, post_pipeline_resize(pp, 64, 64))
+
+	ov, ov_ok := overlay_create(device, .RGBA16Float, 256)
+	testing.expect(t, ov_ok)
+	defer overlay_destroy(&ov)
+
+	out_desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(
+		.RGBA8Unorm,
+		64,
+		64,
+		false,
+	)
+	out_desc->setUsage({.RenderTarget, .ShaderRead})
+	out_desc->setStorageMode(.Shared)
+	out_tex := device->newTextureWithDescriptor(out_desc)
+	testing.expect(t, out_tex != nil)
+	defer out_tex->release()
+
+	sample_halo :: proc(
+		pp: ^Post_Pipeline,
+		ov: ^Overlay,
+		queue: ^MTL.CommandQueue,
+		out_tex: ^MTL.Texture,
+		spread: f32,
+	) -> u8 {
+		bloom := POST_BLOOM_DEFAULT
+		bloom.levels = 4
+		bloom.threshold = 0.5
+		bloom.intensity = 1.5
+		bloom.upsample_spread = spread
+		post_pipeline_set_bloom(pp, bloom)
+
+		cmd := queue->commandBuffer()
+		sp := post_pipeline_scene_render_pass(pp, COLOR_BLACK)
+		enc := cmd->renderCommandEncoderWithDescriptor(sp)
+		enc->endEncoding()
+
+		overlay_begin(ov, {64, 64})
+		overlay_rect(ov, {30, 30, 4, 4}, color_rgba(4.0, 4.0, 4.0, 1.0))
+		overlay_encode(ov, cmd, post_pipeline_scene_texture(pp))
+
+		out_pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+		att := out_pass->colorAttachments()->objectAtIndexedSubscript(0)
+		att->setTexture(out_tex)
+		att->setLoadAction(.Clear)
+		att->setStoreAction(.Store)
+		post_pipeline_execute(pp, cmd, out_pass)
+		cmd->commit()
+		cmd->waitUntilCompleted()
+
+		px: [64 * 64 * 4]u8
+		out_tex->getBytes(&px[0], 64 * 4, MTL.Region{{0, 0, 0}, {64, 64, 1}}, 0)
+		// Sample 14 pixels out from the center bright dot.
+		return px[(32 * 64 + 46) * 4]
+	}
+
+	tight := sample_halo(pp, ov, queue, out_tex, 0.5)
+	wide := sample_halo(pp, ov, queue, out_tex, 1.25)
+	testing.expect(t, wide > tight)
+}

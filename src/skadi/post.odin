@@ -17,19 +17,21 @@ POST_MAX_CUSTOM_PASSES :: 8
 POST_MAX_CUSTOM_UNIFORM_BYTES :: 256
 
 Post_Bloom_Config :: struct {
-	enabled:   bool,
-	levels:    int, // Number of half-res pyramid steps [1..POST_MAX_BLOOM_LEVELS].
-	threshold: f32,
-	knee:      f32,
-	intensity: f32,
+	enabled:         bool,
+	levels:          int, // Number of half-res pyramid steps [1..POST_MAX_BLOOM_LEVELS].
+	threshold:       f32,
+	knee:            f32,
+	intensity:       f32,
+	upsample_spread: f32, // Tent-filter offset in lower-mip texels (<= 0 defaults to 0.5; 1.0 gives a wider halo).
 }
 
 POST_BLOOM_DEFAULT :: Post_Bloom_Config {
-	enabled   = true,
-	levels    = 6,
-	threshold = 0.7,
-	knee      = 0.2,
-	intensity = 1.2,
+	enabled         = true,
+	levels          = 6,
+	threshold       = 0.7,
+	knee            = 0.2,
+	intensity       = 1.2,
+	upsample_spread = 0.5,
 }
 
 // Screen-space shockwave ripple; uv is in Metal texture coordinates (0,0 top-left, 1,1 bottom-right).
@@ -619,11 +621,13 @@ post_pipeline_execute :: proc(
 			}
 		}
 
-		// Additive upsample chain (dual-filter Kawase uses half-texel offsets of the lower mip).
+		// Additive upsample chain (dual-filter Kawase tent blur).
+		spread :=
+			pp.bloom.upsample_spread if is_positive_finite(f64(pp.bloom.upsample_spread)) else f32(0.5)
 		for i := bloom_levels - 2; i >= 0; i -= 1 {
 			lower := pp.bloom_tex[i + 1]
 			tu := Bloom_Texel_Uniforms {
-				texel = {0.5 / f32(lower->width()), 0.5 / f32(lower->height()), 0, 0},
+				texel = {spread / f32(lower->width()), spread / f32(lower->height()), 0, 0},
 			}
 			if !encode_post_pass(
 				cmd_buf,

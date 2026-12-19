@@ -23,6 +23,9 @@ Sprite_Emit_Params :: struct {
 	blend_mode:  Blend_Mode,
 	z_position:  f64,
 	shader:      Shader,
+	// When true, caches and syncs Lighting_2D `a_orientation` (from rotation and scale sign)
+	// and `a_tint` (from color and color_blend), resetting stale attributes on slot reuse.
+	lighting_2d: bool,
 }
 
 SPRITE_EMIT_DEFAULT :: Sprite_Emit_Params {
@@ -36,14 +39,17 @@ SPRITE_EMIT_DEFAULT :: Sprite_Emit_Params {
 
 @(private = "file")
 Pool_Slot :: struct {
-	sprite:      Sprite,
-	texture:     ^SK.Texture,
-	shader:      ^SK.Shader,
-	blend_mode:  Blend_Mode,
-	anchor:      Vec2,
-	color:       Color,
-	color_blend: f64,
-	color_valid: bool,
+	sprite:                Sprite,
+	texture:               ^SK.Texture,
+	shader:                ^SK.Shader,
+	blend_mode:            Blend_Mode,
+	anchor:                Vec2,
+	color:                 Color,
+	color_blend:           f64,
+	color_valid:           bool,
+	lighting_attrs_active: bool,
+	orientation:           [4]f32,
+	tint:                  [4]f32,
 }
 
 // Pre-allocates a fixed pool of Sprite nodes under `root` for zero-allocation transient visuals
@@ -215,6 +221,38 @@ sprite_pool_emit :: proc(
 	if params.shader.raw != slot.shader {
 		sprite_set_shader(sp, params.shader)
 		slot.shader = params.shader.raw
+	}
+
+	if params.lighting_2d {
+		orient := lighting_2d_orientation_vec4(params.rotation, scale.x < 0, scale.y < 0)
+		b := f32(clamp(params.color_blend, 0.0, 1.0))
+		tint := [4]f32 {
+			1.0 + (f32(params.color.r) - 1.0) * b,
+			1.0 + (f32(params.color.g) - 1.0) * b,
+			1.0 + (f32(params.color.b) - 1.0) * b,
+			1.0 + (f32(params.color.a) - 1.0) * b,
+		}
+		if !slot.lighting_attrs_active || orient != slot.orientation {
+			lighting_2d_set_sprite_vec4_attr(sp, "a_orientation", orient)
+			slot.orientation = orient
+		}
+		if !slot.lighting_attrs_active || tint != slot.tint {
+			lighting_2d_set_sprite_vec4_attr(sp, "a_tint", tint)
+			slot.tint = tint
+		}
+		slot.lighting_attrs_active = true
+	} else if slot.lighting_attrs_active {
+		ident_orient := [4]f32{1, 0, 0, 1}
+		ident_tint := [4]f32{1, 1, 1, 1}
+		if slot.orientation != ident_orient {
+			lighting_2d_set_sprite_vec4_attr(sp, "a_orientation", ident_orient)
+			slot.orientation = ident_orient
+		}
+		if slot.tint != ident_tint {
+			lighting_2d_set_sprite_vec4_attr(sp, "a_tint", ident_tint)
+			slot.tint = ident_tint
+		}
+		slot.lighting_attrs_active = false
 	}
 
 	node_set_hidden(sp, false)

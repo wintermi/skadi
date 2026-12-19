@@ -43,6 +43,9 @@ Metal_Host :: struct {
 	on_render_overlay:      proc(app: ^App, overlay: ^Overlay),
 	on_render_post_overlay: proc(app: ^App, overlay: ^Overlay),
 	start_tick:             time.Tick,
+	last_frame_time:        f64,
+	has_frame_time:         bool,
+	fps:                    f64,
 	allocator:              runtime.Allocator,
 }
 
@@ -298,6 +301,15 @@ metal_host_render_frame :: proc(h: ^Metal_Host, view: ^MTK.View) {
 	}
 
 	now := time.duration_seconds(time.tick_since(h.start_tick))
+	if h.has_frame_time {
+		dt := now - h.last_frame_time
+		if dt > 1e-6 && dt < 1.0 {
+			inst := 1.0 / dt
+			h.fps = inst if h.fps <= 0 else (h.fps * 0.9 + inst * 0.1)
+		}
+	}
+	h.last_frame_time = now
+	h.has_frame_time = true
 	renderer_update(h.renderer, now)
 
 	cmd_buf := h.queue->commandBuffer()

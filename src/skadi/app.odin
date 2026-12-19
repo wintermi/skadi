@@ -8,37 +8,39 @@ package skadi
 
 import "base:intrinsics"
 import "core:log"
+import "core:strings"
 import NS "vendor:darwin/AppKit"
 import MTL "vendor:darwin/Metal"
 
 App_Config :: struct {
-	title:                  string,
-	size:                   Size,
-	min_size:               Size,
-	max_size:               Size,
-	resizable:              bool,
-	borderless:             bool,
-	fullscreen:             bool,
-	fullscreen_behavior:    Fullscreen_Behavior,
-	hide_cursor:            bool,
-	confine_cursor:         bool,
-	render_backend:         Render_Backend,
-	shows_fps:              bool,
-	shows_node_count:       bool,
-	shows_draw_count:       bool,
-	shows_physics:          bool,
-	shows_fields:           bool,
-	ignores_sibling_order:  bool,
-	preferred_fps:          int,
-	on_ready:               proc(app: ^App),
-	on_will_terminate:      proc(app: ^App),
-	on_focus_changed:       proc(app: ^App, focused: bool),
-	on_resize:              proc(app: ^App, logical_size: Size, drawable_size: Size),
-	on_fullscreen_changed:  proc(app: ^App, fullscreen: bool),
-	on_should_close:        proc(app: ^App) -> bool,
-	on_render_overlay:      proc(app: ^App, overlay: ^Overlay),
-	on_render_post_overlay: proc(app: ^App, overlay: ^Overlay),
-	user_data:              rawptr,
+	title:                   string,
+	size:                    Size,
+	min_size:                Size,
+	max_size:                Size,
+	resizable:               bool,
+	borderless:              bool,
+	fullscreen:              bool,
+	fullscreen_behavior:     Fullscreen_Behavior,
+	disable_fullscreen_menu: bool,
+	hide_cursor:             bool,
+	confine_cursor:          bool,
+	render_backend:          Render_Backend,
+	shows_fps:               bool,
+	shows_node_count:        bool,
+	shows_draw_count:        bool,
+	shows_physics:           bool,
+	shows_fields:            bool,
+	ignores_sibling_order:   bool,
+	preferred_fps:           int,
+	on_ready:                proc(app: ^App),
+	on_will_terminate:       proc(app: ^App),
+	on_focus_changed:        proc(app: ^App, focused: bool),
+	on_resize:               proc(app: ^App, logical_size: Size, drawable_size: Size),
+	on_fullscreen_changed:   proc(app: ^App, fullscreen: bool),
+	on_should_close:         proc(app: ^App) -> bool,
+	on_render_overlay:       proc(app: ^App, overlay: ^Overlay),
+	on_render_post_overlay:  proc(app: ^App, overlay: ^Overlay),
+	user_data:               rawptr,
 }
 
 App :: struct {
@@ -220,6 +222,14 @@ app_refresh_rate :: proc(app: ^App) -> int {
 	return window_refresh_rate(app.window)
 }
 
+// Returns the smoothed frame rate under `.Metal_Pipeline`, or 0 when unavailable.
+app_fps :: proc(app: ^App) -> f64 {
+	if app == nil || app.metal == nil {
+		return 0
+	}
+	return app.metal.fps
+}
+
 // Starts the AppKit run loop, creates a window hosting an SKView, invokes config.on_ready,
 // and blocks until the application terminates.
 run :: proc(config: App_Config) {
@@ -235,7 +245,7 @@ run :: proc(config: App_Config) {
 
 	ns_app := NS.Application.sharedApplication()
 	ns_app->setActivationPolicy(.Regular)
-	install_default_menu(ns_app)
+	install_default_menu(ns_app, config.title, config.disable_fullscreen_menu)
 
 	style := window_style_mask_for_config(config.resizable, config.borderless, config.fullscreen)
 
@@ -439,10 +449,9 @@ app_window_should_close :: proc(window: ^NS.Window, user_data: rawptr) -> bool {
 	return true
 }
 
-@(private = "file")
-install_default_menu :: proc(ns_app: ^NS.Application) {
+@(private)
+build_default_menu :: proc(title: string, disable_fullscreen_menu: bool) -> ^NS.Menu {
 	menubar := NS.Menu.alloc()->init()
-	defer menubar->release()
 
 	app_menu_item := NS.MenuItem.alloc()->init()
 	defer app_menu_item->release()
@@ -451,7 +460,12 @@ install_default_menu :: proc(ns_app: ^NS.Application) {
 	app_menu := NS.Menu.alloc()->init()
 	defer app_menu->release()
 
-	quit_title := NS.AT("Quit")
+	quit_label := "Quit"
+	if len(title) > 0 {
+		quit_label = strings.concatenate({"Quit ", title}, context.temp_allocator)
+	}
+	quit_title := ns_string_from_odin(quit_label)
+	defer quit_title->release()
 	quit_key := NS.AT("q")
 	quit_item := NS.MenuItem.alloc()->initWithTitle(
 		quit_title,
@@ -463,23 +477,36 @@ install_default_menu :: proc(ns_app: ^NS.Application) {
 	app_menu->addItem(quit_item)
 	app_menu_item->setSubmenu(app_menu)
 
-	view_menu_item := NS.MenuItem.alloc()->init()
-	defer view_menu_item->release()
-	menubar->addItem(view_menu_item)
+	if !disable_fullscreen_menu {
+		view_menu_item := NS.MenuItem.alloc()->init()
+		defer view_menu_item->release()
+		menubar->addItem(view_menu_item)
 
-	view_menu := NS.Menu.alloc()->initWithTitle(NS.AT("View"))
-	defer view_menu->release()
+		view_menu := NS.Menu.alloc()->initWithTitle(NS.AT("View"))
+		defer view_menu->release()
 
-	fs_item := NS.MenuItem.alloc()->initWithTitle(
-		NS.AT("Toggle Full Screen"),
-		intrinsics.objc_find_selector("toggleFullScreen:"),
-		NS.AT("f"),
-	)
-	defer fs_item->release()
-	fs_item->setKeyEquivalentModifierMask({.Command, .Control})
+		fs_item := NS.MenuItem.alloc()->initWithTitle(
+			NS.AT("Toggle Full Screen"),
+			intrinsics.objc_find_selector("toggleFullScreen:"),
+			NS.AT("f"),
+		)
+		defer fs_item->release()
+		fs_item->setKeyEquivalentModifierMask({.Command, .Control})
 
-	view_menu->addItem(fs_item)
-	view_menu_item->setSubmenu(view_menu)
+		view_menu->addItem(fs_item)
+		view_menu_item->setSubmenu(view_menu)
+	}
 
+	return menubar
+}
+
+@(private = "file")
+install_default_menu :: proc(
+	ns_app: ^NS.Application,
+	title: string,
+	disable_fullscreen_menu: bool,
+) {
+	menubar := build_default_menu(title, disable_fullscreen_menu)
+	defer menubar->release()
 	ns_app->setMainMenu(menubar)
 }
