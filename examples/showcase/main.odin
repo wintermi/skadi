@@ -36,6 +36,7 @@ Showcase :: struct {
 	audio_eng:     skadi.Audio_Engine,
 	audio_stream:  ^skadi.Audio_Stream,
 	audio_phase:   f64,
+	audio_ready:   bool,
 	audio_muted:   bool,
 	route_changes: int,
 	route_lock:    sync.Mutex,
@@ -205,11 +206,10 @@ render_audio :: proc(out: [][2]f32, sample_rate: f64, user_data: rawptr) {
 }
 
 on_audio_config_change :: proc(eng: skadi.Audio_Engine, restarted: bool, user_data: rawptr) {
-	_ = eng
-	_ = restarted
 	d := (^Showcase)(user_data)
 	sync.guard(&d.route_lock)
 	d.route_changes += 1
+	d.audio_ready = d.audio_stream != nil && (restarted || skadi.audio_engine_is_running(eng))
 }
 
 on_key_down :: proc(scene: skadi.Scene, ev: skadi.Key_Event, user_data: rawptr) {
@@ -228,8 +228,13 @@ on_key_down :: proc(scene: skadi.Scene, ev: skadi.Key_Event, user_data: rawptr) 
 	case .T:
 		demo.shuffle_slots = !demo.shuffle_slots
 	case .M:
-		demo.audio_muted = !demo.audio_muted
-		skadi.audio_stream_set_muted(demo.audio_stream, demo.audio_muted)
+		sync.mutex_lock(&demo.route_lock)
+		ready := demo.audio_ready
+		sync.mutex_unlock(&demo.route_lock)
+		if ready && demo.audio_stream != nil {
+			demo.audio_muted = !demo.audio_muted
+			skadi.audio_stream_set_muted(demo.audio_stream, demo.audio_muted)
+		}
 	}
 }
 
@@ -326,7 +331,9 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 	// 4. Pooled & outlined Bitmap_Font banner + live FPS readout.
 	sync.mutex_lock(&demo.route_lock)
 	routes := demo.route_changes
+	audio_ready := demo.audio_ready
 	sync.mutex_unlock(&demo.route_lock)
+	audio_label := "N/A" if !audio_ready else ("MUTE" if demo.audio_muted else "ON")
 
 	skadi.sprite_pool_begin_frame(demo.text_pool)
 	skadi.bitmap_font_emit_outlined(
@@ -349,7 +356,7 @@ on_update :: proc(scene: skadi.Scene, current_time: f64, user_data: rawptr) {
 		"ON" if demo.scissor_on else "OFF",
 		"WIDE" if demo.wide_bloom else "TIGHT",
 		"ON" if demo.shuffle_slots else "OFF",
-		"MUTE" if demo.audio_muted else "ON",
+		audio_label,
 		routes,
 	)
 	skadi.bitmap_font_emit(
@@ -554,9 +561,9 @@ on_ready :: proc(app: ^skadi.App) {
 		   stream_ok {
 			demo.audio_stream = stream
 			skadi.audio_stream_set_muted(stream, demo.audio_muted)
+			skadi.audio_engine_set_config_change_callback(eng, on_audio_config_change, &demo)
+			demo.audio_ready = skadi.audio_engine_start(eng)
 		}
-		skadi.audio_engine_set_config_change_callback(eng, on_audio_config_change, &demo)
-		skadi.audio_engine_start(eng)
 	}
 
 	skadi.scene_set_callbacks(scene, skadi.Scene_Callbacks{on_update = on_update})
