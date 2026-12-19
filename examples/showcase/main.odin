@@ -193,9 +193,6 @@ make_font :: proc() -> (tex: skadi.Texture, font: ^skadi.Bitmap_Font) {
 
 render_audio :: proc(out: [][2]f32, sample_rate: f64, user_data: rawptr) {
 	d := (^Showcase)(user_data)
-	if d.audio_muted {
-		return
-	}
 	step := 220.0 / sample_rate
 	for &frame in out {
 		d.audio_phase += step
@@ -232,6 +229,7 @@ on_key_down :: proc(scene: skadi.Scene, ev: skadi.Key_Event, user_data: rawptr) 
 		demo.shuffle_slots = !demo.shuffle_slots
 	case .M:
 		demo.audio_muted = !demo.audio_muted
+		skadi.audio_stream_set_muted(demo.audio_stream, demo.audio_muted)
 	}
 }
 
@@ -523,14 +521,6 @@ on_ready :: proc(app: ^skadi.App) {
 	skadi.shape_set_line_join(chev, .Round)
 	skadi.node_add_child(crop, chev)
 
-	eng, eng_ok := skadi.audio_engine_create()
-	stream: ^skadi.Audio_Stream
-	if eng_ok {
-		stream, _ = skadi.audio_stream_create(eng, render_audio, &demo, 48000.0)
-		skadi.audio_engine_set_config_change_callback(eng, on_audio_config_change, &demo)
-		skadi.audio_engine_start(eng)
-	}
-
 	demo = Showcase {
 		app           = app,
 		lighting      = lighting,
@@ -542,12 +532,21 @@ on_ready :: proc(app: ^skadi.App) {
 		text_pool     = text_pool,
 		fuse_shape    = fuse,
 		chevron_shape = chev,
-		audio_eng     = eng,
-		audio_stream  = stream,
 		audio_muted   = true,
 		scissor_on    = true,
 		wide_bloom    = true,
 		shuffle_slots = true,
+	}
+
+	if eng, eng_ok := skadi.audio_engine_create(); eng_ok {
+		demo.audio_eng = eng
+		if stream, stream_ok := skadi.audio_stream_create(eng, render_audio, &demo, 48000.0);
+		   stream_ok {
+			demo.audio_stream = stream
+			skadi.audio_stream_set_muted(stream, demo.audio_muted)
+		}
+		skadi.audio_engine_set_config_change_callback(eng, on_audio_config_change, &demo)
+		skadi.audio_engine_start(eng)
 	}
 
 	skadi.scene_set_callbacks(scene, skadi.Scene_Callbacks{on_update = on_update})
