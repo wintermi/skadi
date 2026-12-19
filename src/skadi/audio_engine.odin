@@ -1821,6 +1821,18 @@ audio_engine_config_observer_unlock_state :: proc(obs: ^NS.Object) {
 	obs->release()
 }
 
+// Invokes the observer selector directly without an autoreleased NSNotification retaining `raw`
+// on the caller thread, so deallocation-thread tests do not race with caller pool draining.
+@(private)
+audio_engine_config_observer_deliver_for_test :: proc(raw: ^AV.AudioEngine) {
+	obs := audio_engine_retain_config_observer(raw)
+	if obs == nil {
+		return
+	}
+	defer obs->release()
+	intrinsics.objc_send(nil, obs, "engineConfigurationDidChange:", (^NS.Notification)(nil))
+}
+
 @(private = "file")
 audio_engine_detach_config_observer :: proc(
 	raw: ^AV.AudioEngine,

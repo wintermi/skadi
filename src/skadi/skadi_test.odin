@@ -7174,7 +7174,7 @@ test_audio_engine_config_change_observer_recovery_and_reentrant_destroy :: proc(
 
 	{
 		scoped_autoreleasepool()
-		center->postNotificationName(AV.AudioEngineConfigurationChangeNotification, eng2.raw)
+		audio_engine_config_observer_deliver_for_test(eng2.raw)
 	}
 	testing.expect_value(t, cap2.calls, 1)
 	testing.expect(t, eng2.raw == nil)
@@ -7310,10 +7310,7 @@ test_audio_engine_final_release_stays_off_notification_queue_on_concurrent_destr
 
 	{
 		scoped_autoreleasepool()
-		NS.NotificationCenter.defaultCenter()->postNotificationName(
-			AV.AudioEngineConfigurationChangeNotification,
-			eng.raw,
-		)
+		audio_engine_config_observer_deliver_for_test(eng.raw)
 	}
 	testing.expect(t, eng.raw == nil)
 
