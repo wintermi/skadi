@@ -10143,3 +10143,34 @@ test_gamepad_raw_stick_preserves_unrescaled_axes_under_deadzone :: proc(t: ^test
 	testing.expect_value(t, gamepad_left_stick_raw(nil, 0), [2]f32{})
 	testing.expect_value(t, gamepad_right_stick_raw(mgr, MAX_GAMEPADS), [2]f32{})
 }
+
+@(test)
+test_metal_host_fps_smooths_frame_durations :: proc(t: ^testing.T) {
+	// Alternating 8.33ms (1/120s) and 25ms (1/40s) frames average 2 frames per 33.33ms = 60 FPS.
+	// Smoothing frame durations before taking the reciprocal avoids Jensen's-inequality inflation.
+	h: Metal_Host
+	for i in 0 ..< 200 {
+		dt := (1.0 / 120.0) if i % 2 == 0 else (1.0 / 40.0)
+		metal_host_record_frame_dt(&h, dt)
+	}
+	testing.expectf(
+		t,
+		h.fps >= 57.0 && h.fps <= 63.0,
+		"uneven 60 FPS pacing reported %.2f FPS",
+		h.fps,
+	)
+
+	// Out-of-range durations must be ignored without altering the reported FPS.
+	before := h.fps
+	metal_host_record_frame_dt(&h, 0.0)
+	metal_host_record_frame_dt(&h, -0.01)
+	metal_host_record_frame_dt(&h, 1.5)
+	testing.expect_value(t, h.fps, before)
+
+	// Constant 60 Hz pacing settles to 60 FPS.
+	h_const: Metal_Host
+	for _ in 0 ..< 100 {
+		metal_host_record_frame_dt(&h_const, 1.0 / 60.0)
+	}
+	testing.expect(t, math.abs(h_const.fps - 60.0) < 1e-4)
+}
