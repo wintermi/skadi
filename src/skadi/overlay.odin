@@ -563,6 +563,16 @@ overlay_set_blend_mode :: proc(ov: ^Overlay, mode: Overlay_Blend) {
 	ov.current_blend = mode
 }
 
+@(private = "file")
+overlay_scissor_is_valid :: proc(rect: Rect) -> bool {
+	return(
+		is_finite(rect.x) &&
+		is_finite(rect.y) &&
+		is_positive_finite(rect.width) &&
+		is_positive_finite(rect.height) \
+	)
+}
+
 // Clips subsequent overlay draws to `rect` in the overlay's active coordinate space
 // (scene or viewport units matching the current projection).
 overlay_set_scissor :: proc(ov: ^Overlay, rect: Rect) {
@@ -570,7 +580,7 @@ overlay_set_scissor :: proc(ov: ^Overlay, rect: Rect) {
 		return
 	}
 	ov.current_has_scissor = true
-	ov.current_scissor = rect
+	ov.current_scissor = rect if overlay_scissor_is_valid(rect) else Rect{}
 }
 
 overlay_clear_scissor :: proc(ov: ^Overlay) {
@@ -2044,6 +2054,9 @@ overlay_scissor_to_metal :: proc(
 
 @(private = "file")
 overlay_ensure_run :: proc(ov: ^Overlay) -> ^Overlay_Run {
+	if ov.current_has_scissor && !overlay_scissor_is_valid(ov.current_scissor) {
+		return nil
+	}
 	if ov.run_count > 0 {
 		last := &ov.runs[ov.run_count - 1]
 		if last.blend == ov.current_blend &&

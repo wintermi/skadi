@@ -6140,6 +6140,26 @@ test_overlay_scissor_clipping_and_new_primitives_gpu :: proc(t: ^testing.T) {
 	testing.expect(t, vis_frac)
 	testing.expect_value(t, sr_frac, MTL.ScissorRect{x = 10, y = 69, width = 21, height = 21})
 
+	// Invalid (NaN or non-positive) scissors must not allocate draw runs or exhaust OVERLAY_MAX_RUNS
+	// and drop subsequent valid draws after overlay_clear_scissor.
+	sc_verts: [1024]Overlay_Vertex
+	sc_ov: Overlay
+	sc_ov.vertices = sc_verts[:]
+	overlay_set_bounds(&sc_ov, {0, 0, 100, 100})
+	overlay_set_scissor(&sc_ov, {math.nan_f64(), 0, 10, 10})
+	for _ in 0 ..< 200 {
+		overlay_triangle(&sc_ov, {0, 0}, {10, 0}, {0, 10}, COLOR_RED)
+	}
+	overlay_set_scissor(&sc_ov, {0, 0, 0, 10})
+	overlay_triangle(&sc_ov, {0, 0}, {10, 0}, {0, 10}, COLOR_RED)
+	testing.expect_value(t, sc_ov.run_count, 0)
+	testing.expect_value(t, sc_ov.vertex_count, 0)
+
+	overlay_clear_scissor(&sc_ov)
+	overlay_triangle(&sc_ov, {0, 0}, {10, 0}, {0, 10}, COLOR_GREEN)
+	testing.expect_value(t, sc_ov.run_count, 1)
+	testing.expect_value(t, sc_ov.vertex_count, 3)
+
 	device, has_metal := test_metal_device(t)
 	if !has_metal {
 		return
